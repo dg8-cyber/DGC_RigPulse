@@ -1,0 +1,9 @@
+node_modules/
+dist/
+data/
+RigPulse.exe
+launcher/rigpulse.ico
+*.log
+.env
+.env.*
+.DS_Store

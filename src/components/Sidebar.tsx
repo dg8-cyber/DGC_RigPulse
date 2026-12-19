@@ -1,0 +1,150 @@
+import {
+  Activity,
+  CircuitBoard,
+  Cpu,
+  Maximize2,
+  Minimize2,
+  Moon,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
+  Trash2,
+} from 'lucide-react';
+import { cn } from '../lib/cn';
+import type { NavSection } from '../types/rigpulse';
+import { RigPulseMark } from './Sparkline';
+
+interface SidebarProps {
+  active: NavSection;
+  onSelect: (section: NavSection) => void;
+  isAdmin: boolean | null;
+  dark: boolean;
+  onToggleTheme: () => void;
+  fullscreen: boolean;
+  onToggleFullscreen: () => void;
+  hostname?: string;
+}
+
+const NAV_ITEMS: Array<{
+  id: NavSection;
+  label: string;
+  icon: typeof Activity;
+}> = [
+  { id: 'overview', label: 'Telemetry', icon: Activity },
+  { id: 'hardware', label: 'Hardware', icon: CircuitBoard },
+  { id: 'cleaner', label: 'Deep Cleaner', icon: Trash2 },
+  { id: 'optimizer', label: 'Optimizer', icon: SlidersHorizontal },
+  { id: 'drivers', label: 'Drivers & Apps', icon: Cpu },
+  { id: 'safety', label: 'Safety & Rollback', icon: ShieldCheck },
+];
+
+export function Sidebar({
+  active,
+  onSelect,
+  isAdmin,
+  dark,
+  onToggleTheme,
+  fullscreen,
+  onToggleFullscreen,
+  hostname,
+}: SidebarProps) {
+  return (
+    <aside className="sticky top-0 flex h-screen w-[236px] shrink-0 flex-col border-r border-border bg-card px-4 py-5">
+      {/* Brand header — zero decorative dots, zero duplicated subtitles */}
+      <div className="flex items-center gap-2.5 px-2 pb-6">
+        <RigPulseMark />
+        <div className="min-w-0">
+          <div className="font-display text-[17px] font-bold tracking-tight text-ink">
+            RigPulse
+          </div>
+          {hostname && (
+            <div className="truncate font-mono text-[11px] text-ink-muted">{hostname}</div>
+          )}
+        </div>
+      </div>
+
+      {/* Navigation rail */}
+      <nav aria-label="Main navigation" className="flex flex-1 flex-col gap-1">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isSelected = active === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelect(item.id)}
+              aria-current={isSelected ? 'page' : undefined}
+              className={cn(
+                'group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13.5px] font-medium transition-colors',
+                isSelected
+                  ? 'bg-anchor text-on-anchor shadow-sm dark:bg-emerald-accent dark:text-anchor'
+                  : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+              )}
+            >
+              <Icon
+                size={17}
+                strokeWidth={isSelected ? 2.1 : 1.75}
+                className={cn(
+                  'shrink-0',
+                  isSelected
+                    ? 'text-emerald-strong dark:text-anchor'
+                    : 'text-ink-muted group-hover:text-ink'
+                )}
+              />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Bottom privilege & theme controls */}
+      <div className="mt-4 flex flex-col gap-2.5 border-t border-border pt-4">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+            Privilege
+          </span>
+          {isAdmin === null ? (
+            <span className="rounded-md bg-elevated px-2 py-0.5 text-[11px] font-semibold text-ink-muted">
+              Checking
+            </span>
+          ) : isAdmin ? (
+            <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
+              Administrator
+            </span>
+          ) : (
+            <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
+              Standard
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onToggleFullscreen}
+          className="flex w-full items-center justify-between rounded-xl border border-border bg-elevated px-3 py-2 text-[12.5px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+        >
+          <span className="flex items-center gap-2">
+            {fullscreen ? (
+              <Minimize2 size={15} strokeWidth={1.8} />
+            ) : (
+              <Maximize2 size={15} strokeWidth={1.8} />
+            )}
+            {fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+          </span>
+          <span className="font-mono text-[10.5px] text-ink-muted">F11</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="flex w-full items-center justify-between rounded-xl border border-border bg-elevated px-3 py-2 text-[12.5px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+        >
+          <span className="flex items-center gap-2">
+            {dark ? <Sun size={15} strokeWidth={1.8} /> : <Moon size={15} strokeWidth={1.8} />}
+            {dark ? 'Alabaster Light' : 'Charcoal Dark'}
+          </span>
+        </button>
+      </div>
+    </aside>
+  );
+}

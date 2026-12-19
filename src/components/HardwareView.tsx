@@ -1,0 +1,452 @@
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  CircuitBoard,
+  Copy,
+  Cpu,
+  Eye,
+  EyeOff,
+  HardDrive,
+  MemoryStick,
+  Monitor,
+  Network,
+  RefreshCw,
+} from 'lucide-react';
+import { cn } from '../lib/cn';
+import { apiGet } from '../lib/api';
+import { formatBytes } from '../lib/format';
+import type { HardwareInventory } from '../types/rigpulse';
+
+function formatCacheKb(kb: number | null): string {
+  if (!kb || kb <= 0) return '—';
+  if (kb >= 1024) return `${(kb / 1024).toFixed(kb % 1024 === 0 ? 0 : 1)} MB`;
+  return `${kb} KB`;
+}
+
+function buildSpecSheet(hw: HardwareInventory): string {
+  const gpuLines = hw.gpus
+    .map(
+      (g) =>
+        `- **GPU:** ${g.name} (${formatBytes(g.vramBytes, 0)} VRAM${g.resolution ? `, ${g.resolution}${g.refreshRateHz ? ` @ ${g.refreshRateHz} Hz` : ''}` : ''})`
+    )
+    .join('\n');
+  const speed = hw.memory.modules[0]?.speedMhz;
+  const memType = hw.memory.modules[0]?.typeLabel || 'RAM';
+  const board = [hw.motherboard.manufacturer, hw.motherboard.product].filter(Boolean).join(' ');
+  const storageLines = hw.storage
+    .map((d) => `- **Storage:** ${d.model} (${formatBytes(d.sizeBytes, 0)} ${d.busType} ${d.mediaType})`)
+    .join('\n');
+
+  return [
+    `### PC Specifications`,
+    `- **CPU:** ${hw.cpu.name} (${hw.cpu.cores}C / ${hw.cpu.threads}T)`,
+    gpuLines,
+    `- **Memory:** ${formatBytes(hw.memory.totalInstalledBytes, 0)} ${memType}${speed ? ` @ ${speed} MT/s` : ''} (${hw.memory.modules.length} DIMMs)`,
+    `- **Motherboard:** ${board || 'Unknown'}${hw.motherboard.biosVersion ? ` (BIOS ${hw.motherboard.biosVersion})` : ''}`,
+    storageLines,
+    `- **OS:** ${hw.os.caption}${hw.os.build ? ` (Build ${hw.os.build})` : ''}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function HardwareView() {
+  const [state, setState] = useState<
+    | { status: 'loading' }
+    | { status: 'error'; error: string }
+    | { status: 'ready'; data: HardwareInventory }
+  >({ status: 'loading' });
+  const [copied, setCopied] = useState(false);
+  const [showMac, setShowMac] = useState(false);
+
+  async function loadHardware(force = false, signal?: AbortSignal) {
+    setState({ status: 'loading' });
+    try {
+      const res = await apiGet<{ ok: true; hardware: HardwareInventory }>(
+        `/api/hardware${force ? '?refresh=1' : ''}`,
+        signal
+      );
+      setState({ status: 'ready', data: res.hardware });
+    } catch (err) {
+      if (signal?.aborted) return;
+      setState({
+        status: 'error',
+        error: err instanceof Error ? err.message : 'Failed to inspect system hardware.',
+      });
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadHardware(false, controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  async function handleCopySpecs() {
+    if (state.status !== 'ready') return;
+    try {
+      await navigator.clipboard.writeText(buildSpecSheet(state.data));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Header */}
+      <section className="surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-6 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
+            Hardware Specifications
+          </h1>
+          <p className="mt-1 text-sm text-ink-secondary">
+            Deep WMI/CIM and 64-bit display registry inventory covering silicon, VRAM, DIMM
+            timings, firmware security, physical drives, and network adapters.
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={state.status !== 'ready'}
+            onClick={() => void handleCopySpecs()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
+          >
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+            {copied ? 'Specs Copied' : 'Copy Specs (Markdown)'}
+          </button>
+          <button
+            type="button"
+            disabled={state.status === 'loading'}
+            onClick={() => void loadHardware(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={cn(state.status === 'loading' && 'animate-spin')} />
+            Rescan
+          </button>
+        </div>
+      </section>
+
+      {state.status === 'loading' ? (
+        <section className="surface-card-crafted rounded-[20px] p-12 text-center text-sm text-ink-muted">
+          Reading CPU caches, 64-bit GPU VRAM, DIMM slots, physical drives, and firmware...
+        </section>
+      ) : state.status === 'error' ? (
+        <section className="surface-card-crafted rounded-[20px] p-12 text-center text-sm text-coral-accent">
+          {state.error}
+        </section>
+      ) : (
+        <>
+          {/* Top Primary Silicon Row: CPU + Motherboard/Firmware */}
+          <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+            {/* Processor */}
+            <article className="surface-anchor-crafted flex flex-col justify-between rounded-[22px] p-6 xl:col-span-7">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-anchor-muted">
+                    <Cpu size={14} />
+                    Processor
+                  </span>
+                  <span className="rounded-md bg-emerald-accent px-2.5 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
+                    {state.data.cpu.socket}
+                  </span>
+                </div>
+
+                <h2 className="mt-3 font-display text-2xl font-bold tracking-tight text-on-anchor">
+                  {state.data.cpu.name}
+                </h2>
+              </div>
+
+              <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                <div className="rounded-xl bg-anchor-subtle p-3">
+                  <div className="text-[11px] text-on-anchor-muted">Cores / Threads</div>
+                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                    {state.data.cpu.cores}C / {state.data.cpu.threads}T
+                  </div>
+                </div>
+                <div className="rounded-xl bg-anchor-subtle p-3">
+                  <div className="text-[11px] text-on-anchor-muted">Base Clock</div>
+                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                    {state.data.cpu.maxClockMhz
+                      ? `${(state.data.cpu.maxClockMhz / 1000).toFixed(2)} GHz`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-anchor-subtle p-3">
+                  <div className="text-[11px] text-on-anchor-muted">L2 Cache</div>
+                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                    {formatCacheKb(state.data.cpu.l2CacheKb)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-anchor-subtle p-3">
+                  <div className="text-[11px] text-on-anchor-muted">L3 Cache</div>
+                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                    {formatCacheKb(state.data.cpu.l3CacheKb)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-anchor-subtle p-3">
+                  <div className="text-[11px] text-on-anchor-muted">Virtualization</div>
+                  <div className="mt-1 font-mono text-sm font-bold text-emerald-strong">
+                    {state.data.cpu.virtualizationEnabled ? 'Enabled' : 'Disabled'}
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            {/* Motherboard & Firmware Security */}
+            <article className="surface-card-crafted flex flex-col justify-between rounded-[22px] p-6 xl:col-span-5">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                    <CircuitBoard size={14} />
+                    Motherboard &amp; Firmware
+                  </span>
+                  <span className="font-mono text-xs text-ink-muted">
+                    {state.data.os.architecture}
+                  </span>
+                </div>
+
+                <h2 className="mt-3 font-display text-xl font-bold text-ink">
+                  {state.data.motherboard.product || 'Unknown Board'}
+                </h2>
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  {state.data.motherboard.manufacturer || '—'}
+                  {state.data.motherboard.version ? ` · Rev ${state.data.motherboard.version}` : ''}
+                </p>
+              </div>
+
+              <div className="mt-5 grid grid-cols-2 gap-3 text-xs">
+                <div className="rounded-xl border border-border bg-elevated p-3">
+                  <div className="text-ink-muted">BIOS / UEFI</div>
+                  <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                    {state.data.motherboard.biosVersion || '—'}
+                  </div>
+                  {state.data.motherboard.biosDate && (
+                    <div className="mt-0.5 font-mono text-[10.5px] text-ink-muted numeric-table">
+                      {state.data.motherboard.biosDate}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-border bg-elevated p-3">
+                  <div className="text-ink-muted">Platform Security</div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {state.data.motherboard.secureBoot !== null &&
+                      state.data.motherboard.secureBoot !== undefined && (
+                        <span
+                          className={cn(
+                            'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            state.data.motherboard.secureBoot
+                              ? 'bg-emerald-accent text-white dark:text-anchor'
+                              : 'bg-amber-accent text-white dark:text-anchor'
+                          )}
+                        >
+                          Secure Boot {state.data.motherboard.secureBoot ? 'On' : 'Off'}
+                        </span>
+                      )}
+                    {state.data.motherboard.tpmPresent !== null &&
+                      state.data.motherboard.tpmPresent !== undefined && (
+                        <span
+                          className={cn(
+                            'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            state.data.motherboard.tpmReady
+                              ? 'bg-emerald-accent text-white dark:text-anchor'
+                              : 'bg-elevated text-ink-secondary'
+                          )}
+                        >
+                          TPM {state.data.motherboard.tpmReady ? 'Ready' : 'Present'}
+                        </span>
+                      )}
+                  </div>
+                </div>
+              </div>
+            </article>
+          </section>
+
+          {/* Graphics Adapters */}
+          <section className="surface-card-crafted rounded-[20px] p-5">
+            <div className="mb-4 flex items-center gap-2">
+              <Monitor size={16} className="text-ink-muted" />
+              <h2 className="font-display text-base font-bold text-ink">
+                Graphics Adapters ({state.data.gpus.length})
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+              {state.data.gpus.map((gpu, idx) => (
+                <div
+                  key={`${gpu.name}-${idx}`}
+                  className="rounded-2xl border border-border bg-elevated p-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-display text-sm font-bold text-ink">{gpu.name}</div>
+                    <span className="shrink-0 rounded-md bg-emerald-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-white numeric-table dark:text-anchor">
+                      {formatBytes(gpu.vramBytes, 0)} VRAM
+                    </span>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+                    <div>
+                      <div className="text-ink-muted">Driver Version</div>
+                      <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
+                        {gpu.driverVersion || '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-ink-muted">Driver Date</div>
+                      <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
+                        {gpu.driverDate || '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-ink-muted">Active Display</div>
+                      <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
+                        {gpu.resolution
+                          ? `${gpu.resolution}${gpu.refreshRateHz ? ` @ ${gpu.refreshRateHz} Hz` : ''}`
+                          : 'No active monitor'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-ink-muted">Vendor</div>
+                      <div className="mt-0.5 truncate font-medium text-ink">
+                        {gpu.vendor || '—'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Memory Modules + Physical Storage + Network */}
+          <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+            {/* RAM DIMMs */}
+            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-4">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MemoryStick size={16} className="text-ink-muted" />
+                  <h2 className="font-display text-base font-bold text-ink">Memory Modules</h2>
+                </div>
+                <span className="font-mono text-xs font-semibold text-ink numeric-table">
+                  {formatBytes(state.data.memory.totalInstalledBytes, 0)} Installed
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-3">
+                {state.data.memory.modules.map((m, idx) => (
+                  <div
+                    key={`${m.slot}-${idx}`}
+                    className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display font-bold text-ink">
+                        {m.slot || `Slot ${idx + 1}`}
+                      </span>
+                      <span className="font-mono font-semibold text-emerald-accent numeric-table">
+                        {formatBytes(m.capacityBytes, 0)} {m.typeLabel}
+                        {m.speedMhz ? ` · ${m.speedMhz} MT/s` : ''}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap justify-between gap-2 font-mono text-[11px] text-ink-muted">
+                      <span>{m.manufacturer || 'Unknown'}</span>
+                      <span>{m.partNumber || m.formFactorLabel}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </article>
+
+            {/* Physical Storage */}
+            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-4">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HardDrive size={16} className="text-ink-muted" />
+                  <h2 className="font-display text-base font-bold text-ink">Physical Drives</h2>
+                </div>
+                <span className="font-mono text-xs text-ink-muted numeric-table">
+                  {state.data.storage.length} drive(s)
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-3">
+                {state.data.storage.map((d, idx) => (
+                  <div
+                    key={`${d.model}-${idx}`}
+                    className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-display font-bold text-ink">{d.model}</span>
+                      <span
+                        className={cn(
+                          'shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                          d.healthStatus === 'Healthy'
+                            ? 'bg-emerald-accent text-white dark:text-anchor'
+                            : 'bg-amber-accent text-white dark:text-anchor'
+                        )}
+                      >
+                        {d.healthStatus}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted numeric-table">
+                      <strong className="text-ink">{formatBytes(d.sizeBytes, 0)}</strong>
+                      <span>{d.busType}</span>
+                      <span>{d.mediaType}</span>
+                      {d.firmwareVersion && <span>FW {d.firmwareVersion}</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </article>
+
+            {/* Physical Network Adapters */}
+            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-4">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Network size={16} className="text-ink-muted" />
+                  <h2 className="font-display text-base font-bold text-ink">Network Adapters</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMac((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
+                >
+                  {showMac ? <EyeOff size={12} /> : <Eye size={12} />}
+                  {showMac ? 'Hide MAC' : 'Show MAC'}
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-3">
+                {state.data.network.map((n, idx) => (
+                  <div
+                    key={`${n.name}-${idx}`}
+                    className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display font-bold text-ink">{n.name}</span>
+                      <span
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                          n.status === 'Up'
+                            ? 'bg-emerald-accent text-white dark:text-anchor'
+                            : 'bg-sunken text-ink-secondary'
+                        )}
+                      >
+                        {n.status}
+                      </span>
+                    </div>
+                    <div className="mt-1 truncate text-ink-secondary">{n.description}</div>
+                    <div className="mt-1.5 flex justify-between font-mono text-[11px] text-ink-muted numeric-table">
+                      <span>{n.linkSpeed || '—'}</span>
+                      <span>{showMac ? n.mac || '—' : 'MAC hidden'}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </article>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

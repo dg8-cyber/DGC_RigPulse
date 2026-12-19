@@ -1,0 +1,51 @@
+{
+  "name": "rigpulse",
+  "version": "1.0.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Transparent, zero-bloat Windows performance optimizer, hardware inspector, dry-run deep cleaner, and official driver health studio.",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "windows",
+    "performance",
+    "optimizer",
+    "telemetry",
+    "hardware",
+    "drivers",
+    "winget",
+    "cleaner"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,ui -c cyan,green \"node server/index.mjs\" \"vite\"",
+    "dev:api": "node server/index.mjs",
+    "dev:ui": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:exe": "npm run build && powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-exe.ps1",
+    "start": "node server/index.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test server/test/*.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.2.5",
+    "@fontsource/jetbrains-mono": "^5.2.5",
+    "@fontsource/plus-jakarta-sans": "^5.2.5",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.3.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "concurrently": "^9.1.2",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

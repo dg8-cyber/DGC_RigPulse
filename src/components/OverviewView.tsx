@@ -1,0 +1,486 @@
+import { useState } from 'react';
+import {
+  ArrowRight,
+  Cpu,
+  HardDrive,
+  MemoryStick,
+  Monitor,
+  OctagonX,
+  RefreshCw,
+} from 'lucide-react';
+import { cn } from '../lib/cn';
+import { apiPost } from '../lib/api';
+import { formatBytes, formatUptime } from '../lib/format';
+import type { NavSection, SystemProfile, TelemetrySnapshot } from '../types/rigpulse';
+import { RadialGauge, Sparkline } from './Sparkline';
+
+interface OverviewViewProps {
+  profile: SystemProfile | null;
+  telemetry: TelemetrySnapshot | null;
+  cpuHistory: number[];
+  ramHistory: number[];
+  onNavigate: (section: NavSection) => void;
+  onRefreshSnapshot: () => void;
+}
+
+const PRIORITIES = ['BelowNormal', 'Normal', 'AboveNormal', 'High'] as const;
+
+export function OverviewView({
+  profile,
+  telemetry,
+  cpuHistory,
+  ramHistory,
+  onNavigate,
+  onRefreshSnapshot,
+}: OverviewViewProps) {
+  const [busyPid, setBusyPid] = useState<number | null>(null);
+  const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const cpuPct = telemetry?.cpu.totalPct ?? 0;
+  const ramPct = telemetry?.memory.usedPct ?? 0;
+  // Headroom score: 100 = completely idle, drops smoothly under sustained CPU/RAM saturation
+  const headroomScore = Math.max(0, Math.min(100, Math.round(100 - (cpuPct * 0.55 + ramPct * 0.45))));
+
+  const cpuTone = cpuPct >= 85 ? 'coral' : cpuPct >= 60 ? 'amber' : 'emerald';
+  const ramTone = ramPct >= 88 ? 'coral' : ramPct >= 70 ? 'amber' : 'emerald';
+
+  async function handlePriorityChange(pid: number, priority: string) {
+    setBusyPid(pid);
+    setFeedback(null);
+    try {
+      const res = await apiPost<{ ok: boolean; name: string; priority: string }>(
+        '/api/processes/priority',
+        { pid, priority }
+      );
+      setFeedback({ kind: 'ok', text: `Set ${res.name} (PID ${pid}) priority to ${res.priority}.` });
+      onRefreshSnapshot();
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Priority update failed.' });
+    } finally {
+      setBusyPid(null);
+    }
+  }
+
+  async function handleTerminate(pid: number) {
+    setBusyPid(pid);
+    setFeedback(null);
+    try {
+      const res = await apiPost<{ ok: boolean; name: string }>('/api/processes/terminate', { pid });
+      setFeedback({ kind: 'ok', text: `Terminated ${res.name} (PID ${pid}).` });
+      setConfirmKillPid(null);
+      onRefreshSnapshot();
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Terminate failed.' });
+    } finally {
+      setBusyPid(null);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Asymmetric Hero Charcoal Anchor */}
+      <section className="surface-anchor-crafted rounded-[22px] p-6">
+        <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="rounded-md bg-emerald-accent px-2.5 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
+                Live Telemetry
+              </span>
+              <span className="font-mono text-xs text-on-anchor-muted">
+                {profile?.osCaption || 'Windows Workstation'}
+                {profile?.osBuild ? ` · Build ${profile.osBuild}` : ''}
+              </span>
+            </div>
+
+            <h1 className="mt-3 font-display text-2xl font-bold tracking-tight text-on-anchor sm:text-[28px]">
+              {profile?.cpuName || 'Detecting processor...'}
+            </h1>
+
+            <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-xs text-on-anchor-muted">
+              <span>
+                <strong className="font-semibold text-on-anchor">GPU:</strong>{' '}
+                {telemetry?.gpu.name || profile?.gpus?.[0]?.name || 'Detecting...'}
+              </span>
+              <span>
+                <strong className="font-semibold text-on-anchor">Board:</strong>{' '}
+                {[profile?.boardManufacturer, profile?.boardProduct].filter(Boolean).join(' ') || '—'}
+              </span>
+              <span className="numeric-table">
+                <strong className="font-semibold text-on-anchor">Uptime:</strong>{' '}
+                {formatUptime(telemetry?.uptimeSeconds)}
+              </span>
+              <span className="numeric-table">
+                <strong className="font-semibold text-on-anchor">RigPulse Overhead:</strong>{' '}
+                {formatBytes(telemetry?.selfRssBytes)}
+              </span>
+            </div>
+
+            <div className="mt-5 flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('cleaner')}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+              >
+                Scan Reclaimable Caches
+                <ArrowRight size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('drivers')}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/6 px-3.5 py-2 text-xs font-semibold text-on-anchor transition-colors hover:bg-white/12"
+              >
+                Audit Drivers & Updates
+              </button>
+            </div>
+          </div>
+
+          {/* Right Headroom Gauge */}
+          <div className="flex shrink-0 items-center gap-5 rounded-2xl bg-anchor-subtle px-5 py-4">
+            <RadialGauge score={headroomScore} label="Headroom" sublabel="Headroom" />
+            <div className="flex flex-col gap-2 text-xs">
+              <div>
+                <div className="text-on-anchor-muted">Logical Cores</div>
+                <div className="font-mono text-sm font-semibold text-on-anchor numeric-table">
+                  {profile ? `${profile.cpuCores}C / ${profile.cpuThreads}T` : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-on-anchor-muted">Installed RAM</div>
+                <div className="font-mono text-sm font-semibold text-on-anchor numeric-table">
+                  {formatBytes(profile?.totalRamBytes, 0)}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Live Metric Strip: CPU / Memory / GPU */}
+      <section className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        {/* CPU Card */}
+        <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Cpu size={14} strokeWidth={1.9} />
+                Processor Load
+              </div>
+              <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
+                {cpuPct}%
+              </div>
+            </div>
+            <span className="rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
+              {profile?.cpuMaxMhz ? `${(profile.cpuMaxMhz / 1000).toFixed(2)} GHz` : '—'}
+            </span>
+          </div>
+
+          <div className="mt-4">
+            <Sparkline values={cpuHistory} tone={cpuTone} />
+          </div>
+
+          {/* Per-core miniature utilization bars */}
+          {telemetry && telemetry.cpu.perCore.length > 0 && (
+            <div className="mt-4 flex items-end gap-1" aria-label="Per-core utilization">
+              {telemetry.cpu.perCore.slice(0, 24).map((val, idx) => (
+                <div
+                  key={idx}
+                  title={`Thread ${idx}: ${val}%`}
+                  className="flex h-7 flex-1 items-end rounded-xs bg-sunken"
+                >
+                  <div
+                    className={cn(
+                      'w-full rounded-xs transition-[height] duration-300',
+                      val >= 85
+                        ? 'bg-coral-accent'
+                        : val >= 60
+                          ? 'bg-amber-accent'
+                          : 'bg-emerald-accent'
+                    )}
+                    style={{ height: `${Math.max(8, val)}%` }}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </article>
+
+        {/* Memory Card */}
+        <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <MemoryStick size={14} strokeWidth={1.9} />
+                Memory Pressure
+              </div>
+              <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
+                {ramPct}%
+              </div>
+            </div>
+            <span className="rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
+              {telemetry
+                ? `${formatBytes(telemetry.memory.usedBytes)} / ${formatBytes(telemetry.memory.totalBytes, 0)}`
+                : '—'}
+            </span>
+          </div>
+
+          <div className="mt-4">
+            <Sparkline values={ramHistory} tone={ramTone} />
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
+            <div>
+              <div className="text-ink-muted">Available Free</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {formatBytes(telemetry?.memory.freeBytes)}
+              </div>
+            </div>
+            <div>
+              <div className="text-ink-muted">Standby Cache</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {formatBytes(telemetry?.memory.cachedBytes)}
+              </div>
+            </div>
+          </div>
+        </article>
+
+        {/* GPU Card */}
+        <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Monitor size={14} strokeWidth={1.9} />
+                Graphics Adapter
+              </div>
+              <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
+                {telemetry?.gpu.utilizationPct !== null && telemetry?.gpu.utilizationPct !== undefined
+                  ? `${telemetry.gpu.utilizationPct}%`
+                  : 'Ready'}
+              </div>
+            </div>
+            {telemetry?.gpu.tempC !== null && telemetry?.gpu.tempC !== undefined && (
+              <span className="rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-semibold text-ink numeric-table">
+                {telemetry.gpu.tempC}°C
+              </span>
+            )}
+          </div>
+
+          <div className="mt-3 truncate text-sm font-medium text-ink-secondary">
+            {telemetry?.gpu.name || profile?.gpus?.[0]?.name || 'Detecting GPU...'}
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
+            <div>
+              <div className="text-ink-muted">Dedicated VRAM</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {telemetry?.gpu.vramUsedMb !== null && telemetry?.gpu.vramUsedMb !== undefined
+                  ? `${telemetry.gpu.vramUsedMb} MB${telemetry.gpu.vramTotalMb ? ` / ${telemetry.gpu.vramTotalMb} MB` : ''}`
+                  : profile?.gpus?.[0]?.vramBytes
+                    ? formatBytes(profile.gpus[0].vramBytes, 0)
+                    : 'Shared'}
+              </div>
+            </div>
+            <div>
+              <div className="text-ink-muted">Driver Version</div>
+              <div className="mt-0.5 truncate font-mono font-semibold text-ink numeric-table">
+                {profile?.gpus?.[0]?.driverVersion || '—'}
+              </div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      {/* Feedback bar */}
+      {feedback && (
+        <div
+          role="status"
+          className={cn(
+            'rounded-xl border px-4 py-2.5 text-sm font-medium',
+            feedback.kind === 'ok'
+              ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
+              : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
+          )}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Bottom Split: Top Processes (7 cols) + Storage Volumes (5 cols) */}
+      <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        {/* Top Resource Hogs */}
+        <div className="surface-card-crafted min-w-0 rounded-[20px] p-5 xl:col-span-8">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-bold text-ink">Top Memory Processes</h2>
+              <p className="text-xs text-ink-muted">
+                Protected Windows kernel processes cannot be terminated from RigPulse.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRefreshSnapshot}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+            >
+              <RefreshCw size={13} />
+              Refresh
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <th className="py-2 pr-3">Process</th>
+                  <th className="px-2 py-2 text-right">PID</th>
+                  <th className="px-2 py-2 text-right">Working Set</th>
+                  <th className="px-2 py-2 text-right">CPU Time</th>
+                  <th className="px-2 py-2">Priority</th>
+                  <th className="py-2 pl-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {(telemetry?.processes ?? []).length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-ink-muted">
+                      Sampling active Windows processes...
+                    </td>
+                  </tr>
+                ) : (
+                  telemetry!.processes.map((proc) => {
+                    const isBusy = busyPid === proc.pid;
+                    const isConfirming = confirmKillPid === proc.pid;
+                    return (
+                      <tr key={proc.pid} className="transition-colors hover:bg-elevated/70">
+                        <td className="max-w-[180px] truncate py-2.5 pr-3 font-medium text-ink">
+                          {proc.name}
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-mono text-ink-muted numeric-table">
+                          {proc.pid}
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-mono font-semibold text-ink numeric-table">
+                          {formatBytes(proc.memoryBytes)}
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-mono text-ink-secondary numeric-table">
+                          {proc.cpuSeconds.toFixed(1)}s
+                        </td>
+                        <td className="px-2 py-2.5">
+                          <select
+                            aria-label={`Priority for ${proc.name}`}
+                            value={
+                              PRIORITIES.includes(proc.priority as (typeof PRIORITIES)[number])
+                                ? proc.priority
+                                : 'Normal'
+                            }
+                            disabled={isBusy || Boolean(proc.isProtected)}
+                            onChange={(e) => handlePriorityChange(proc.pid, e.target.value)}
+                            className="rounded-md border border-border bg-elevated px-2 py-1 text-[11.5px] font-medium text-ink disabled:opacity-50"
+                          >
+                            {PRIORITIES.map((p) => (
+                              <option key={p} value={p}>
+                                {p}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-2.5 pl-2 text-right">
+                          {proc.isProtected ? (
+                            <span className="inline-block rounded-md bg-elevated px-2 py-1 text-[10.5px] font-semibold text-ink-muted">
+                              Protected
+                            </span>
+                          ) : isConfirming ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleTerminate(proc.pid)}
+                                className="rounded-md bg-coral-accent px-2 py-1 text-[11px] font-semibold text-white"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmKillPid(null)}
+                                className="rounded-md border border-border px-2 py-1 text-[11px] font-medium text-ink-secondary"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmKillPid(proc.pid)}
+                              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-coral-accent/40 hover:text-coral-accent"
+                            >
+                              <OctagonX size={12} />
+                              End
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Storage Volumes */}
+        <div className="surface-card-crafted flex min-w-0 flex-col rounded-[20px] p-5 xl:col-span-4">
+          <div className="mb-4 flex items-center gap-2">
+            <HardDrive size={16} className="text-ink-muted" />
+            <h2 className="font-display text-base font-bold text-ink">Storage Volumes</h2>
+          </div>
+
+          <div className="flex flex-1 flex-col gap-4">
+            {(telemetry?.disks ?? []).length === 0 ? (
+              <div className="py-8 text-center text-xs text-ink-muted">Reading fixed drives...</div>
+            ) : (
+              telemetry!.disks.map((disk) => {
+                const used = Math.max(0, disk.totalBytes - disk.freeBytes);
+                const freePct =
+                  disk.totalBytes > 0 ? Math.round((disk.freeBytes / disk.totalBytes) * 100) : 0;
+                const usedPct = 100 - freePct;
+                const barClass =
+                  freePct >= 50
+                    ? 'bg-emerald-accent'
+                    : freePct >= 20
+                      ? 'bg-amber-accent'
+                      : 'bg-coral-accent';
+
+                return (
+                  <div key={disk.drive} className="rounded-xl border border-border bg-elevated p-3.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="font-display text-sm font-bold text-ink">
+                        {disk.drive}{' '}
+                        {disk.label && (
+                          <span className="font-sans text-xs font-normal text-ink-muted">
+                            {disk.label}
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-xs font-semibold text-ink numeric-table">
+                        {freePct}% free
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-sunken">
+                      <div
+                        className={cn('h-full rounded-full transition-[width] duration-300', barClass)}
+                        style={{ width: `${usedPct}%` }}
+                      />
+                    </div>
+                    <div className="mt-2 flex justify-between font-mono text-[11px] text-ink-muted numeric-table">
+                      <span>{formatBytes(used, 1)} used</span>
+                      <span>{formatBytes(disk.freeBytes, 1)} free</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

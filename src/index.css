@@ -1,0 +1,155 @@
+@import "tailwindcss";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --surface-sunken: #e4e7ec;
+  --surface-canvas: #eceef2;
+  --surface-card: #ffffff;
+  --surface-elevated: #f8f9fb;
+  --surface-anchor: #18191d;
+  --surface-anchor-subtle: #23252b;
+
+  --border-subtle: rgba(24, 25, 29, 0.08);
+  --border-strong: rgba(24, 25, 29, 0.16);
+  --specular-top: rgba(255, 255, 255, 0.85);
+  --hairline-bottom: rgba(24, 25, 29, 0.04);
+
+  --ink-primary: #14161a;
+  --ink-secondary: #4a505c;
+  --ink-muted: #6b7280;
+  --ink-on-anchor: #f7f8fa;
+  --ink-on-anchor-muted: #a1a7b3;
+
+  /* Light Mode Emerald contrast guard (#059669 / #047857) + Warm Amber + Coral */
+  --accent-emerald: #059669;
+  --accent-emerald-strong: #047857;
+  --accent-amber: #d97706;
+  --accent-coral: #dc2626;
+
+  --shadow-card:
+    0 1px 2px rgba(20, 22, 26, 0.05),
+    0 8px 24px -10px rgba(20, 22, 26, 0.09);
+  --shadow-anchor:
+    0 2px 4px rgba(10, 11, 14, 0.18),
+    0 18px 40px -16px rgba(10, 11, 14, 0.34);
+}
+
+.dark {
+  --surface-sunken: #101114;
+  --surface-canvas: #141519;
+  --surface-card: #1c1e24;
+  --surface-elevated: #242730;
+  --surface-anchor: #0e1014;
+  --surface-anchor-subtle: #181b21;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --specular-top: rgba(255, 255, 255, 0.06);
+  --hairline-bottom: rgba(0, 0, 0, 0.35);
+
+  --ink-primary: #f3f4f6;
+  --ink-secondary: #c0c6d1;
+  --ink-muted: #8b93a1;
+  --ink-on-anchor: #f7f8fa;
+  --ink-on-anchor-muted: #9ca3af;
+
+  /* Vibrant Dark Mode Emerald (#10B981) */
+  --accent-emerald: #10b981;
+  --accent-emerald-strong: #34d399;
+  --accent-amber: #f59e0b;
+  --accent-coral: #ef4444;
+
+  --shadow-card:
+    0 1px 2px rgba(0, 0, 0, 0.3),
+    0 10px 28px -12px rgba(0, 0, 0, 0.5);
+  --shadow-anchor:
+    0 2px 6px rgba(0, 0, 0, 0.45),
+    0 20px 44px -14px rgba(0, 0, 0, 0.65);
+}
+
+@theme inline {
+  --color-sunken: var(--surface-sunken);
+  --color-canvas: var(--surface-canvas);
+  --color-card: var(--surface-card);
+  --color-elevated: var(--surface-elevated);
+  --color-anchor: var(--surface-anchor);
+  --color-anchor-subtle: var(--surface-anchor-subtle);
+
+  --color-border: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+
+  --color-ink: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-on-anchor: var(--ink-on-anchor);
+  --color-on-anchor-muted: var(--ink-on-anchor-muted);
+
+  --color-emerald-accent: var(--accent-emerald);
+  --color-emerald-strong: var(--accent-emerald-strong);
+  --color-amber-accent: var(--accent-amber);
+  --color-coral-accent: var(--accent-coral);
+
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@utility numeric-kpi {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1, "cv02" 1, "cv03" 1, "cv04" 1;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+
+@utility numeric-table {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+@layer base {
+  *,
+  ::after,
+  ::before {
+    border-color: var(--border-subtle);
+  }
+
+  html,
+  body {
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-emerald);
+    outline-offset: 2px;
+  }
+}
+
+.surface-card-crafted {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow:
+    inset 0 1px 0 0 var(--specular-top),
+    inset 0 -1px 0 0 var(--hairline-bottom),
+    var(--shadow-card);
+}
+
+.surface-anchor-crafted {
+  background-color: var(--surface-anchor);
+  color: var(--ink-on-anchor);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.07),
+    var(--shadow-anchor);
+}

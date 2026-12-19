@@ -1,0 +1,288 @@
+export type NavSection =
+  | 'overview'
+  | 'hardware'
+  | 'cleaner'
+  | 'optimizer'
+  | 'drivers'
+  | 'safety';
+
+export interface GpuStaticInfo {
+  name: string;
+  driverVersion: string | null;
+  driverDate: string | null;
+  vramBytes: number;
+  vendor: string | null;
+}
+
+export interface SystemProfile {
+  hostname: string;
+  platform: string;
+  arch: string;
+  isAdmin: boolean;
+  osCaption: string;
+  osVersion: string;
+  osBuild: string;
+  cpuName: string;
+  cpuCores: number;
+  cpuThreads: number;
+  cpuMaxMhz: number;
+  totalRamBytes: number;
+  boardManufacturer: string;
+  boardProduct: string;
+  biosVersion: string;
+  biosDate: string | null;
+  gpus: GpuStaticInfo[];
+}
+
+export interface ProcessItem {
+  pid: number;
+  name: string;
+  memoryBytes: number;
+  cpuSeconds: number;
+  threads: number;
+  priority: string;
+  isProtected?: boolean;
+}
+
+export interface DiskItem {
+  drive: string;
+  label: string;
+  totalBytes: number;
+  freeBytes: number;
+}
+
+export interface TelemetrySnapshot {
+  timestamp: string;
+  uptimeSeconds: number;
+  cpu: {
+    totalPct: number;
+    perCore: number[];
+  };
+  memory: {
+    totalBytes: number;
+    usedBytes: number;
+    freeBytes: number;
+    usedPct: number;
+    cachedBytes: number | null;
+    committedBytes: number | null;
+  };
+  gpu: {
+    name: string;
+    utilizationPct: number | null;
+    vramUsedMb: number | null;
+    vramTotalMb: number | null;
+    tempC: number | null;
+    source: string;
+  };
+  disks: DiskItem[];
+  processes: ProcessItem[];
+  selfRssBytes: number;
+}
+
+export interface CleanerTarget {
+  id: string;
+  name: string;
+  category: 'system' | 'gpu' | 'dev';
+  risk: 'safe' | 'moderate';
+  requiresAdmin: boolean;
+  description: string;
+  paths: string[];
+  exists: boolean;
+  bytes: number;
+  files: number;
+  truncated: boolean;
+}
+
+export interface CleanerScanResult {
+  scannedAt: string;
+  totalReclaimableBytes: number;
+  targets: CleanerTarget[];
+}
+
+export interface PowerPlan {
+  guid: string;
+  name: string;
+  active: boolean;
+}
+
+export interface StartupItem {
+  id: string;
+  scope: 'HKCU' | 'HKLM';
+  name: string;
+  command: string;
+  enabled: boolean;
+  requiresAdmin: boolean;
+}
+
+export interface CuratedTweak {
+  id: string;
+  title: string;
+  category: string;
+  risk: 'safe' | 'moderate';
+  requiresAdmin: boolean;
+  rebootRequired: boolean;
+  description: string;
+  registryPath: string;
+  valueName: string;
+  recommendedValue: number;
+  defaultValue: number;
+  recommendedLabel: string;
+  defaultLabel: string;
+  currentValue: number | null;
+  exists: boolean;
+  isOptimized: boolean;
+  canApply: boolean;
+}
+
+export interface DriverEntry {
+  deviceName: string;
+  deviceClass: string;
+  manufacturer: string | null;
+  provider: string | null;
+  version: string | null;
+  date: string | null;
+  infName: string | null;
+  isSigned: boolean;
+  deviceId: string;
+  ageDays: number | null;
+  hasProblem: boolean;
+  isMicrosoftInbox?: boolean;
+  health: 'healthy' | 'aging' | 'unsigned' | 'error';
+}
+
+export interface VendorLink {
+  vendor: string;
+  category: string;
+  label: string;
+  url: string;
+}
+
+export interface DriverInventoryResult {
+  scannedAt: string;
+  summary: {
+    total: number;
+    healthy: number;
+    aging: number;
+    unsigned: number;
+    errors: number;
+  };
+  problems: Array<{
+    deviceName: string;
+    deviceId: string;
+    errorCode: number;
+    status: string;
+  }>;
+  drivers: DriverEntry[];
+  vendorLinks: VendorLink[];
+}
+
+export interface WindowsUpdateDriver {
+  title: string;
+  driverClass: string | null;
+  manufacturer: string | null;
+  model: string | null;
+  versionDate: string | null;
+  maxDownloadBytes: number;
+  isOptional: boolean;
+  rebootRequired: boolean;
+}
+
+export interface WingetUpgradeItem {
+  name: string;
+  id: string;
+  currentVersion: string;
+  availableVersion: string;
+  source: string;
+  kind: 'runtime' | 'app';
+  upgradeStrategy?: 'upgrade' | 'side-by-side' | 'self-updated';
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  category: string;
+  action: string;
+  target: string;
+  summary: string;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  reversible: boolean;
+  revertedAt: string | null;
+  status: 'applied' | 'reverted' | 'failed';
+  details: string | null;
+}
+
+export interface HardwareInventory {
+  scannedAt: string;
+  cpu: {
+    name: string;
+    manufacturer: string;
+    socket: string;
+    cores: number;
+    threads: number;
+    maxClockMhz: number;
+    l2CacheKb: number | null;
+    l3CacheKb: number | null;
+    virtualizationEnabled: boolean;
+  };
+  motherboard: {
+    manufacturer?: string;
+    product?: string;
+    version?: string;
+    systemModel?: string;
+    biosVendor?: string;
+    biosVersion?: string;
+    biosDate?: string | null;
+    secureBoot?: boolean | null;
+    tpmPresent?: boolean | null;
+    tpmReady?: boolean | null;
+  };
+  os: {
+    caption: string;
+    version: string;
+    build: string;
+    architecture: string;
+    installDate: string | null;
+  };
+  gpus: Array<{
+    name: string;
+    vendor: string | null;
+    driverVersion: string | null;
+    driverDate: string | null;
+    vramBytes: number;
+    resolution: string | null;
+    refreshRateHz: number | null;
+    videoProcessor: string | null;
+    status: string | null;
+  }>;
+  memory: {
+    totalInstalledBytes: number;
+    usableBytes: number;
+    modules: Array<{
+      slot: string | null;
+      bank: string | null;
+      manufacturer: string | null;
+      partNumber: string | null;
+      capacityBytes: number;
+      speedMhz: number | null;
+      typeLabel: string;
+      formFactorLabel: string;
+    }>;
+  };
+  storage: Array<{
+    model: string;
+    mediaType: string;
+    busType: string;
+    sizeBytes: number;
+    healthStatus: string;
+    operationalStatus: string;
+    firmwareVersion: string | null;
+  }>;
+  network: Array<{
+    name: string;
+    description: string;
+    status: string;
+    linkSpeed: string | null;
+    mac: string | null;
+  }>;
+}
