@@ -10,16 +10,17 @@ const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const LEGACY_DATA_DIR = path.join(PROJECT_ROOT, 'data');
 
 export function resolveDataDir() {
-  if (process.env.RIGPULSE_DATA_DIR && process.env.RIGPULSE_DATA_DIR.trim()) {
-    return path.resolve(process.env.RIGPULSE_DATA_DIR.trim());
+  const envOverride = process.env.DGC_RIGPULSE_DATA_DIR || process.env.RIGPULSE_DATA_DIR;
+  if (envOverride && envOverride.trim()) {
+    return path.resolve(envOverride.trim());
   }
-  // Portable mode marker beside RigPulse.exe keeps all state self-contained in ./data
+  // Portable mode marker beside DGC_RigPulse.exe keeps all state self-contained in ./data
   if (fsSync.existsSync(path.join(PROJECT_ROOT, 'portable.txt'))) {
     return LEGACY_DATA_DIR;
   }
   if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    return path.join(localAppData, 'RigPulse');
+    return path.join(localAppData, 'DGC_RigPulse');
   }
   return LEGACY_DATA_DIR;
 }
@@ -35,15 +36,25 @@ async function ensureStore() {
   try {
     await fs.access(AUDIT_FILE);
   } catch {
-    // One-time non-destructive migration from legacy repo-local data/audit-log.json
-    if (!migratedLegacy && path.resolve(DATA_DIR) !== path.resolve(LEGACY_DATA_DIR)) {
+    // One-time non-destructive migration from legacy RigPulse app data or repo-local data/audit-log.json
+    if (!migratedLegacy) {
       migratedLegacy = true;
-      const legacyAudit = path.join(LEGACY_DATA_DIR, 'audit-log.json');
-      try {
-        await fs.copyFile(legacyAudit, AUDIT_FILE);
-        return;
-      } catch {
-        // No legacy file to migrate
+      const legacyCandidates = [];
+      if (process.platform === 'win32') {
+        const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+        legacyCandidates.push(path.join(localAppData, 'RigPulse', 'audit-log.json'));
+      }
+      if (path.resolve(DATA_DIR) !== path.resolve(LEGACY_DATA_DIR)) {
+        legacyCandidates.push(path.join(LEGACY_DATA_DIR, 'audit-log.json'));
+      }
+      for (const candidate of legacyCandidates) {
+        if (path.resolve(candidate) === path.resolve(AUDIT_FILE)) continue;
+        try {
+          await fs.copyFile(candidate, AUDIT_FILE);
+          return;
+        } catch {
+          // Try next legacy path
+        }
       }
     }
     await fs.writeFile(AUDIT_FILE, '[]\n', 'utf8');
@@ -52,11 +63,23 @@ async function ensureStore() {
 
 export async function readAuditEntries() {
   await ensureStore();
+  let raw = '';
   try {
-    const raw = await fs.readFile(AUDIT_FILE, 'utf8');
+    raw = await fs.readFile(AUDIT_FILE, 'utf8');
+  } catch {
+    return [];
+  }
+  if (!raw.trim()) return [];
+  try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
+    const backupPath = `${AUDIT_FILE}.corrupt.${Date.now()}`;
+    try {
+      await fs.rename(AUDIT_FILE, backupPath);
+    } catch {
+      await fs.copyFile(AUDIT_FILE, backupPath).catch(() => {});
+    }
     return [];
   }
 }
@@ -64,8 +87,13 @@ export async function readAuditEntries() {
 async function writeAuditEntries(entries) {
   await ensureStore();
   const tempFile = `${AUDIT_FILE}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fs.writeFile(tempFile, JSON.stringify(entries, null, 2) + '\n', 'utf8');
-  await fs.rename(tempFile, AUDIT_FILE);
+  try {
+    await fs.writeFile(tempFile, JSON.stringify(entries, null, 2) + '\n', 'utf8');
+    await fs.rename(tempFile, AUDIT_FILE);
+  } catch (err) {
+    await fs.unlink(tempFile).catch(() => {});
+    throw err;
+  }
 }
 
 export function appendAuditEntry(entry) {
@@ -84,14 +112,15 @@ export function appendAuditEntry(entry) {
     details: entry.details ?? null,
   };
 
-  writeQueue = writeQueue.then(async () => {
+  const next = writeQueue.then(async () => {
     const entries = await readAuditEntries();
     entries.unshift(record);
     // Keep up to 500 most recent entries
     await writeAuditEntries(entries.slice(0, 500));
+    return record;
   });
-
-  return writeQueue.then(() => record);
+  writeQueue = next.catch(() => {});
+  return next;
 }
 
 export async function getAuditEntry(id) {
@@ -100,7 +129,7 @@ export async function getAuditEntry(id) {
 }
 
 export function markAuditReverted(id, details = null) {
-  writeQueue = writeQueue.then(async () => {
+  const next = writeQueue.then(async () => {
     const entries = await readAuditEntries();
     const target = entries.find((e) => e.id === id);
     if (target) {
@@ -110,7 +139,8 @@ export function markAuditReverted(id, details = null) {
       await writeAuditEntries(entries);
     }
   });
-  return writeQueue;
+  writeQueue = next.catch(() => {});
+  return next;
 }
 
 export function getDataDir() {

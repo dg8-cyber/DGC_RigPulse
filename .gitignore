@@ -2,7 +2,9 @@ node_modules/
 dist/
 data/
 release/
+DGC_RigPulse.exe
 RigPulse.exe
+launcher/dgc_rigpulse.ico
 launcher/rigpulse.ico
 launcher/AssemblyVersion.g.cs
 *.log

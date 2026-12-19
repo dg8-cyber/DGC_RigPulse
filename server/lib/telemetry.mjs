@@ -37,7 +37,13 @@ const ALLOWED_PRIORITIES = new Set([
 ]);
 
 let prevCpuTimes = os.cpus().map((c) => ({ ...c.times }));
+let lastCpuUsage = {
+  totalPct: 0,
+  perCore: new Array(prevCpuTimes.length).fill(0),
+};
 let cachedStaticProfile = null;
+let staticProfileInFlight = null;
+let nvidiaSmiAvailable = null;
 let cachedHeavy = {
   updatedAt: null,
   processes: [],
@@ -64,8 +70,9 @@ let workerPending = null;
 export function stopTelemetryWorker() {
   if (workerPending) {
     clearTimeout(workerPending.timer);
-    workerPending.resolve({ ok: false, data: null, error: 'Telemetry worker stopped.' });
+    const pending = workerPending;
     workerPending = null;
+    pending.resolve({ ok: false, data: null, error: 'Telemetry worker stopped.' });
   }
   if (workerProc) {
     try {
@@ -105,10 +112,11 @@ function ensureTelemetryWorker() {
     ],
     {
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'ignore'],
     }
   );
 
+  child.stdin.on('error', () => {});
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
     workerStdoutBuf += chunk;
@@ -167,34 +175,44 @@ function ensureTelemetryWorker() {
 }
 
 function queryTelemetryWorker(includeGpuFallback, timeoutMs = 12000) {
-  return new Promise((resolve) => {
-    let child;
-    try {
-      child = ensureTelemetryWorker();
-    } catch (err) {
-      resolve({ ok: false, data: null, error: err?.message || 'Failed to launch telemetry worker.' });
-      return;
-    }
+  if (workerPending) {
+    return workerPending.promise;
+  }
 
-    const timer = setTimeout(() => {
-      if (workerPending && workerPending.timer === timer) {
-        workerPending = null;
-        stopTelemetryWorker();
-        resolve({ ok: false, data: null, error: 'Telemetry worker timed out.' });
-      }
-    }, timeoutMs);
-    timer.unref();
+  let resolvePending;
+  const promise = new Promise((resolve) => {
+    resolvePending = resolve;
+  });
 
-    workerPending = { resolve, timer };
-    try {
-      child.stdin.write(includeGpuFallback ? 'SAMPLE_FULL\n' : 'SAMPLE_NO_GPU\n');
-    } catch (err) {
-      clearTimeout(timer);
+  let child;
+  try {
+    child = ensureTelemetryWorker();
+  } catch (err) {
+    resolvePending({ ok: false, data: null, error: err?.message || 'Failed to launch telemetry worker.' });
+    return promise;
+  }
+
+  const timer = setTimeout(() => {
+    if (workerPending && workerPending.timer === timer) {
+      const pending = workerPending;
       workerPending = null;
       stopTelemetryWorker();
-      resolve({ ok: false, data: null, error: err?.message || 'Failed to write to telemetry worker.' });
+      pending.resolve({ ok: false, data: null, error: 'Telemetry worker timed out.' });
     }
-  });
+  }, timeoutMs);
+  timer.unref();
+
+  workerPending = { promise, resolve: resolvePending, timer };
+  try {
+    child.stdin.write(includeGpuFallback ? 'SAMPLE_FULL\n' : 'SAMPLE_NO_GPU\n');
+  } catch (err) {
+    clearTimeout(timer);
+    workerPending = null;
+    stopTelemetryWorker();
+    resolvePending({ ok: false, data: null, error: err?.message || 'Failed to write to telemetry worker.' });
+  }
+
+  return promise;
 }
 
 function computeCpuUsage() {
@@ -205,11 +223,19 @@ function computeCpuUsage() {
 
   for (let i = 0; i < current.length; i += 1) {
     const curr = current[i].times;
-    const prev = prevCpuTimes[i] ?? curr;
-    const idleDelta = curr.idle - prev.idle;
+    const prev = prevCpuTimes[i];
+    if (!prev) {
+      perCore.push(lastCpuUsage.perCore[i] ?? 0);
+      continue;
+    }
     const currTotal = curr.user + curr.nice + curr.sys + curr.idle + curr.irq;
     const prevTotal = prev.user + prev.nice + prev.sys + prev.idle + prev.irq;
-    const totalDelta = Math.max(1, currTotal - prevTotal);
+    const totalDelta = currTotal - prevTotal;
+    if (totalDelta <= 0) {
+      perCore.push(lastCpuUsage.perCore[i] ?? 0);
+      continue;
+    }
+    const idleDelta = Math.max(0, curr.idle - prev.idle);
     const pct = Math.max(0, Math.min(100, Math.round(((totalDelta - idleDelta) / totalDelta) * 100)));
     perCore.push(pct);
     totalIdleDelta += idleDelta;
@@ -220,12 +246,13 @@ function computeCpuUsage() {
   const totalPct =
     totalTickDelta > 0
       ? Math.max(0, Math.min(100, Math.round(((totalTickDelta - totalIdleDelta) / totalTickDelta) * 100)))
-      : 0;
+      : lastCpuUsage.totalPct;
 
+  lastCpuUsage = { totalPct, perCore };
   return { totalPct, perCore };
 }
 
-function scoreGpuPriority(gpu) {
+export function scoreGpuPriority(gpu) {
   const name = String(gpu?.name || '').toLowerCase();
   let score = 0;
   if (name.includes('rtx') || name.includes('gtx') || name.includes('radeon rx') || name.includes('arc ')) {
@@ -241,98 +268,121 @@ function scoreGpuPriority(gpu) {
 
 export async function getStaticProfile() {
   if (cachedStaticProfile) return cachedStaticProfile;
+  if (staticProfileInFlight) return staticProfileInFlight;
 
-  const isAdmin = await checkIsAdmin();
-  const cpus = os.cpus();
-  const script = `
-    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
-    $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
-    $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
-    $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
-    $batteries = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
-    $regVramMap = @{}
-    Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
-      Where-Object { $_.PSChildName -match '^\\d{4}$' } |
-      ForEach-Object {
-        $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
-        if ($p -and $p.DriverDesc) {
-          $qw = $p.'HardwareInformation.qwMemorySize'
-          if ($null -ne $qw -and [int64]$qw -gt 0) {
-            $regVramMap[$p.DriverDesc.Trim()] = [int64]$qw
+  staticProfileInFlight = (async () => {
+    const isAdmin = await checkIsAdmin();
+    const cpus = os.cpus();
+    const script = `
+      $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+      $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+      $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
+      $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
+      $batteries = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
+      $regVramMap = @{}
+      Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -match '^\\d{4}$' } |
+        ForEach-Object {
+          $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
+          if ($p -and $p.DriverDesc) {
+            $qw = $p.'HardwareInformation.qwMemorySize'
+            if ($null -ne $qw -and [int64]$qw -gt 0) {
+              $regVramMap[$p.DriverDesc.Trim()] = [int64]$qw
+            }
           }
         }
-      }
-    $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
-      $gName = ($_.Name -as [string]).Trim()
-      $vram = if ($regVramMap.ContainsKey($gName)) { [int64]$regVramMap[$gName] } elseif ($_.AdapterRAM) { [int64]$_.AdapterRAM } else { 0 }
+      $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
+        $gName = ($_.Name -as [string]).Trim()
+        $vram = if ($regVramMap.ContainsKey($gName)) { [int64]$regVramMap[$gName] } elseif ($_.AdapterRAM) { [int64]$_.AdapterRAM } else { 0 }
+        [PSCustomObject]@{
+          name = $gName
+          driverVersion = $_.DriverVersion
+          driverDate = if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { $null }
+          vramBytes = $vram
+          vendor = $_.AdapterCompatibility
+        }
+      })
       [PSCustomObject]@{
-        name = $gName
-        driverVersion = $_.DriverVersion
-        driverDate = if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { $null }
-        vramBytes = $vram
-        vendor = $_.AdapterCompatibility
-      }
-    })
-    [PSCustomObject]@{
-      osCaption = $os.Caption
-      osVersion = $os.Version
-      osBuild = $os.BuildNumber
-      cpuName = $cpu.Name
-      cpuCores = $cpu.NumberOfCores
-      cpuThreads = $cpu.NumberOfLogicalProcessors
-      cpuMaxMhz = $cpu.MaxClockSpeed
-      boardManufacturer = $board.Manufacturer
-      boardProduct = $board.Product
-      biosVersion = $bios.SMBIOSBIOSVersion
-      biosDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { $null }
-      hasBattery = ($batteries.Count -gt 0)
-      gpus = $gpus
-    } | ConvertTo-Json -Depth 4 -Compress
-  `;
+        osCaption = $os.Caption
+        osVersion = $os.Version
+        osBuild = $os.BuildNumber
+        cpuName = $cpu.Name
+        cpuCores = $cpu.NumberOfCores
+        cpuThreads = $cpu.NumberOfLogicalProcessors
+        cpuMaxMhz = $cpu.MaxClockSpeed
+        boardManufacturer = $board.Manufacturer
+        boardProduct = $board.Product
+        biosVersion = $bios.SMBIOSBIOSVersion
+        biosDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { $null }
+        hasBattery = ($batteries.Count -gt 0)
+        gpus = $gpus
+      } | ConvertTo-Json -Depth 4 -Compress
+    `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
-  const info = res.ok && res.data ? res.data : {};
+    const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+    const info = res.ok && res.data ? res.data : {};
 
-  cachedStaticProfile = {
-    hostname: os.hostname(),
-    platform: os.platform(),
-    arch: os.arch(),
-    isAdmin,
-    osCaption: info.osCaption || `Windows (${os.release()})`,
-    osVersion: info.osVersion || os.release(),
-    osBuild: info.osBuild || '',
-    cpuName: (info.cpuName || cpus[0]?.model || 'Unknown CPU').trim(),
-    cpuCores: info.cpuCores || cpus.length,
-    cpuThreads: info.cpuThreads || cpus.length,
-    cpuMaxMhz: info.cpuMaxMhz || cpus[0]?.speed || 0,
-    totalRamBytes: os.totalmem(),
-    boardManufacturer: info.boardManufacturer || 'Unknown',
-    boardProduct: info.boardProduct || '',
-    biosVersion: info.biosVersion || '',
-    biosDate: info.biosDate || null,
-    hasBattery: Boolean(info.hasBattery),
-    gpus: (Array.isArray(info.gpus) ? info.gpus : info.gpus ? [info.gpus] : []).sort(
-      (a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)
-    ),
-  };
+    const profile = {
+      hostname: os.hostname(),
+      platform: os.platform(),
+      arch: os.arch(),
+      isAdmin,
+      osCaption: info.osCaption || `Windows (${os.release()})`,
+      osVersion: info.osVersion || os.release(),
+      osBuild: info.osBuild || '',
+      cpuName: (info.cpuName || cpus[0]?.model || 'Unknown CPU').trim(),
+      cpuCores: info.cpuCores || cpus.length,
+      cpuThreads: info.cpuThreads || cpus.length,
+      cpuMaxMhz: info.cpuMaxMhz || cpus[0]?.speed || 0,
+      totalRamBytes: os.totalmem(),
+      boardManufacturer: info.boardManufacturer || 'Unknown',
+      boardProduct: info.boardProduct || '',
+      biosVersion: info.biosVersion || '',
+      biosDate: info.biosDate || null,
+      hasBattery: Boolean(info.hasBattery),
+      gpus: (Array.isArray(info.gpus) ? info.gpus : info.gpus ? [info.gpus] : []).sort(
+        (a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)
+      ),
+    };
 
-  if (cachedStaticProfile.gpus.length > 0) {
-    cachedHeavy.gpu.name = cachedStaticProfile.gpus[0].name;
+    if (profile.gpus.length > 0) {
+      cachedHeavy.gpu.name = profile.gpus[0].name;
+      const hasNvidia = profile.gpus.some((g) => /nvidia/i.test(`${g.name || ''} ${g.vendor || ''}`));
+      if (!hasNvidia) nvidiaSmiAvailable = false;
+    }
+
+    if (res.ok && res.data) {
+      cachedStaticProfile = profile;
+    }
+
+    return profile;
+  })();
+
+  try {
+    return await staticProfileInFlight;
+  } finally {
+    staticProfileInFlight = null;
   }
-
-  return cachedStaticProfile;
 }
 
 async function tryNvidiaSmi() {
+  if (nvidiaSmiAvailable === false) return null;
   const res = await runExe(
     'nvidia-smi',
     ['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu', '--format=csv,noheader,nounits'],
     { timeoutMs: 2500 }
   );
-  if (!res.ok || !res.stdout.trim()) return null;
+  if (!res.ok) {
+    if (res.code === 'ENOENT' || /\bENOENT\b/i.test(res.stderr || '')) {
+      nvidiaSmiAvailable = false;
+    }
+    return null;
+  }
+  if (!res.stdout.trim()) return null;
   const line = res.stdout.trim().split(/\r?\n/)[0];
   const parts = line.split(',').map((p) => p.trim());
   if (parts.length < 5) return null;
+  nvidiaSmiAvailable = true;
   return {
     name: parts[0],
     utilizationPct: Number.isFinite(Number(parts[1])) ? Number(parts[1]) : null,
@@ -348,11 +398,26 @@ export async function refreshHeavyMetrics() {
   heavyInFlight = true;
 
   try {
-    const nvResult = await tryNvidiaSmi();
-    const psResult = await queryTelemetryWorker(!nvResult, 12000);
-
-    const profile = cachedStaticProfile;
+    const profile = cachedStaticProfile ?? (await getStaticProfile());
     const primaryGpu = profile?.gpus?.[0];
+    if (profile?.gpus?.length > 0) {
+      const hasNvidia = profile.gpus.some((g) => /nvidia/i.test(`${g.name || ''} ${g.vendor || ''}`));
+      if (!hasNvidia) nvidiaSmiAvailable = false;
+    }
+
+    let nvResult = null;
+    let psResult;
+    if (nvidiaSmiAvailable === false) {
+      psResult = await queryTelemetryWorker(true, 12000);
+    } else if (nvidiaSmiAvailable === true) {
+      [nvResult, psResult] = await Promise.all([
+        tryNvidiaSmi(),
+        queryTelemetryWorker(false, 12000),
+      ]);
+    } else {
+      nvResult = await tryNvidiaSmi();
+      psResult = await queryTelemetryWorker(!nvResult, 12000);
+    }
 
     if (psResult.ok && psResult.data) {
       const d = psResult.data;
@@ -383,13 +448,15 @@ export async function refreshHeavyMetrics() {
               ? rawVramTotalMb
               : null,
           tempC: null,
-          source: d.gpuFallback?.utilizationPct !== null ? 'cim-gpu-counters' : 'wmi',
+          source: d.gpuFallback?.utilizationPct != null ? 'cim-gpu-counters' : 'wmi',
         },
       };
     } else if (nvResult) {
       cachedHeavy.gpu = nvResult;
       cachedHeavy.updatedAt = new Date().toISOString();
     }
+  } catch {
+    // Preserve last known heavy telemetry on transient error
   } finally {
     heavyInFlight = false;
   }
@@ -473,7 +540,7 @@ export async function setProcessPriority(pid, priority) {
 export async function endProcessSafely(pid) {
   const numPid = Number(pid);
   if (!Number.isInteger(numPid) || numPid <= 4 || numPid === process.pid) {
-    return { ok: false, error: 'Refused: cannot terminate protected or RigPulse process.' };
+    return { ok: false, error: 'Refused: cannot terminate protected or DGC_RigPulse process.' };
   }
 
   const infoRes = await runPowerShellJson(

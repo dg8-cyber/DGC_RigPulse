@@ -3,6 +3,7 @@ export type NavSection =
   | 'hardware'
   | 'cleaner'
   | 'optimizer'
+  | 'diagnostics'
   | 'drivers'
   | 'safety';
 
@@ -100,10 +101,25 @@ export interface CleanerScanResult {
   targets: CleanerTarget[];
 }
 
+export interface WindowsOsInfo {
+  release: string;
+  build: number | null;
+  family: 'win11' | 'win10' | 'legacy' | 'unknown';
+  label: string;
+}
+
 export interface PowerPlan {
   guid: string;
   name: string;
   active: boolean;
+}
+
+export interface PowerPlansResponse {
+  ok: true;
+  plans: PowerPlan[];
+  hasUltimatePerformance: boolean;
+  supportsUltimateUnlock: boolean;
+  osInfo?: WindowsOsInfo;
 }
 
 export interface StartupItem {
@@ -123,6 +139,9 @@ export interface CuratedTweak {
   requiresAdmin: boolean;
   rebootRequired: boolean;
   desktopOnly?: boolean;
+  minBuild?: number;
+  maxBuild?: number;
+  osSupportLabel?: string;
   description: string;
   registryPath: string;
   valueName: string;
@@ -133,7 +152,126 @@ export interface CuratedTweak {
   currentValue: number | null;
   exists: boolean;
   isOptimized: boolean;
+  supported: boolean;
+  unsupportedReason: string | null;
   canApply: boolean;
+}
+
+export interface IntegrityRunResult {
+  actionId: string;
+  title: string;
+  mode: 'read-only' | 'repair';
+  ranAt: string;
+  durationMs: number;
+  exitCode: number;
+  timedOut: boolean;
+  health: 'healthy' | 'repairable' | 'repaired' | 'corrupted' | 'needs-reboot' | 'error' | 'unknown';
+  summary: string;
+  output: string;
+}
+
+export interface IntegrityActionItem {
+  id: string;
+  title: string;
+  commandPreview: string;
+  mode: 'read-only' | 'repair';
+  estimatedTime: string;
+  requiresAdmin: boolean;
+  description: string;
+  lastResult: IntegrityRunResult | null;
+}
+
+export interface IntegrityOverview {
+  ok: true;
+  isAdmin: boolean;
+  osInfo: WindowsOsInfo;
+  pendingReboot: {
+    rebootPending: boolean;
+    cbsPending: boolean;
+    windowsUpdatePending: boolean;
+    pendingFileRenames: boolean;
+  };
+  runningJob: { actionId: string; startedAt: string } | null;
+  actions: IntegrityActionItem[];
+}
+
+export interface NetworkAdapterDiag {
+  interfaceIndex: number;
+  name: string;
+  description: string;
+  status: string;
+  linkSpeed: string;
+  ipv4: string | null;
+  ipv6: string | null;
+  gateway: string | null;
+  dnsServers: string[];
+  dhcpEnabled: boolean | null;
+}
+
+export interface TcpGlobalSettings {
+  autoTuningLevel: string;
+  congestionProvider: string;
+  ecnCapability: string;
+  timestamps: string;
+  scalingHeuristics: string;
+  initialRtoMs: number | null;
+}
+
+export interface NetworkActionMeta {
+  id: string;
+  title: string;
+  commandPreview: string;
+  requiresAdmin: boolean;
+  rebootRequired: boolean;
+  description: string;
+}
+
+export interface NetworkDiagSnapshot {
+  ok: true;
+  scannedAt: string;
+  isAdmin: boolean;
+  adapters: NetworkAdapterDiag[];
+  tcp: TcpGlobalSettings | null;
+  dnsCacheCount: number | null;
+  actions: NetworkActionMeta[];
+}
+
+export interface NetworkPingTarget {
+  id: string;
+  label: string;
+  host: string;
+  kind: 'lan' | 'internet';
+  sent: number;
+  received: number;
+  lossPct: number;
+  minMs: number | null;
+  avgMs: number | null;
+  maxMs: number | null;
+  jitterMs: number | null;
+  status: 'good' | 'degraded' | 'unreachable';
+}
+
+export interface DnsBenchmarkItem {
+  domain: string;
+  ok: boolean;
+  latencyMs: number;
+  resolvedAddress: string | null;
+  recordCount: number;
+  error: string | null;
+}
+
+export interface NetworkProbeResult {
+  ok: true;
+  probedAt: string;
+  summary: {
+    gatewayMs: number | null;
+    avgInternetMs: number | null;
+    avgDnsMs: number | null;
+    dnsOkCount: number;
+    dnsTotalCount: number;
+  };
+  pingTargets: NetworkPingTarget[];
+  dnsResults: DnsBenchmarkItem[];
 }
 
 export interface DriverEntry {

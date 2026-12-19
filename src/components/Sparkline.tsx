@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { cn } from '../lib/cn';
 
 interface SparklineProps {
@@ -14,17 +15,24 @@ const STROKE_MAP = {
   neutral: 'stroke-ink-secondary',
 } as const;
 
-export function Sparkline({ values, max = 100, tone = 'emerald', className }: SparklineProps) {
+export const Sparkline = memo(function Sparkline({
+  values,
+  max = 100,
+  tone = 'emerald',
+  className,
+}: SparklineProps) {
   const width = 160;
   const height = 40;
-  const safe = values.length > 1 ? values : [0, values[0] ?? 0];
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
+  const cleanValues = values.map((v) => (Number.isFinite(v) ? v : 0));
+  const safe = cleanValues.length > 1 ? cleanValues : [0, cleanValues[0] ?? 0];
   const step = width / (safe.length - 1);
 
   const points = safe
     .map((v, i) => {
-      const clamped = Math.max(0, Math.min(max, v));
+      const clamped = Math.max(0, Math.min(safeMax, v));
       const x = Math.round(i * step * 10) / 10;
-      const y = Math.round((height - 4 - (clamped / max) * (height - 8)) * 10) / 10;
+      const y = Math.round((height - 4 - (clamped / safeMax) * (height - 8)) * 10) / 10;
       return `${x},${y}`;
     })
     .join(' ');
@@ -54,7 +62,7 @@ export function Sparkline({ values, max = 100, tone = 'emerald', className }: Sp
       />
     </svg>
   );
-}
+});
 
 interface RadialGaugeProps {
   /** 0-100 health/headroom score (Emerald >= 50, Amber 20-49, Coral < 20) */
@@ -64,8 +72,14 @@ interface RadialGaugeProps {
   size?: number;
 }
 
-export function RadialGauge({ score, label, sublabel, size = 104 }: RadialGaugeProps) {
-  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+export const RadialGauge = memo(function RadialGauge({
+  score,
+  label,
+  sublabel,
+  size = 104,
+}: RadialGaugeProps) {
+  const safeScore = Number.isFinite(score) ? score : 0;
+  const clamped = Math.max(0, Math.min(100, Math.round(safeScore)));
   const r = 42;
   const circ = 2 * Math.PI * r;
   const dashOffset = circ * (1 - clamped / 100);
@@ -81,6 +95,7 @@ export function RadialGauge({ score, label, sublabel, size = 104 }: RadialGaugeP
   return (
     <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
       <svg
+        role="img"
         viewBox="0 0 100 100"
         width={size}
         height={size}
@@ -119,9 +134,9 @@ export function RadialGauge({ score, label, sublabel, size = 104 }: RadialGaugeP
       </div>
     </div>
   );
-}
+});
 
-export function RigPulseMark({ className }: { className?: string }) {
+export const RigPulseMark = memo(function RigPulseMark({ className }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 32 32"
@@ -142,4 +157,4 @@ export function RigPulseMark({ className }: { className?: string }) {
       />
     </svg>
   );
-}
+});

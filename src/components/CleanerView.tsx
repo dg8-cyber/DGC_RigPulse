@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckSquare, RefreshCw, ShieldAlert, Square, Trash2 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
@@ -26,37 +26,61 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   const [cleaning, setCleaning] = useState(false);
   const [lastOutcome, setLastOutcome] = useState<CleanOutcome | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+  const scanSeqRef = useRef(0);
 
-  async function runScan(signal?: AbortSignal) {
+  const runScan = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++scanSeqRef.current;
     setScanState({ status: 'loading' });
     setConfirming(false);
     setActionError(null);
     try {
       const data = await apiGet<CleanerScanResult & { ok: true }>('/api/cleaner/scan', signal);
+      if (signal?.aborted || seq !== scanSeqRef.current) return;
       setScanState({ status: 'ready', data });
       // Auto-select safe, non-zero, non-blocked targets
       const defaults = new Set<string>();
       for (const t of data.targets) {
-        if (t.risk === 'safe' && t.bytes > 0 && (!t.requiresAdmin || isAdmin)) {
+        if (t.risk === 'safe' && t.bytes > 0 && (!t.requiresAdmin || isAdminRef.current)) {
           defaults.add(t.id);
         }
       }
       setSelectedIds(defaults);
     } catch (err) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || seq !== scanSeqRef.current) return;
       setScanState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Cache scan failed.',
       });
     }
-  }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     void runScan(controller.signal);
     return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin]);
+  }, [runScan]);
+
+  // Update admin-gated default selections when privilege state settles without re-scanning disk
+  useEffect(() => {
+    if (scanState.status !== 'ready') return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const t of scanState.data.targets) {
+        if (!t.requiresAdmin) continue;
+        if (isAdmin && t.risk === 'safe' && t.bytes > 0 && !next.has(t.id)) {
+          next.add(t.id);
+          changed = true;
+        } else if (!isAdmin && next.has(t.id)) {
+          next.delete(t.id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [isAdmin, scanState]);
 
   function toggleTarget(id: string) {
     setConfirming(false);
@@ -247,7 +271,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                       onClick={() => toggleTarget(target.id)}
                       aria-pressed={checked}
                       aria-label={`Select ${target.name}`}
-                      className="mt-0.5 shrink-0 text-ink-secondary hover:text-ink"
+                      className="-ml-1.5 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p-1.5 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink"
                     >
                       {checked ? (
                         <CheckSquare size={18} className="text-emerald-accent" />

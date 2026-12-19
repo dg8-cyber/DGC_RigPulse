@@ -2,10 +2,10 @@ $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
 $LauncherDir = Join-Path $Root 'launcher'
-$IconPath = Join-Path $LauncherDir 'rigpulse.ico'
-$CsPath = Join-Path $LauncherDir 'RigPulseLauncher.cs'
+$IconPath = Join-Path $LauncherDir 'dgc_rigpulse.ico'
+$CsPath = Join-Path $LauncherDir 'DGC_RigPulseLauncher.cs'
 $ManifestPath = Join-Path $LauncherDir 'app.manifest'
-$OutExe = Join-Path $Root 'RigPulse.exe'
+$OutExe = Join-Path $Root 'DGC_RigPulse.exe'
 $SystemRoot = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
 $CscExe = Join-Path $SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
@@ -13,7 +13,7 @@ if (-not (Test-Path $CscExe)) {
   throw "C# compiler not found at $CscExe"
 }
 
-# 1. Generate crisp multi-size RigPulse.ico (Charcoal rounded square + Emerald pulse line)
+# 1. Generate crisp multi-size dgc_rigpulse.ico (Charcoal rounded square + Emerald pulse line)
 Add-Type -AssemblyName System.Drawing
 
 function New-RigPulseBitmap([int]$size) {
@@ -99,7 +99,7 @@ foreach ($blob in $pngBlobs) {
 $bw.Dispose()
 $fs.Dispose()
 
-# 2. Generate AssemblyVersion.g.cs from package.json so RigPulse.exe metadata always stays in sync
+# 2. Generate AssemblyVersion.g.cs from package.json so DGC_RigPulse.exe metadata always stays in sync
 $PkgPath = Join-Path $Root 'package.json'
 $AppVersion = '1.0.0'
 if (Test-Path $PkgPath) {
@@ -109,6 +109,18 @@ if (Test-Path $PkgPath) {
 $WinVersion = '1.0.0.0'
 if ($AppVersion -match '^(\d+)\.(\d+)\.(\d+)') {
   $WinVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+}
+if (Test-Path $ManifestPath) {
+  $ManifestContent = [System.IO.File]::ReadAllText($ManifestPath, [System.Text.Encoding]::UTF8)
+  $UpdatedManifest = [regex]::Replace(
+    $ManifestContent,
+    '(<assemblyIdentity\b[^>]*\bversion=")[^"]*(")',
+    ('${1}' + $WinVersion + '${2}'),
+    [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+  )
+  if ($UpdatedManifest -ne $ManifestContent) {
+    [System.IO.File]::WriteAllText($ManifestPath, $UpdatedManifest, (New-Object System.Text.UTF8Encoding($false)))
+  }
 }
 $VersionCsPath = Join-Path $LauncherDir 'AssemblyVersion.g.cs'
 @"

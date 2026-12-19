@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
@@ -54,29 +54,39 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   const [upgradeLog, setUpgradeLog] = useState<string | null>(null);
   const [backingUp, setBackingUp] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const mountedRef = useRef(true);
+  const wuaAbortRef = useRef<AbortController | null>(null);
+  const wingetAbortRef = useRef<AbortController | null>(null);
 
-  async function loadInventory(signal?: AbortSignal) {
+  const loadInventory = useCallback(async (signal?: AbortSignal) => {
     setInvState({ status: 'loading' });
     try {
       const data = await apiGet<DriverInventoryResult & { ok: true }>(
         '/api/drivers/inventory',
         signal
       );
+      if (signal?.aborted || !mountedRef.current) return;
       setInvState({ status: 'ready', data });
     } catch (err) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || !mountedRef.current) return;
       setInvState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Driver inventory scan failed.',
       });
     }
-  }
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
     void loadInventory(controller.signal);
-    return () => controller.abort();
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+      wuaAbortRef.current?.abort();
+      wingetAbortRef.current?.abort();
+    };
+  }, [loadInventory]);
 
   async function handleBackupDrivers() {
     setBackingUp(true);
@@ -85,29 +95,37 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       const res = await apiPost<{ ok: true; backupDir: string; count: number }>(
         '/api/drivers/backup'
       );
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'ok',
         text: `Exported ${res.count} third-party driver package(s) to ${res.backupDir}`,
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Driver backup failed.',
       });
     } finally {
-      setBackingUp(false);
+      if (mountedRef.current) setBackingUp(false);
     }
   }
 
   async function handleScanWua() {
+    wuaAbortRef.current?.abort();
+    const controller = new AbortController();
+    wuaAbortRef.current = controller;
     setSubTab('wua');
     setWuaState({ status: 'loading' });
     try {
       const res = await apiGet<{ ok: true; updates: WindowsUpdateDriver[]; scannedAt: string }>(
-        '/api/drivers/windows-updates'
+        '/api/drivers/windows-updates',
+        controller.signal
       );
+      if (controller.signal.aborted || !mountedRef.current) return;
       setWuaState({ status: 'ready', updates: res.updates, scannedAt: res.scannedAt });
     } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
       setWuaState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Windows Update driver query failed.',
@@ -116,6 +134,9 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   }
 
   async function handleScanWinget() {
+    wingetAbortRef.current?.abort();
+    const controller = new AbortController();
+    wingetAbortRef.current = controller;
     setSubTab('winget');
     setWingetState({ status: 'loading' });
     try {
@@ -125,7 +146,8 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         installUrl?: string;
         upgrades: WingetUpgradeItem[];
         scannedAt: string;
-      }>('/api/drivers/winget');
+      }>('/api/drivers/winget', controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       if (res.wingetAvailable === false) {
         setWingetState({
           status: 'unavailable',
@@ -135,6 +157,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       }
       setWingetState({ status: 'ready', upgrades: res.upgrades, scannedAt: res.scannedAt });
     } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
       setWingetState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Winget scan failed.',
@@ -160,6 +183,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       const res = await apiPost<{ ok: true; output: string }>(endpoint, {
         packageId: pkg.id,
       });
+      if (!mountedRef.current) return;
       const verb =
         action === 'install'
           ? 'Installed latest'
@@ -170,6 +194,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       setUpgradeLog(res.output || 'Winget command completed.');
       await handleScanWinget();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : `Winget ${action} failed for ${pkg.id}.`,
@@ -178,22 +203,27 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         setUpgradeLog(err.output);
       }
     } finally {
-      setUpgradingId(null);
+      if (mountedRef.current) setUpgradingId(null);
     }
   }
 
   const drivers = invState.status === 'ready' ? invState.data.drivers : [];
-  const classes = ['All', ...Array.from(new Set(drivers.map((d) => d.deviceClass)))];
-  const filteredDrivers = drivers.filter((d) => {
-    if (classFilter !== 'All' && d.deviceClass !== classFilter) return false;
-    if (!query.trim()) return true;
-    const q = query.toLowerCase();
-    return (
-      d.deviceName.toLowerCase().includes(q) ||
-      (d.provider ?? '').toLowerCase().includes(q) ||
-      (d.version ?? '').toLowerCase().includes(q)
-    );
-  });
+  const classes = useMemo(
+    () => ['All', ...Array.from(new Set(drivers.map((d) => d.deviceClass)))],
+    [drivers]
+  );
+  const filteredDrivers = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return drivers.filter((d) => {
+      if (classFilter !== 'All' && d.deviceClass !== classFilter) return false;
+      if (!q) return true;
+      return (
+        d.deviceName.toLowerCase().includes(q) ||
+        (d.provider ?? '').toLowerCase().includes(q) ||
+        (d.version ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [drivers, classFilter, query]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -403,10 +433,14 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             <button
               type="button"
               aria-label="Refresh driver inventory"
+              disabled={invState.status === 'loading'}
               onClick={() => void loadInventory()}
-              className="inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink"
+              className="inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink disabled:opacity-50"
             >
-              <RefreshCw size={13} />
+              <RefreshCw
+                size={13}
+                className={cn(invState.status === 'loading' && 'animate-spin')}
+              />
             </button>
           </div>
         )}
@@ -435,8 +469,11 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {filteredDrivers.map((d) => (
-                    <tr key={`${d.deviceId}-${d.version}`} className="hover:bg-elevated/50">
+                  {filteredDrivers.map((d, idx) => (
+                    <tr
+                      key={`${d.deviceClass}-${d.deviceName}-${d.version}-${idx}`}
+                      className="hover:bg-elevated/50"
+                    >
                       <td className="max-w-[280px] truncate px-5 py-3 font-medium text-ink">
                         {d.deviceName}
                       </td>

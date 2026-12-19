@@ -3,7 +3,10 @@ export function formatBytes(bytes: number | null | undefined, decimals = 1): str
   if (bytes === 0) return '0 B';
   const k = 1024;
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const idx = Math.min(units.length - 1, Math.floor(Math.log(Math.abs(bytes)) / Math.log(k)));
+  const idx = Math.max(
+    0,
+    Math.min(units.length - 1, Math.floor(Math.log(Math.abs(bytes)) / Math.log(k)))
+  );
   const val = bytes / Math.pow(k, idx);
   return `${val.toFixed(idx === 0 ? 0 : decimals)} ${units[idx]}`;
 }

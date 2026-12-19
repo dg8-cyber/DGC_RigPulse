@@ -3,7 +3,21 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
 
-import { parsePowerCfgList } from '../lib/optimizer.mjs';
+import {
+  CURATED_TWEAKS,
+  evaluateTweakCompatibility,
+  getWindowsOsInfo,
+  parsePowerCfgDuplicateGuid,
+  parsePowerCfgList,
+  parseWindowsBuild,
+} from '../lib/optimizer.mjs';
+import {
+  cleanIntegrityOutput,
+  decodeWindowsBuffer,
+  isValidIpv4,
+  parseIntegrityResult,
+  summarizePingSamples,
+} from '../lib/diagnostics.mjs';
 import { parseWingetUpgradeOutput, buildOfficialVendorLinks } from '../lib/drivers.mjs';
 import { resolveDataDir } from '../lib/audit-store.mjs';
 import { refreshHeavyMetrics, stopTelemetryWorker } from '../lib/telemetry.mjs';
@@ -44,7 +58,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   });
 }
 
-describe('RigPulse parsers', () => {
+describe('DGC_RigPulse parsers', () => {
   it('parses powercfg /list output with active marker', () => {
     const sample = `
 Existing Power Schemes (* Active)
@@ -116,9 +130,104 @@ Name                           Id                                Version   VerfÃ
     assert.equal(links[0].vendor, 'NVIDIA');
     assert.equal(links[1].vendor, 'Realtek');
   });
+
+  it('parses Windows 10/11 build numbers and gates OS-specific tweaks accurately', () => {
+    assert.equal(parseWindowsBuild('10.0.17763'), 17763);
+    assert.equal(parseWindowsBuild('10.0.19045'), 19045);
+    assert.equal(parseWindowsBuild('10.0.26100'), 26100);
+    assert.equal(parseWindowsBuild('invalid'), null);
+
+    assert.equal(getWindowsOsInfo('10.0.19045').family, 'win10');
+    assert.equal(getWindowsOsInfo('10.0.22631').family, 'win11');
+
+    const hags = CURATED_TWEAKS.find((t) => t.id === 'hw-gpu-scheduling');
+    assert.equal(evaluateTweakCompatibility(hags, 18363).supported, false);
+    assert.equal(evaluateTweakCompatibility(hags, 19041).supported, true);
+    assert.equal(evaluateTweakCompatibility(hags, 26100).supported, true);
+
+    const endTask = CURATED_TWEAKS.find((t) => t.id === 'win11-taskbar-end-task');
+    assert.equal(evaluateTweakCompatibility(endTask, 19045).supported, false);
+    assert.equal(evaluateTweakCompatibility(endTask, 22000).supported, false);
+    assert.equal(evaluateTweakCompatibility(endTask, 22621).supported, true);
+
+    const newsFeed = CURATED_TWEAKS.find((t) => t.id === 'win10-news-interests');
+    assert.equal(evaluateTweakCompatibility(newsFeed, 17763).supported, false);
+    assert.equal(evaluateTweakCompatibility(newsFeed, 19045).supported, true);
+    assert.equal(evaluateTweakCompatibility(newsFeed, 22631).supported, false);
+
+    assert.equal(
+      parsePowerCfgDuplicateGuid(
+        'GUID des Energieschemas: 9c4f1d22-4a8e-4e9b-8f12-1234567890ab  (Ultimative Leistung)\r\n'
+      ),
+      '9c4f1d22-4a8e-4e9b-8f12-1234567890ab'
+    );
+  });
+
+  it('decodes UTF-16LE SFC buffers, strips progress spam, and classifies DISM/SFC results', () => {
+    const utf16Text =
+      'Beginning verification phase of system scan.\r\nVerification 15% complete.\r\nVerification 100% complete.\r\nWindows Resource Protection did not find any integrity violations.\r\n';
+    const utf16Buf = Buffer.from(utf16Text, 'utf16le');
+    const decoded = decodeWindowsBuffer(utf16Buf);
+    assert.ok(decoded.includes('Windows Resource Protection did not find any integrity violations.'));
+
+    const sfcClean = parseIntegrityResult('sfc-verify', decoded, '', 0);
+    assert.equal(sfcClean.health, 'healthy');
+    assert.ok(!sfcClean.output.includes('15% complete'));
+
+    const dismOutput =
+      'Deployment Image Servicing and Management tool\r\n[===  12.0%  ]\r\nThe component store is repairable.\r\nThe operation completed successfully.';
+    const dismParsed = parseIntegrityResult('dism-scan', dismOutput, '', 0);
+    assert.equal(dismParsed.health, 'repairable');
+    assert.ok(!dismParsed.output.includes('12.0%'));
+
+    const sfcRepaired = parseIntegrityResult(
+      'sfc-scan',
+      'Windows Resource Protection found corrupt files and successfully repaired them.',
+      '',
+      0
+    );
+    assert.equal(sfcRepaired.health, 'repaired');
+    assert.equal(cleanIntegrityOutput('a\r\nb\u0000'), 'a\nb');
+
+    const dismReboot = parseIntegrityResult(
+      'dism-restore',
+      'Der Vorgang wurde erfolgreich abgeschlossen. Neustart erforderlich.',
+      '',
+      3010
+    );
+    assert.equal(dismReboot.health, 'needs-reboot');
+
+    const localizedRestore = parseIntegrityResult(
+      'dism-restore',
+      'Der Vorgang wurde erfolgreich abgeschlossen.',
+      '',
+      0
+    );
+    assert.equal(localizedRestore.health, 'repaired');
+  });
+
+  it('validates IPv4 literals and summarizes ping jitter & packet loss', () => {
+    assert.equal(isValidIpv4('192.168.1.1'), true);
+    assert.equal(isValidIpv4('1.1.1.1'), true);
+    assert.equal(isValidIpv4('999.1.1.1'), false);
+    assert.equal(isValidIpv4('1.1.1.1 & calc.exe'), false);
+
+    const good = summarizePingSamples([10, 14, 12, 16], 4);
+    assert.equal(good.status, 'good');
+    assert.equal(good.minMs, 10);
+    assert.equal(good.maxMs, 16);
+    assert.equal(good.avgMs, 13);
+    assert.equal(good.jitterMs, 3.3);
+    assert.equal(good.lossPct, 0);
+
+    const lost = summarizePingSamples([], 4);
+    assert.equal(lost.status, 'unreachable');
+    assert.equal(lost.lossPct, 100);
+    assert.equal(lost.avgMs, null);
+  });
 });
 
-describe('RigPulse local API security & routes', () => {
+describe('DGC_RigPulse local API security & routes', () => {
   const { server, sessionToken } = createRigPulseServer({ sessionToken: 'test-token-123' });
   let baseUrl = '';
   let boundPort = 0;
@@ -132,12 +241,13 @@ describe('RigPulse local API security & routes', () => {
     });
   });
 
-  after(() => {
-    server.close();
+  after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
   });
 
   it('blocks static path traversal and sibling prefix bypasses', () => {
-    const fakeDist = path.resolve('C:\\RigPulse\\dist');
+    const fakeDist = path.resolve('C:\\DGC_RigPulse\\dist');
     assert.equal(resolveSafeDistPath(fakeDist, '/index.html').ok, true);
     assert.equal(resolveSafeDistPath(fakeDist, '/assets/app.js').ok, true);
 
@@ -194,8 +304,10 @@ describe('RigPulse local API security & routes', () => {
     assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
     const health = await healthRes.json();
     assert.equal(health.ok, true);
-    assert.equal(health.service, 'rigpulse');
+    assert.equal(health.service, 'dgc_rigpulse');
     assert.equal(typeof health.version, 'string');
+    assert.equal(typeof health.rootDir, 'string');
+    assert.ok(health.rootDir.length > 0);
     assert.equal(health.port, boundPort);
 
     const badClean = await fetch(`${baseUrl}/api/cleaner/clean`, {
@@ -261,7 +373,7 @@ describe('RigPulse local API security & routes', () => {
       const resolved = resolveDataDir();
       assert.ok(resolved.length > 0);
       if (process.platform === 'win32') {
-        assert.ok(resolved.endsWith('RigPulse') || resolved.endsWith('data'));
+        assert.ok(resolved.endsWith('DGC_RigPulse') || resolved.endsWith('data'));
       }
     } finally {
       if (prev === undefined) delete process.env.RIGPULSE_DATA_DIR;
@@ -291,31 +403,31 @@ describe('RigPulse local API security & routes', () => {
     const hashA = 'a'.repeat(64);
     const hashB = 'b'.repeat(64);
     const sums = parseSha256Sums(
-      `\uFEFF${hashA}  RigPulse-v1.1.0-win-x64-Setup.exe\r\n${hashB} *RigPulse-v1.1.0-win-x64-portable.zip\r\ninvalid line`
+      `\uFEFF${hashA}  DGC_RigPulse-v1.1.0-win-x64-Setup.exe\r\n${hashB} *DGC_RigPulse-v1.1.0-win-x64-portable.zip\r\ninvalid line`
     );
-    assert.equal(sums.get('rigpulse-v1.1.0-win-x64-setup.exe'), hashA);
-    assert.equal(sums.get('rigpulse-v1.1.0-win-x64-portable.zip'), hashB);
+    assert.equal(sums.get('dgc_rigpulse-v1.1.0-win-x64-setup.exe'), hashA);
+    assert.equal(sums.get('dgc_rigpulse-v1.1.0-win-x64-portable.zip'), hashB);
 
     assert.equal(
       isTrustedReleaseAssetUrl(
-        'https://github.com/dg8-cyber/RigPulse/releases/download/v1.1.0/RigPulse-v1.1.0-win-x64-Setup.exe',
-        'dg8-cyber/RigPulse'
+        'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0/DGC_RigPulse-v1.1.0-win-x64-Setup.exe',
+        'dg8-cyber/DGC_RigPulse'
       ),
       true
     );
     assert.equal(
       isTrustedReleaseAssetUrl(
-        'https://github.com/evil-org/RigPulse/releases/download/v1.1.0/RigPulse-v1.1.0-win-x64-Setup.exe',
-        'dg8-cyber/RigPulse'
+        'https://github.com/evil-org/DGC_RigPulse/releases/download/v1.1.0/DGC_RigPulse-v1.1.0-win-x64-Setup.exe',
+        'dg8-cyber/DGC_RigPulse'
       ),
       false
     );
     assert.equal(
-      isTrustedReleaseAssetUrl('http://github.com/dg8-cyber/RigPulse/releases/download/v1.1.0/a.exe', 'dg8-cyber/RigPulse'),
+      isTrustedReleaseAssetUrl('http://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0/a.exe', 'dg8-cyber/DGC_RigPulse'),
       false
     );
     assert.equal(
-      isTrustedReleaseAssetUrl('https://evil.example.com/RigPulse-Setup.exe', 'dg8-cyber/RigPulse'),
+      isTrustedReleaseAssetUrl('https://evil.example.com/DGC_RigPulse-Setup.exe', 'dg8-cyber/DGC_RigPulse'),
       false
     );
 
@@ -323,29 +435,29 @@ describe('RigPulse local API security & routes', () => {
       {
         assets: [
           {
-            name: 'RigPulse-v1.1.0-win-x64-Setup.exe',
+            name: 'DGC_RigPulse-v1.1.0-win-x64-Setup.exe',
             size: 35000000,
             browser_download_url:
-              'https://github.com/dg8-cyber/RigPulse/releases/download/v1.1.0/RigPulse-v1.1.0-win-x64-Setup.exe',
+              'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0/DGC_RigPulse-v1.1.0-win-x64-Setup.exe',
           },
           {
-            name: 'RigPulse-v1.1.0-win-x64-portable.zip',
+            name: 'DGC_RigPulse-v1.1.0-win-x64-portable.zip',
             size: 36000000,
             browser_download_url:
-              'https://github.com/dg8-cyber/RigPulse/releases/download/v1.1.0/RigPulse-v1.1.0-win-x64-portable.zip',
+              'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0/DGC_RigPulse-v1.1.0-win-x64-portable.zip',
           },
           {
             name: 'SHA256SUMS.txt',
             size: 200,
             browser_download_url:
-              'https://github.com/dg8-cyber/RigPulse/releases/download/v1.1.0/SHA256SUMS.txt',
+              'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0/SHA256SUMS.txt',
           },
         ],
       },
-      'dg8-cyber/RigPulse'
+      'dg8-cyber/DGC_RigPulse'
     );
-    assert.equal(selected.setupAsset?.name, 'RigPulse-v1.1.0-win-x64-Setup.exe');
-    assert.equal(selected.portableAsset?.name, 'RigPulse-v1.1.0-win-x64-portable.zip');
+    assert.equal(selected.setupAsset?.name, 'DGC_RigPulse-v1.1.0-win-x64-Setup.exe');
+    assert.equal(selected.portableAsset?.name, 'DGC_RigPulse-v1.1.0-win-x64-portable.zip');
     assert.equal(selected.checksumsAsset?.name, 'SHA256SUMS.txt');
 
     // Updater API routes enforce auth and reject invalid settings / source-checkout auto-install
@@ -366,5 +478,97 @@ describe('RigPulse local API security & routes', () => {
       body: JSON.stringify({}),
     });
     assert.equal(sourceInstall.status, 400);
+  });
+
+  it('enforces auth and strict allowlists on diagnostics and power unlocker routes', async () => {
+    await ready;
+    for (const route of ['/api/diagnostics/integrity', '/api/diagnostics/network']) {
+      const unauth = await fetch(`${baseUrl}${route}`);
+      assert.equal(unauth.status, 401, `Expected 401 on ${route}`);
+    }
+
+    const badIntegrity = await fetch(`${baseUrl}/api/diagnostics/integrity/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RigPulse-Token': sessionToken },
+      body: JSON.stringify({ actionId: 'dism-check && calc.exe' }),
+    });
+    assert.equal(badIntegrity.status, 400);
+
+    const badNetAction = await fetch(`${baseUrl}/api/diagnostics/network/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RigPulse-Token': sessionToken },
+      body: JSON.stringify({ actionId: 'flush-dns; whoami' }),
+    });
+    assert.equal(badNetAction.status, 400);
+
+    const intRes = await fetch(`${baseUrl}/api/diagnostics/integrity`, {
+      headers: { 'X-RigPulse-Token': sessionToken },
+    });
+    assert.equal(intRes.status, 200);
+    const intData = await intRes.json();
+    assert.equal(intData.ok, true);
+    assert.ok(Array.isArray(intData.actions));
+    assert.equal(intData.actions.length, 5);
+
+    const netRes = await fetch(`${baseUrl}/api/diagnostics/network`, {
+      headers: { 'X-RigPulse-Token': sessionToken },
+    });
+    assert.equal(netRes.status, 200);
+    const netData = await netRes.json();
+    assert.equal(netData.ok, true);
+    assert.ok(Array.isArray(netData.adapters));
+    assert.ok(netData.adapters.length > 0, 'Expected at least one Windows network adapter');
+    assert.equal(typeof netData.adapters[0].name, 'string');
+    assert.ok(Array.isArray(netData.adapters[0].dnsServers));
+  });
+
+  it('handles directory static paths, SSE stream auth/frames, body limits, and protected runtime blocks', async () => {
+    await ready;
+
+    // Directory path inside dist/ must respond immediately (never hang)
+    const dirRes = await fetch(`${baseUrl}/assets`);
+    assert.ok(dirRes.status === 200 || dirRes.status === 404, `Unexpected /assets status: ${dirRes.status}`);
+
+    // SSE rejects missing token
+    const sseUnauth = await fetch(`${baseUrl}/api/telemetry/stream`);
+    assert.equal(sseUnauth.status, 401);
+
+    // SSE delivers initial telemetry frame and cleans up on abort
+    const sseController = new AbortController();
+    const sseRes = await fetch(
+      `${baseUrl}/api/telemetry/stream?token=${encodeURIComponent(sessionToken)}`,
+      { signal: sseController.signal }
+    );
+    assert.equal(sseRes.status, 200);
+    assert.ok(sseRes.headers.get('content-type')?.includes('text/event-stream'));
+    const reader = sseRes.body.getReader();
+    const firstChunk = await reader.read();
+    const text = new TextDecoder().decode(firstChunk.value || new Uint8Array());
+    assert.ok(text.includes('event: telemetry'));
+    sseController.abort();
+    await reader.cancel().catch(() => {});
+
+    // Non-object JSON & oversized payload rejection
+    const arrayJson = await fetch(`${baseUrl}/api/cleaner/clean`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RigPulse-Token': sessionToken },
+      body: '[]',
+    });
+    assert.equal(arrayJson.status, 400);
+
+    const hugeBody = await fetch(`${baseUrl}/api/cleaner/clean`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RigPulse-Token': sessionToken },
+      body: JSON.stringify({ targetIds: ['x'.repeat(300 * 1024)] }),
+    });
+    assert.equal(hugeBody.status, 413);
+
+    // Critical runtime uninstall protection
+    const blockVcRedist = await fetch(`${baseUrl}/api/drivers/winget/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RigPulse-Token': sessionToken },
+      body: JSON.stringify({ packageId: 'Microsoft.VCRedist.2015+.x64' }),
+    });
+    assert.equal(blockVcRedist.status, 400);
   });
 });

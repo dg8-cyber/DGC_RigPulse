@@ -11,11 +11,12 @@ import { stopTelemetryWorker } from './telemetry.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
-const DEFAULT_REPO = 'dg8-cyber/RigPulse';
+const DEFAULT_REPO = 'dg8-cyber/DGC_RigPulse';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ASSET_BYTES = 150 * 1024 * 1024; // 150 MB safety cap
+const MAX_SUMS_BYTES = 1024 * 1024; // 1 MB safety cap for SHA256SUMS.txt
 
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
@@ -162,8 +163,8 @@ export function selectReleaseAssets(release, repo) {
   };
 
   return {
-    setupAsset: findAsset((n) => /^RigPulse-v[\w.-]+-win-x64-Setup\.exe$/i.test(n)),
-    portableAsset: findAsset((n) => /^RigPulse-v[\w.-]+-win-x64-portable\.zip$/i.test(n)),
+    setupAsset: findAsset((n) => /^(?:DGC_)?RigPulse-v[\w.-]+-win-x64-Setup\.exe$/i.test(n)),
+    portableAsset: findAsset((n) => /^(?:DGC_)?RigPulse-v[\w.-]+-win-x64-portable\.zip$/i.test(n)),
     checksumsAsset: findAsset((n) => /^SHA256SUMS\.txt$/i.test(n)),
   };
 }
@@ -215,7 +216,7 @@ function truncateNotes(body) {
   return cleaned.length > 2200 ? `${cleaned.slice(0, 2200)}\n...` : cleaned;
 }
 
-export async function checkForUpdates({ force = false, fetchImpl = fetch } = {}) {
+async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
   const currentVersion = getAppVersion();
   const repo = getUpdateRepo();
   const installMode = detectInstallMode();
@@ -246,10 +247,11 @@ export async function checkForUpdates({ force = false, fetchImpl = fetch } = {})
   }
 
   if (!force && cachedCheck && Date.now() - cachedAt < CACHE_TTL_MS) {
-    return sanitizePublicStatus({
+    return {
       ...cachedCheck,
       autoCheckUpdates: settings.autoCheckUpdates,
-    });
+      installState,
+    };
   }
 
   const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
@@ -260,7 +262,7 @@ export async function checkForUpdates({ force = false, fetchImpl = fetch } = {})
     const res = await fetchImpl(apiUrl, {
       headers: {
         Accept: 'application/vnd.github+json',
-        'User-Agent': `RigPulse/${currentVersion}`,
+        'User-Agent': `DGC_RigPulse/${currentVersion}`,
         'X-GitHub-Api-Version': '2022-11-28',
       },
       signal: controller.signal,
@@ -371,13 +373,13 @@ export async function checkForUpdates({ force = false, fetchImpl = fetch } = {})
       _assets: { chosenAsset, checksumsAsset },
       installState,
       message: updateAvailable
-        ? `RigPulse v${parsedLatest.raw} is available.`
-        : `RigPulse v${currentVersion} is up to date.`,
+        ? `DGC_RigPulse v${parsedLatest.raw} is available.`
+        : `DGC_RigPulse v${currentVersion} is up to date.`,
     };
 
     cachedCheck = result;
     cachedAt = Date.now();
-    return sanitizePublicStatus(result);
+    return result;
   } catch (err) {
     return {
       ok: true,
@@ -408,6 +410,11 @@ export async function checkForUpdates({ force = false, fetchImpl = fetch } = {})
   }
 }
 
+export async function checkForUpdates(options = {}) {
+  const result = await performUpdateCheck(options);
+  return sanitizePublicStatus(result);
+}
+
 function sanitizePublicStatus(result) {
   if (!result) return result;
   const { _assets, ...publicFields } = result;
@@ -419,88 +426,163 @@ export async function getUpdaterStatus() {
   return sanitizePublicStatus(status);
 }
 
-async function fetchWithTrustedRedirects(url, headers, timeoutMs) {
-  let currentUrl = url;
-  for (let hops = 0; hops < 5; hops++) {
-    const parsed = new URL(currentUrl);
-    if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase())) {
-      throw new Error(`Blocked untrusted download host: ${parsed.hostname}`);
+function createInactivityAbort(timeoutMs) {
+  const controller = new AbortController();
+  let timer = null;
+  const reset = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(
+      () => controller.abort(new Error(`Download timed out after ${Math.round(timeoutMs / 1000)}s of inactivity.`)),
+      timeoutMs
+    );
+  };
+  const cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
+  };
+  reset();
+  return { signal: controller.signal, reset, cancel };
+}
+
+async function fetchWithTrustedRedirects(url, headers, timeoutMs, repo, abortCtrl = null) {
+  let currentUrl = url;
+  const localAbort = abortCtrl ? null : createInactivityAbort(timeoutMs);
+  const activeAbort = abortCtrl || localAbort;
+
+  try {
+    for (let hops = 0; hops < 5; hops++) {
+      if (!isTrustedReleaseAssetUrl(currentUrl, repo)) {
+        let host = currentUrl;
+        try {
+          host = new URL(currentUrl).hostname;
+        } catch {
+          // keep raw string
+        }
+        throw new Error(`Blocked untrusted download URL: ${host}`);
+      }
+      activeAbort.reset();
       const res = await fetch(currentUrl, {
         headers,
         redirect: 'manual',
-        signal: controller.signal,
+        signal: activeAbort.signal,
       });
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+        await res.body?.cancel().catch(() => {});
         currentUrl = new URL(res.headers.get('location'), currentUrl).toString();
         continue;
       }
       if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
         throw new Error(`Download failed with HTTP ${res.status}`);
       }
       return res;
-    } finally {
-      clearTimeout(timer);
     }
+    throw new Error('Too many redirects while downloading update.');
+  } finally {
+    localAbort?.cancel();
   }
-  throw new Error('Too many redirects while downloading update.');
 }
 
-async function downloadAndHashFile(url, destPath, expectedTotalBytes, userAgent) {
-  const res = await fetchWithTrustedRedirects(
-    url,
-    { 'User-Agent': userAgent, Accept: 'application/octet-stream' },
-    DOWNLOAD_TIMEOUT_MS
-  );
-  const contentLength = Number(res.headers.get('content-length')) || expectedTotalBytes || 0;
-  if (contentLength > MAX_ASSET_BYTES) {
-    throw new Error('Update package exceeds maximum allowed size (150 MB).');
+async function readBoundedText(res, maxBytes, abortCtrl) {
+  const contentLength = Number(res.headers.get('content-length')) || 0;
+  if (contentLength > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`Manifest exceeds maximum allowed size (${Math.round(maxBytes / 1024)} KB).`);
   }
-
-  installState = {
-    ...installState,
-    phase: 'downloading',
-    totalBytes: contentLength,
-    bytesDownloaded: 0,
-    progressPct: 0,
-    message: 'Downloading release package from GitHub...',
-  };
-
-  await fs.mkdir(path.dirname(destPath), { recursive: true });
-  const fh = await fs.open(destPath, 'w');
-  const hash = crypto.createHash('sha256');
-  let downloaded = 0;
-
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error(`Manifest exceeds maximum allowed size (${Math.round(maxBytes / 1024)} KB).`);
+    }
+    return text;
+  }
+  const chunks = [];
+  let total = 0;
   try {
-    const reader = res.body?.getReader();
-    if (!reader) throw new Error('Response body stream unavailable.');
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      downloaded += value.byteLength;
-      if (downloaded > MAX_ASSET_BYTES) {
-        throw new Error('Update download exceeded 150 MB safety cap.');
+      abortCtrl?.reset();
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`Manifest exceeded ${Math.round(maxBytes / 1024)} KB safety cap.`);
       }
-      hash.update(value);
-      await fh.write(value);
-      installState = {
-        ...installState,
-        bytesDownloaded: downloaded,
-        totalBytes: contentLength || downloaded,
-        progressPct: contentLength > 0 ? Math.min(99, Math.round((downloaded / contentLength) * 100)) : 50,
-      };
+      chunks.push(Buffer.from(value));
     }
+    return Buffer.concat(chunks).toString('utf8');
   } catch (err) {
-    await fh.close().catch(() => {});
-    await fs.unlink(destPath).catch(() => {});
+    await res.body?.cancel().catch(() => {});
     throw err;
   }
+}
 
-  await fh.close();
-  return hash.digest('hex').toLowerCase();
+async function downloadAndHashFile(url, destPath, expectedTotalBytes, userAgent, repo) {
+  const abortCtrl = createInactivityAbort(DOWNLOAD_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetchWithTrustedRedirects(
+      url,
+      { 'User-Agent': userAgent, Accept: 'application/octet-stream' },
+      DOWNLOAD_TIMEOUT_MS,
+      repo,
+      abortCtrl
+    );
+    const contentLength = Number(res.headers.get('content-length')) || expectedTotalBytes || 0;
+    if (contentLength > MAX_ASSET_BYTES) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error('Update package exceeds maximum allowed size (150 MB).');
+    }
+
+    installState = {
+      ...installState,
+      phase: 'downloading',
+      totalBytes: contentLength,
+      bytesDownloaded: 0,
+      progressPct: 0,
+      message: 'Downloading release package from GitHub...',
+    };
+
+    await fs.mkdir(path.dirname(destPath), { recursive: true });
+    const fh = await fs.open(destPath, 'w');
+    const hash = crypto.createHash('sha256');
+    let downloaded = 0;
+
+    try {
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error('Response body stream unavailable.');
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        abortCtrl.reset();
+        downloaded += value.byteLength;
+        if (downloaded > MAX_ASSET_BYTES) {
+          throw new Error('Update download exceeded 150 MB safety cap.');
+        }
+        hash.update(value);
+        await fh.write(value);
+        installState = {
+          ...installState,
+          bytesDownloaded: downloaded,
+          totalBytes: contentLength || downloaded,
+          progressPct: contentLength > 0 ? Math.min(99, Math.round((downloaded / contentLength) * 100)) : 50,
+        };
+      }
+    } catch (err) {
+      await res.body?.cancel().catch(() => {});
+      await fh.close().catch(() => {});
+      await fs.unlink(destPath).catch(() => {});
+      throw err;
+    }
+
+    await fh.close();
+    return hash.digest('hex').toLowerCase();
+  } finally {
+    abortCtrl.cancel();
+  }
 }
 
 function escapePsSingle(str) {
@@ -508,7 +590,10 @@ function escapePsSingle(str) {
 }
 
 async function spawnWindowsUpdateHelper({ mode, artifactPath, appDir, serverPid }) {
-  const scriptPath = path.join(os.tmpdir(), `rigpulse-update-${Date.now()}.ps1`);
+  const scriptPath = path.join(
+    os.tmpdir(),
+    `dgc-rigpulse-update-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.ps1`
+  );
   const safeArtifact = escapePsSingle(artifactPath);
   const safeAppDir = escapePsSingle(appDir);
 
@@ -519,28 +604,7 @@ $ErrorActionPreference = 'Stop'
 $targetPid = ${Number(serverPid)}
 $installer = '${safeArtifact}'
 $appDir = '${safeAppDir}'
-$launcher = Join-Path $appDir 'RigPulse.exe'
-
-for ($i = 0; $i -lt 25; $i++) {
-  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 400
-}
-
-$proc = Start-Process -FilePath $installer -ArgumentList '/SP-', '/SILENT', '/NORESTART', '/CLOSEAPPLICATIONS' -PassThru -Wait
-if ($proc.ExitCode -eq 0 -and (Test-Path $launcher)) {
-  Start-Process -FilePath $launcher -WorkingDirectory $appDir
-}
-Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
-`;
-  } else {
-    // Portable mode: replace app payload while strictly preserving portable.txt and .\data
-    scriptBody = `
-$ErrorActionPreference = 'Stop'
-$targetPid = ${Number(serverPid)}
-$zipFile = '${safeArtifact}'
-$appDir = '${safeAppDir}'
-$stageDir = Join-Path $env:TEMP ('rigpulse-stage-' + [Guid]::NewGuid().ToString('N'))
-$launcher = Join-Path $appDir 'RigPulse.exe'
+$launcher = Join-Path $appDir 'DGC_RigPulse.exe'
 
 for ($i = 0; $i -lt 25; $i++) {
   if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
@@ -553,35 +617,144 @@ if ($lingering) {
 }
 
 try {
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  $dirWritable = $false
+  try {
+    $probe = Join-Path $appDir ('.write-test-' + [Guid]::NewGuid().ToString('N'))
+    [IO.File]::WriteAllText($probe, '')
+    Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    $dirWritable = $true
+  } catch {
+    $dirWritable = $false
+  }
+
+  $startParams = @{
+    FilePath = $installer
+    ArgumentList = @('/SP-', '/SILENT', '/NORESTART', '/CLOSEAPPLICATIONS')
+    PassThru = $true
+    Wait = $true
+  }
+  if (-not $isAdmin -and -not $dirWritable) {
+    $startParams['Verb'] = 'RunAs'
+  }
+
+  $proc = Start-Process @startParams
+  if ($proc.ExitCode -eq 0) {
+    if (Test-Path -LiteralPath $installer) {
+      Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $launcher) {
+      Start-Process -FilePath $launcher -WorkingDirectory $appDir
+    }
+  }
+} finally {
+  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+}
+`;
+  } else {
+    // Portable mode: replace app payload atomically while strictly preserving portable.txt and .\data
+    scriptBody = `
+$ErrorActionPreference = 'Stop'
+$targetPid = ${Number(serverPid)}
+$zipFile = '${safeArtifact}'
+$appDir = '${safeAppDir}'
+$stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
+$stageDir = Join-Path $env:TEMP ('dgc-rigpulse-stage-' + [Guid]::NewGuid().ToString('N'))
+$backupDir = Join-Path $appDir ('.update-backup-' + $stamp + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
+$launcher = Join-Path $appDir 'DGC_RigPulse.exe'
+
+for ($i = 0; $i -lt 25; $i++) {
+  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 400
+}
+$lingering = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+if ($lingering) {
+  Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+}
+
+$movedItems = @()
+$updateSucceeded = $false
+try {
   Expand-Archive -LiteralPath $zipFile -DestinationPath $stageDir -Force
+
+  foreach ($reqRel in @('dist\\index.html', 'server\\index.mjs', 'runtime\\node.exe')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stageDir $reqRel))) {
+      throw "Invalid portable update archive: missing $reqRel"
+    }
+  }
+
+  New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
   foreach ($dirName in @('dist', 'server', 'runtime')) {
     $src = Join-Path $stageDir $dirName
     $dst = Join-Path $appDir $dirName
-    if (Test-Path $src) {
-      if (Test-Path $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+    $bak = Join-Path $backupDir $dirName
+    if (Test-Path -LiteralPath $src) {
+      if (Test-Path -LiteralPath $dst) {
+        Move-Item -LiteralPath $dst -Destination $bak -Force
+        $movedItems += $dirName
+      }
       Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
     }
   }
 
-  foreach ($fileName in @('RigPulse.exe', 'package.json', 'LICENSE', 'README.md', 'SECURITY.md')) {
+  foreach ($fileName in @('DGC_RigPulse.exe', 'package.json', 'LICENSE', 'README.md', 'SECURITY.md')) {
     $srcFile = Join-Path $stageDir $fileName
-    if (Test-Path $srcFile) {
-      Copy-Item -LiteralPath $srcFile -Destination (Join-Path $appDir $fileName) -Force
+    $dstFile = Join-Path $appDir $fileName
+    $bakFile = Join-Path $backupDir $fileName
+    if (Test-Path -LiteralPath $srcFile) {
+      if (Test-Path -LiteralPath $dstFile) {
+        Move-Item -LiteralPath $dstFile -Destination $bakFile -Force
+        $movedItems += $fileName
+      }
+      Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
     }
   }
 
-  if (Test-Path $launcher) {
+  $legacyExe = Join-Path $appDir 'RigPulse.exe'
+  if ((Test-Path -LiteralPath $launcher) -and (Test-Path -LiteralPath $legacyExe)) {
+    Remove-Item -LiteralPath $legacyExe -Force -ErrorAction SilentlyContinue
+  }
+
+  $updateSucceeded = $true
+} catch {
+  foreach ($itemName in $movedItems) {
+    $dstItem = Join-Path $appDir $itemName
+    $bakItem = Join-Path $backupDir $itemName
+    if (Test-Path -LiteralPath $bakItem) {
+      if (Test-Path -LiteralPath $dstItem) {
+        Remove-Item -LiteralPath $dstItem -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      Move-Item -LiteralPath $bakItem -Destination $dstItem -Force -ErrorAction SilentlyContinue
+    }
+  }
+  throw
+} finally {
+  if (Test-Path -LiteralPath $stageDir) {
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if ($updateSucceeded) {
+    if (Test-Path -LiteralPath $backupDir) {
+      Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $zipFile) {
+      Remove-Item -LiteralPath $zipFile -Force -ErrorAction SilentlyContinue
+    }
+  } else {
+    if ((Test-Path -LiteralPath $backupDir) -and (@(Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue).Count -eq 0)) {
+      Remove-Item -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if ($updateSucceeded -and (Test-Path -LiteralPath $launcher)) {
     Start-Process -FilePath $launcher -WorkingDirectory $appDir
   }
-} finally {
-  if (Test-Path $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 }
 `;
   }
 
-  await fs.writeFile(scriptPath, scriptBody, 'utf8');
+  await fs.writeFile(scriptPath, '\uFEFF' + scriptBody, { encoding: 'utf8', flag: 'wx' });
 
   const child = spawn(
     'powershell.exe',
@@ -608,11 +781,16 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     };
   }
 
-  // Always refresh metadata from GitHub before downloading
-  await checkForUpdates({ force: true });
-  const latest = cachedCheck;
-  if (!latest || !latest.updateAvailable) {
-    return { ok: false, error: 'RigPulse is already up to date.' };
+  // Always refresh metadata from GitHub before downloading (never reuse stale cachedCheck)
+  const latest = await performUpdateCheck({ force: true });
+  if (!latest || latest.state === 'error' || latest.state === 'offline') {
+    return {
+      ok: false,
+      error: latest?.message || 'Could not verify latest release metadata from GitHub.',
+    };
+  }
+  if (!latest.updateAvailable) {
+    return { ok: false, error: latest.message || 'DGC_RigPulse is already up to date.' };
   }
 
   const chosenAsset = latest._assets?.chosenAsset;
@@ -624,7 +802,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     };
   }
 
-  const userAgent = `RigPulse/${latest.currentVersion}`;
+  const userAgent = `DGC_RigPulse/${latest.currentVersion}`;
   installState = {
     phase: 'downloading',
     targetVersion: latest.latestVersion,
@@ -637,12 +815,21 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
 
   try {
     // 1. Fetch & parse SHA256SUMS.txt (fail closed if missing/unlisted)
-    const sumsRes = await fetchWithTrustedRedirects(
-      checksumsAsset.url,
-      { 'User-Agent': userAgent, Accept: 'text/plain' },
-      REQUEST_TIMEOUT_MS
-    );
-    const sumsText = await sumsRes.text();
+    const sumsAbort = createInactivityAbort(REQUEST_TIMEOUT_MS);
+    let sumsText;
+    try {
+      const sumsRes = await fetchWithTrustedRedirects(
+        checksumsAsset.url,
+        { 'User-Agent': userAgent, Accept: 'text/plain' },
+        REQUEST_TIMEOUT_MS,
+        latest.repo,
+        sumsAbort
+      );
+      sumsText = await readBoundedText(sumsRes, MAX_SUMS_BYTES, sumsAbort);
+    } finally {
+      sumsAbort.cancel();
+    }
+
     const sumsMap = parseSha256Sums(sumsText);
     const expectedHash = sumsMap.get(chosenAsset.name.toLowerCase());
     if (!expectedHash) {
@@ -652,7 +839,13 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     // 2. Download target artifact & hash simultaneously
     const updatesDir = path.join(getDataDir(), 'updates');
     const artifactPath = path.join(updatesDir, path.basename(chosenAsset.name));
-    const actualHash = await downloadAndHashFile(chosenAsset.url, artifactPath, chosenAsset.size, userAgent);
+    const actualHash = await downloadAndHashFile(
+      chosenAsset.url,
+      artifactPath,
+      chosenAsset.size,
+      userAgent,
+      latest.repo
+    );
 
     // 3. Constant-time SHA-256 verification
     installState = {
@@ -671,27 +864,14 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       throw new Error('SHA-256 checksum mismatch! Downloaded update was deleted for your safety.');
     }
 
-    // 4. Audit log the verified update handoff
-    await appendAuditEntry({
-      category: 'updater',
-      action: 'app_update',
-      target: chosenAsset.name,
-      summary: `Verified & launched RigPulse v${latest.latestVersion} update (${installMode})`,
-      before: { version: latest.currentVersion },
-      after: { version: latest.latestVersion, sha256: actualHash },
-      reversible: false,
-      status: 'applied',
-      details: `SHA-256 verified against GitHub Releases SHA256SUMS.txt`,
-    });
-
-    // 5. Spawn detached Windows updater script and request graceful server exit
+    // 4. Spawn detached Windows updater script before recording audit & requesting exit
     installState = {
       ...installState,
       phase: 'installing',
       progressPct: 100,
       message:
         installMode === 'installed'
-          ? `Verified! Launching RigPulse v${latest.latestVersion} installer...`
+          ? `Verified! Launching DGC_RigPulse v${latest.latestVersion} installer...`
           : `Verified! Applying portable update to v${latest.latestVersion} and restarting...`,
     };
 
@@ -700,6 +880,19 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       artifactPath,
       appDir: PROJECT_ROOT,
       serverPid: process.pid,
+    });
+
+    // 5. Audit log only after helper spawn succeeds
+    await appendAuditEntry({
+      category: 'updater',
+      action: 'app_update',
+      target: chosenAsset.name,
+      summary: `Verified & launched DGC_RigPulse v${latest.latestVersion} update (${installMode})`,
+      before: { version: latest.currentVersion },
+      after: { version: latest.latestVersion, sha256: actualHash },
+      reversible: false,
+      status: 'applied',
+      details: `SHA-256 verified against GitHub Releases SHA256SUMS.txt`,
     });
 
     stopTelemetryWorker();

@@ -1,15 +1,15 @@
 {
-  "name": "rigpulse",
-  "version": "1.0.0",
+  "name": "dgc-rigpulse",
+  "version": "1.0.1",
   "license": "MIT",
-  "author": "RigPulse Contributors",
-  "homepage": "https://github.com/dg8-cyber/RigPulse#readme",
+  "author": "DGC_RigPulse Contributors",
+  "homepage": "https://github.com/dg8-cyber/DGC_RigPulse#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dg8-cyber/RigPulse.git"
+    "url": "git+https://github.com/dg8-cyber/DGC_RigPulse.git"
   },
   "bugs": {
-    "url": "https://github.com/dg8-cyber/RigPulse/issues"
+    "url": "https://github.com/dg8-cyber/DGC_RigPulse/issues"
   },
   "type": "module",
   "description": "Transparent, zero-bloat Windows performance optimizer, hardware inspector, dry-run deep cleaner, and official driver health studio.",

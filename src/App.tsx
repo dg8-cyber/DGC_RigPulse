@@ -1,15 +1,36 @@
-import { useEffect, useState } from 'react';
-import { apiGet, getSessionToken } from './lib/api';
-import type { NavSection, SystemProfile, TelemetrySnapshot, UpdaterStatus } from './types/rigpulse';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { apiGet } from './lib/api';
+import { startTelemetryStream } from './lib/useTelemetry';
+import type { NavSection, SystemProfile, UpdaterStatus } from './types/rigpulse';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
-import { HardwareView } from './components/HardwareView';
-import { CleanerView } from './components/CleanerView';
-import { OptimizerView } from './components/OptimizerView';
-import { DriversView } from './components/DriversView';
-import { SafetyView } from './components/SafetyView';
 
-const HISTORY_LIMIT = 28;
+const HardwareView = lazy(() =>
+  import('./components/HardwareView').then((m) => ({ default: m.HardwareView }))
+);
+const CleanerView = lazy(() =>
+  import('./components/CleanerView').then((m) => ({ default: m.CleanerView }))
+);
+const OptimizerView = lazy(() =>
+  import('./components/OptimizerView').then((m) => ({ default: m.OptimizerView }))
+);
+const DiagnosticsView = lazy(() =>
+  import('./components/DiagnosticsView').then((m) => ({ default: m.DiagnosticsView }))
+);
+const DriversView = lazy(() =>
+  import('./components/DriversView').then((m) => ({ default: m.DriversView }))
+);
+const SafetyView = lazy(() =>
+  import('./components/SafetyView').then((m) => ({ default: m.SafetyView }))
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="surface-card-crafted rounded-[20px] p-10 text-center text-sm text-ink-muted">
+      Loading view...
+    </div>
+  );
+}
 
 export function App() {
   const [section, setSection] = useState<NavSection>('overview');
@@ -22,9 +43,6 @@ export function App() {
   });
 
   const [profile, setProfile] = useState<SystemProfile | null>(null);
-  const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
-  const [cpuHistory, setCpuHistory] = useState<number[]>([]);
-  const [ramHistory, setRamHistory] = useState<number[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [updater, setUpdater] = useState<UpdaterStatus | null>(null);
@@ -37,17 +55,23 @@ export function App() {
     return () => document.removeEventListener('fullscreenchange', syncFullscreen);
   }, []);
 
-  async function handleToggleFullscreen() {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
+  const handleToggleFullscreen = useCallback(() => {
+    void (async () => {
+      try {
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen();
+        } else {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // ignore browser fullscreen restriction
       }
-    } catch {
-      // ignore browser fullscreen restriction
-    }
-  }
+    })();
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setDark((d) => !d);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -60,6 +84,10 @@ export function App() {
     }
   }, [dark]);
 
+  // Keep a single app-wide SSE stream alive (preserving RIGPULSE_AUTO_EXIT & history across tabs)
+  // without triggering App/Sidebar/non-Overview re-renders on 1.5s ticks.
+  useEffect(() => startTelemetryStream(), []);
+
   // Fetch static hardware profile once
   useEffect(() => {
     const controller = new AbortController();
@@ -71,7 +99,7 @@ export function App() {
       .catch((err) => {
         if (controller.signal.aborted) return;
         setConnectionError(
-          err instanceof Error ? err.message : 'Unable to reach local RigPulse daemon.'
+          err instanceof Error ? err.message : 'Unable to reach local DGC_RigPulse daemon.'
         );
       });
     return () => controller.abort();
@@ -90,49 +118,8 @@ export function App() {
     return () => controller.abort();
   }, []);
 
-  // Live SSE telemetry stream
-  useEffect(() => {
-    let active = true;
-    let source: EventSource | null = null;
-
-    getSessionToken()
-      .then((token) => {
-        if (!active) return;
-        source = new EventSource(`/api/telemetry/stream?token=${encodeURIComponent(token)}`);
-        source.addEventListener('telemetry', (evt) => {
-          try {
-            const snap = JSON.parse((evt as MessageEvent).data) as TelemetrySnapshot;
-            setTelemetry(snap);
-            setCpuHistory((prev) => [...prev.slice(-(HISTORY_LIMIT - 1)), snap.cpu.totalPct]);
-            setRamHistory((prev) => [...prev.slice(-(HISTORY_LIMIT - 1)), snap.memory.usedPct]);
-            setConnectionError(null);
-          } catch {
-            // ignore malformed event
-          }
-        });
-        source.onerror = () => {
-          // EventSource auto-reconnects
-        };
-      })
-      .catch((err) => {
-        if (!active) return;
-        setConnectionError(err instanceof Error ? err.message : 'Telemetry stream error.');
-      });
-
-    return () => {
-      active = false;
-      source?.close();
-    };
-  }, []);
-
-  async function handleRefreshSnapshot() {
-    try {
-      const res = await apiGet<{ ok: true; snapshot: TelemetrySnapshot }>('/api/telemetry/snapshot');
-      setTelemetry(res.snapshot);
-    } catch {
-      // ignore manual refresh error
-    }
-  }
+  const isAdmin = Boolean(profile?.isAdmin);
+  const hasBattery = Boolean(profile?.hasBattery);
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
@@ -141,9 +128,9 @@ export function App() {
         onSelect={setSection}
         isAdmin={profile ? profile.isAdmin : null}
         dark={dark}
-        onToggleTheme={() => setDark((d) => !d)}
+        onToggleTheme={handleToggleTheme}
         fullscreen={fullscreen}
-        onToggleFullscreen={() => void handleToggleFullscreen()}
+        onToggleFullscreen={handleToggleFullscreen}
         hostname={profile?.hostname}
         updater={updater}
       />
@@ -159,36 +146,21 @@ export function App() {
             </div>
           )}
 
-          {section === 'overview' && (
-            <OverviewView
-              profile={profile}
-              telemetry={telemetry}
-              cpuHistory={cpuHistory}
-              ramHistory={ramHistory}
-              onNavigate={setSection}
-              onRefreshSnapshot={() => void handleRefreshSnapshot()}
-            />
-          )}
-
-          {section === 'hardware' && <HardwareView />}
-
-          {section === 'cleaner' && <CleanerView isAdmin={Boolean(profile?.isAdmin)} />}
-
-          {section === 'optimizer' && (
-            <OptimizerView
-              isAdmin={Boolean(profile?.isAdmin)}
-              hasBattery={Boolean(profile?.hasBattery)}
-            />
-          )}
-
-          {section === 'drivers' && <DriversView isAdmin={Boolean(profile?.isAdmin)} />}
-
-          {section === 'safety' && (
-            <SafetyView
-              isAdmin={Boolean(profile?.isAdmin)}
-              updater={updater}
-              onUpdaterChange={setUpdater}
-            />
+          {section === 'overview' ? (
+            <OverviewView profile={profile} onNavigate={setSection} />
+          ) : (
+            <Suspense fallback={<ViewLoadingFallback />}>
+              {section === 'hardware' && <HardwareView />}
+              {section === 'cleaner' && <CleanerView isAdmin={isAdmin} />}
+              {section === 'optimizer' && (
+                <OptimizerView isAdmin={isAdmin} hasBattery={hasBattery} />
+              )}
+              {section === 'diagnostics' && <DiagnosticsView isAdmin={isAdmin} />}
+              {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
+              {section === 'safety' && (
+                <SafetyView isAdmin={isAdmin} updater={updater} onUpdaterChange={setUpdater} />
+              )}
+            </Suspense>
           )}
         </div>
       </main>

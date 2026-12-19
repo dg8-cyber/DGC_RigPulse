@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Activity,
   ArrowUpCircle,
@@ -8,6 +9,7 @@ import {
   Moon,
   ShieldCheck,
   SlidersHorizontal,
+  Stethoscope,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -36,11 +38,12 @@ const NAV_ITEMS: Array<{
   { id: 'hardware', label: 'Hardware', icon: CircuitBoard },
   { id: 'cleaner', label: 'Deep Cleaner', icon: Trash2 },
   { id: 'optimizer', label: 'Optimizer', icon: SlidersHorizontal },
+  { id: 'diagnostics', label: 'Diagnostics', icon: Stethoscope },
   { id: 'drivers', label: 'Drivers & Apps', icon: Cpu },
   { id: 'safety', label: 'Safety & Updates', icon: ShieldCheck },
 ];
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   active,
   onSelect,
   isAdmin,
@@ -52,13 +55,13 @@ export function Sidebar({
   updater,
 }: SidebarProps) {
   return (
-    <aside className="sticky top-0 flex h-screen w-[236px] shrink-0 flex-col border-r border-border bg-card px-4 py-5">
+    <aside className="sticky top-0 flex h-screen w-[236px] shrink-0 flex-col overflow-y-auto border-r border-border bg-card px-4 py-5">
       {/* Brand header — zero decorative dots, zero duplicated subtitles */}
       <div className="flex items-center gap-2.5 px-2 pb-6">
         <RigPulseMark />
         <div className="min-w-0">
           <div className="font-display text-[17px] font-bold tracking-tight text-ink">
-            RigPulse
+            DGC_RigPulse
           </div>
           {hostname && (
             <div className="truncate font-mono text-[11px] text-ink-muted">{hostname}</div>
@@ -90,7 +93,7 @@ export function Sidebar({
                 className={cn(
                   'shrink-0',
                   isSelected
-                    ? 'text-emerald-strong dark:text-anchor'
+                    ? 'text-emerald-400 dark:text-anchor'
                     : 'text-ink-muted group-hover:text-ink'
                 )}
               />
@@ -111,7 +114,7 @@ export function Sidebar({
               type="button"
               onClick={() => onSelect('safety')}
               className="inline-flex items-center gap-1 rounded-md bg-emerald-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
-              title={`RigPulse v${updater.latestVersion} is available`}
+              title={`DGC_RigPulse v${updater.latestVersion} is available`}
             >
               <ArrowUpCircle size={12} />
               v{updater.latestVersion}
@@ -121,7 +124,7 @@ export function Sidebar({
               type="button"
               onClick={() => onSelect('safety')}
               className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary transition-colors hover:text-ink"
-              title="Check for RigPulse updates"
+              title="Check for DGC_RigPulse updates"
             >
               v{updater?.currentVersion ?? '1.0.0'}
             </button>
@@ -176,4 +179,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

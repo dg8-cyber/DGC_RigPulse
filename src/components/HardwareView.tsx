@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CircuitBoard,
@@ -37,11 +37,14 @@ function buildSpecSheet(hw: HardwareInventory): string {
     .map((d) => `- **Storage:** ${d.model} (${formatBytes(d.sizeBytes, 0)} ${d.busType} ${d.mediaType})`)
     .join('\n');
 
+  const dimmSuffix =
+    hw.memory.modules.length > 0 ? ` (${hw.memory.modules.length} DIMMs)` : '';
+
   return [
     `### PC Specifications`,
     `- **CPU:** ${hw.cpu.name} (${hw.cpu.cores}C / ${hw.cpu.threads}T)`,
     gpuLines,
-    `- **Memory:** ${formatBytes(hw.memory.totalInstalledBytes, 0)} ${memType}${speed ? ` @ ${speed} MT/s` : ''} (${hw.memory.modules.length} DIMMs)`,
+    `- **Memory:** ${formatBytes(hw.memory.totalInstalledBytes, 0)} ${memType}${speed ? ` @ ${speed} MT/s` : ''}${dimmSuffix}`,
     `- **Motherboard:** ${board || 'Unknown'}${hw.motherboard.biosVersion ? ` (BIOS ${hw.motherboard.biosVersion})` : ''}`,
     storageLines,
     `- **OS:** ${hw.os.caption}${hw.os.build ? ` (Build ${hw.os.build})` : ''}`,
@@ -58,6 +61,7 @@ export function HardwareView() {
   >({ status: 'loading' });
   const [copied, setCopied] = useState(false);
   const [showMac, setShowMac] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   async function loadHardware(force = false, signal?: AbortSignal) {
     setState({ status: 'loading' });
@@ -79,7 +83,12 @@ export function HardwareView() {
   useEffect(() => {
     const controller = new AbortController();
     void loadHardware(false, controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
   }, []);
 
   async function handleCopySpecs() {
@@ -87,7 +96,13 @@ export function HardwareView() {
     try {
       await navigator.clipboard.writeText(buildSpecSheet(state.data));
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       // ignore clipboard errors
     }
@@ -188,7 +203,12 @@ export function HardwareView() {
                 </div>
                 <div className="rounded-xl bg-anchor-subtle p-3">
                   <div className="text-[11px] text-on-anchor-muted">Virtualization</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-emerald-strong">
+                  <div
+                    className={cn(
+                      'mt-1 font-mono text-sm font-bold',
+                      state.data.cpu.virtualizationEnabled ? 'text-emerald-400' : 'text-amber-400'
+                    )}
+                  >
                     {state.data.cpu.virtualizationEnabled ? 'Enabled' : 'Disabled'}
                   </div>
                 </div>

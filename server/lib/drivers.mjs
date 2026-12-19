@@ -126,21 +126,35 @@ export async function getDriverInventory() {
     : res.data.problems
       ? [res.data.problems]
       : [];
-  const problemIds = new Set(problems.map((p) => p.deviceId));
+  const problemById = new Map(
+    problems
+      .filter((p) => p?.deviceId)
+      .map((p) => [String(p.deviceId).toUpperCase(), p])
+  );
 
-  // Deduplicate by deviceName + version + infName and focus on meaningful hardware classes
-  const seen = new Set();
+  // Deduplicate by deviceClass + deviceName + version while preserving any instance's problem status
+  const seen = new Map();
   const enriched = [];
 
   for (const d of rawDrivers) {
     const upperClass = String(d.deviceClass || '').toUpperCase();
     if (!RELEVANT_CLASSES.has(upperClass)) continue;
     const key = `${upperClass}|${d.deviceName}|${d.version}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const prob = problemById.get(String(d.deviceId || '').toUpperCase()) || null;
+    const hasProblem = Boolean(prob);
+    const problemCode = prob ? prob.errorCode : null;
+
+    if (seen.has(key)) {
+      const existing = seen.get(key);
+      if (hasProblem && !existing.hasProblem) {
+        existing.hasProblem = true;
+        existing.problemCode = problemCode;
+        existing.health = 'error';
+      }
+      continue;
+    }
 
     const ageDays = computeAgeDays(d.date);
-    const hasProblem = problemIds.has(d.deviceId);
     const isMicrosoftInbox =
       String(d.provider || '').toLowerCase() === 'microsoft' &&
       (d.date === '2006-06-21' || String(d.version || '').startsWith('10.0.'));
@@ -157,13 +171,16 @@ export async function getDriverInventory() {
     else if (!d.isSigned) health = 'unsigned';
     else if (isAging) health = 'aging';
 
-    enriched.push({
+    const row = {
       ...d,
       ageDays,
       hasProblem,
+      problemCode,
       isMicrosoftInbox,
       health,
-    });
+    };
+    seen.set(key, row);
+    enriched.push(row);
   }
 
   // Sort: errors first, then unsigned, then Display/Net/MEDIA, then aging
@@ -184,7 +201,7 @@ export async function getDriverInventory() {
     healthy: enriched.filter((d) => d.health === 'healthy').length,
     aging: enriched.filter((d) => d.health === 'aging').length,
     unsigned: enriched.filter((d) => d.health === 'unsigned').length,
-    errors: problems.length,
+    errors: enriched.filter((d) => d.health === 'error').length,
   };
 
   return {
@@ -212,7 +229,13 @@ export async function backupThirdPartyDrivers() {
 
   const res = await runExe('pnputil', ['/export-driver', '*', backupDir], { timeoutMs: 120000 });
   if (!res.ok) {
-    return { ok: false, error: res.stderr || res.stdout || 'pnputil export failed.' };
+    await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+    return {
+      ok: false,
+      error: res.timedOut
+        ? 'pnputil driver backup timed out.'
+        : res.stderr || res.stdout || 'pnputil export failed.',
+    };
   }
 
   const exportedFolders = await fs.readdir(backupDir).catch(() => []);
@@ -257,7 +280,7 @@ export async function scanWindowsUpdateDrivers() {
     } | ConvertTo-Json -Depth 4 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 45000 });
+  const res = await runPowerShellJson(script, { timeoutMs: 90_000 });
   if (!res.ok) {
     return {
       ok: false,
@@ -407,13 +430,27 @@ export async function scanWingetUpgrades() {
 
 function explainWingetFailure(packageId, exitCode, rawOutput) {
   const lower = String(rawOutput || '').toLowerCase();
-  if (exitCode === 2316632206 || lower.includes('install technology is different')) {
+  const unsignedCode = Number.isFinite(Number(exitCode)) ? Number(exitCode) >>> 0 : 0;
+
+  if (
+    unsignedCode === 0x8a15008e ||
+    exitCode === 2316632206 ||
+    exitCode === -1978335090 ||
+    lower.includes('0x8a15008e') ||
+    lower.includes('install technology is different')
+  ) {
     if (packageId === 'Microsoft.Edge') {
       return "Microsoft Edge uses Windows' built-in EdgeUpdate rather than Winget's MSI installer. Open edge://settings/help inside Edge to update cleanly.";
     }
     return `Winget cannot upgrade "${packageId}" in-place because the installed copy uses a different installer type (EXE vs MSI). Uninstall it first, then install the latest version.`;
   }
-  if (exitCode === 2316632107 || lower.includes('no applicable upgrade found')) {
+  if (
+    unsignedCode === 0x8a15002b ||
+    exitCode === 2316632107 ||
+    exitCode === -1978335189 ||
+    lower.includes('0x8a15002b') ||
+    lower.includes('no applicable upgrade found')
+  ) {
     return `"${packageId}" cannot be upgraded in-place by Winget (often a side-by-side SDK like Vulkan). Use "Install Latest" to install the new version alongside it, or uninstall the older version first.`;
   }
   const lines = String(rawOutput || '')
@@ -437,6 +474,7 @@ export async function runWingetUpgrade(packageId) {
       '--id',
       cleanId,
       '--exact',
+      '--silent',
       '--accept-package-agreements',
       '--accept-source-agreements',
       '--disable-interactivity',
@@ -482,6 +520,7 @@ export async function runWingetInstall(packageId) {
       cleanId,
       '--exact',
       '--force',
+      '--silent',
       '--accept-package-agreements',
       '--accept-source-agreements',
       '--disable-interactivity',
@@ -513,15 +552,28 @@ export async function runWingetInstall(packageId) {
   };
 }
 
+const PROTECTED_UNINSTALL_PREFIXES = [
+  'microsoft.vcredist.',
+  'microsoft.dotnet.',
+  'microsoft.windowsdesktop.',
+];
+
 export async function runWingetUninstall(packageId) {
   const cleanId = String(packageId || '').trim();
   if (!WINGET_ID_REGEX.test(cleanId)) {
     return { ok: false, error: 'Invalid Winget package ID format.' };
   }
-  if (cleanId === 'Microsoft.Edge') {
+  const lowerId = cleanId.toLowerCase();
+  if (lowerId === 'microsoft.edge') {
     return {
       ok: false,
-      error: 'Refused: Microsoft Edge is an OS-integrated browser and should not be uninstalled via RigPulse.',
+      error: 'Refused: Microsoft Edge is an OS-integrated browser and should not be uninstalled via DGC_RigPulse.',
+    };
+  }
+  if (PROTECTED_UNINSTALL_PREFIXES.some((prefix) => lowerId.startsWith(prefix))) {
+    return {
+      ok: false,
+      error: `Refused: "${cleanId}" is a critical shared Windows runtime required by installed applications and cannot be uninstalled via DGC_RigPulse.`,
     };
   }
 

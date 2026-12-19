@@ -56,28 +56,37 @@ export async function runPowerShell(script, options = {}) {
 
 export async function runPowerShellJson(script, options = {}) {
   const result = await runPowerShell(script, options);
-  if (!result.ok && !result.stdout) {
+  if (result.timedOut) {
+    return { ok: false, data: null, error: result.stderr || 'PowerShell command timed out' };
+  }
+  const cleanStdout = (result.stdout || '').replace(/^\uFEFF/, '').trim();
+  if (!result.ok && !cleanStdout) {
     return { ok: false, data: null, error: result.stderr || 'PowerShell command failed' };
   }
-  if (!result.stdout) {
+  if (!cleanStdout) {
     return { ok: true, data: null, error: null };
   }
   try {
-    return { ok: true, data: JSON.parse(result.stdout), error: null };
+    return { ok: true, data: JSON.parse(cleanStdout), error: null };
   } catch (parseErr) {
-    // Attempt to extract the last JSON payload if noisy warnings leaked to stdout
-    const startIdx = Math.max(result.stdout.indexOf('{'), result.stdout.indexOf('['));
-    const firstBracket =
-      result.stdout.indexOf('[') !== -1 &&
-      (result.stdout.indexOf('{') === -1 ||
-        result.stdout.indexOf('[') < result.stdout.indexOf('{'))
-        ? result.stdout.indexOf('[')
-        : result.stdout.indexOf('{');
-    if (firstBracket >= 0 && startIdx >= 0) {
+    // Attempt to extract JSON payload if noisy warnings (e.g. [Warning] or {GUID}) leaked to stdout
+    for (let i = 0; i < cleanStdout.length; i += 1) {
+      const ch = cleanStdout[i];
+      if (ch !== '{' && ch !== '[') continue;
       try {
-        return { ok: true, data: JSON.parse(result.stdout.slice(firstBracket)), error: null };
+        return { ok: true, data: JSON.parse(cleanStdout.slice(i)), error: null };
       } catch {
-        // fall through
+        // continue scanning candidate start positions
+      }
+    }
+    const lines = cleanStdout.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line.startsWith('{') && !line.startsWith('[')) continue;
+      try {
+        return { ok: true, data: JSON.parse(line), error: null };
+      } catch {
+        // continue scanning backwards by lines
       }
     }
     return {
@@ -109,19 +118,29 @@ export async function runExe(exe, args = [], options = {}) {
       stdout: (err?.stdout ?? '').toString(),
       stderr: (err?.stderr ?? err?.message ?? `${exe} failed`).toString(),
       exitCode: typeof err?.code === 'number' ? err.code : 1,
+      code: typeof err?.code === 'string' ? err.code : undefined,
       timedOut: Boolean(err?.killed),
     };
   }
 }
 
 let cachedAdmin = null;
+let adminInFlight = null;
 export async function checkIsAdmin() {
   if (cachedAdmin !== null) return cachedAdmin;
-  const res = await runPowerShell(
-    '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)'
-  );
-  cachedAdmin = res.ok && res.stdout.toLowerCase() === 'true';
-  return cachedAdmin;
+  if (adminInFlight) return adminInFlight;
+  adminInFlight = (async () => {
+    const res = await runPowerShell(
+      '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)'
+    );
+    cachedAdmin = res.ok && res.stdout.toLowerCase() === 'true';
+    return cachedAdmin;
+  })();
+  try {
+    return await adminInFlight;
+  } finally {
+    adminInFlight = null;
+  }
 }
 
 export function escapePsSingleQuoted(value) {

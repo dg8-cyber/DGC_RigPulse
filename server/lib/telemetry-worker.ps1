@@ -10,12 +10,19 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
     ForEach-Object {
       $prio = 'Normal'
       try { $prio = $_.PriorityClass.ToString() } catch {}
+      $cpuSec = 0
+      try {
+        $cpuVal = $_.CPU
+        if ($null -ne $cpuVal) { $cpuSec = [math]::Round($cpuVal, 1) }
+      } catch {}
+      $threadCount = 0
+      try { $threadCount = [int]$_.Threads.Count } catch {}
       [PSCustomObject]@{
         pid = $_.Id
         name = $_.ProcessName
         memoryBytes = [int64]$_.WorkingSet64
-        cpuSeconds = if ($null -ne $_.CPU) { [math]::Round($_.CPU, 1) } else { 0 }
-        threads = $_.Threads.Count
+        cpuSeconds = $cpuSec
+        threads = $threadCount
         priority = $prio
       }
     })

@@ -24,7 +24,15 @@ import {
   revertAuditAction,
   setPowerPlan,
   toggleStartupItem,
+  unlockUltimatePerformancePlan,
 } from './lib/optimizer.mjs';
+import {
+  getIntegrityOverview,
+  getNetworkDiagnostics,
+  runIntegrityAction,
+  runNetworkAction,
+  runNetworkProbe,
+} from './lib/diagnostics.mjs';
 import {
   backupThirdPartyDrivers,
   getDriverInventory,
@@ -44,9 +52,11 @@ import {
 } from './lib/updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.resolve(__dirname, '../dist');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.RIGPULSE_PORT || 4780);
+const IMMUTABLE_ASSET_EXTS = new Set(['.js', '.css', '.woff2', '.woff']);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -142,6 +152,9 @@ export function createRigPulseServer(options = {}) {
   let heavyTimer = null;
 
   const autoExit = process.env.RIGPULSE_AUTO_EXIT === '1';
+  const allowViteDevOrigin =
+    process.env.RIGPULSE_PRODUCTION !== '1' &&
+    (process.env.RIGPULSE_AUTO_EXIT !== '1' || process.env.RIGPULSE_DEV === '1');
   let hadClient = false;
   let idleShutdownTimer = null;
 
@@ -161,6 +174,15 @@ export function createRigPulseServer(options = {}) {
     if (idleShutdownTimer) {
       clearTimeout(idleShutdownTimer);
       idleShutdownTimer = null;
+    }
+  }
+
+  function removeSseClient(client) {
+    if (!sseClients.has(client)) return;
+    sseClients.delete(client);
+    if (autoExit && hadClient && sseClients.size === 0) {
+      // Grace period allows F5 refresh without shutting down the server
+      scheduleIdleShutdown(6000);
     }
   }
 
@@ -184,8 +206,16 @@ export function createRigPulseServer(options = {}) {
       }
       const snapshot = buildLiveTelemetrySnapshot();
       const frame = `event: telemetry\ndata: ${JSON.stringify(snapshot)}\n\n`;
-      for (const client of sseClients) {
-        client.write(frame);
+      for (const client of Array.from(sseClients)) {
+        if (client.destroyed || client.writableEnded) {
+          removeSseClient(client);
+          continue;
+        }
+        try {
+          client.write(frame);
+        } catch {
+          removeSseClient(client);
+        }
       }
     }, 1500);
 
@@ -205,12 +235,10 @@ export function createRigPulseServer(options = {}) {
     const host = String(req.headers.host || '').trim().toLowerCase();
     if (!host) return false;
     const activePort = getActivePort();
-    if (
-      host === `127.0.0.1:${activePort}` ||
-      host === `localhost:${activePort}` ||
-      host === '127.0.0.1:5173' ||
-      host === 'localhost:5173'
-    ) {
+    if (host === `127.0.0.1:${activePort}` || host === `localhost:${activePort}`) {
+      return true;
+    }
+    if (allowViteDevOrigin && (host === '127.0.0.1:5173' || host === 'localhost:5173')) {
       return true;
     }
     return activePort === 80 && (host === '127.0.0.1' || host === 'localhost');
@@ -220,11 +248,12 @@ export function createRigPulseServer(options = {}) {
     const origin = req.headers.origin;
     if (!origin) return true;
     const activePort = getActivePort();
+    if (origin === `http://127.0.0.1:${activePort}` || origin === `http://localhost:${activePort}`) {
+      return true;
+    }
     return (
-      origin === `http://127.0.0.1:${activePort}` ||
-      origin === `http://localhost:${activePort}` ||
-      origin === 'http://127.0.0.1:5173' ||
-      origin === 'http://localhost:5173'
+      allowViteDevOrigin &&
+      (origin === 'http://127.0.0.1:5173' || origin === 'http://localhost:5173')
     );
   }
 
@@ -243,7 +272,7 @@ export function createRigPulseServer(options = {}) {
     }
     const provided = req.headers['x-rigpulse-token'];
     if (!isValidSessionToken(provided)) {
-      sendJson(res, 401, { ok: false, error: 'Invalid or missing RigPulse session token.' });
+      sendJson(res, 401, { ok: false, error: 'Invalid or missing DGC_RigPulse session token.' });
       return false;
     }
     return true;
@@ -259,29 +288,30 @@ export function createRigPulseServer(options = {}) {
 
     try {
       const stat = await fs.stat(fullPath);
-      if (stat.isFile()) {
-        const ext = path.extname(fullPath).toLowerCase();
-        if (ext === '.html') {
-          let html = await fs.readFile(fullPath, 'utf8');
-          html = html.replace('__RIGPULSE_TOKEN__', sessionToken);
-          res.writeHead(200, {
-            ...BASE_SECURITY_HEADERS,
-            'Content-Security-Policy': HTML_CSP,
-            'Content-Type': MIME_TYPES['.html'],
-            'Cache-Control': 'no-store',
-          });
-          res.end(html);
-          return;
-        }
-        const buf = await fs.readFile(fullPath);
+      if (!stat.isFile()) {
+        throw new Error('Not a file');
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      if (ext === '.html') {
+        let html = await fs.readFile(fullPath, 'utf8');
+        html = html.replace('__RIGPULSE_TOKEN__', sessionToken);
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
-          'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-          'Cache-Control': ext === '.js' || ext === '.css' ? 'public, max-age=31536000, immutable' : 'no-cache',
+          'Content-Security-Policy': HTML_CSP,
+          'Content-Type': MIME_TYPES['.html'],
+          'Cache-Control': 'no-store',
         });
-        res.end(buf);
+        res.end(html);
         return;
       }
+      const buf = await fs.readFile(fullPath);
+      res.writeHead(200, {
+        ...BASE_SECURITY_HEADERS,
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': IMMUTABLE_ASSET_EXTS.has(ext) ? 'public, max-age=31536000, immutable' : 'no-cache',
+      });
+      res.end(buf);
+      return;
     } catch {
       // Fallback to SPA index.html if dist exists
       try {
@@ -310,7 +340,12 @@ export function createRigPulseServer(options = {}) {
         return sendJson(res, 403, { ok: false, error: 'Invalid Host header rejected.' });
       }
 
-      const url = new URL(req.url || '/', `http://${HOST}:${getActivePort()}`);
+      let url;
+      try {
+        url = new URL(req.url || '/', `http://${HOST}:${getActivePort()}`);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'Invalid request URL.' });
+      }
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
@@ -324,11 +359,15 @@ export function createRigPulseServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/health') {
+        if (autoExit && sseClients.size === 0 && hadClient) {
+          scheduleIdleShutdown(15000);
+        }
         const isAdmin = await checkIsAdmin();
         return sendJson(res, 200, {
           ok: true,
-          service: 'rigpulse',
+          service: 'dgc_rigpulse',
           version: getAppVersion(),
+          rootDir: PROJECT_ROOT,
           pid: process.pid,
           port: getActivePort(),
           isAdmin,
@@ -351,17 +390,18 @@ export function createRigPulseServer(options = {}) {
         cancelIdleShutdown();
         ensureTelemetryLoops();
 
-        // Send immediate snapshot
-        const initial = buildLiveTelemetrySnapshot();
-        res.write(`event: telemetry\ndata: ${JSON.stringify(initial)}\n\n`);
+        const onCleanup = () => removeSseClient(res);
+        req.on('close', onCleanup);
+        res.on('close', onCleanup);
+        res.on('error', onCleanup);
 
-        req.on('close', () => {
-          sseClients.delete(res);
-          if (autoExit && hadClient && sseClients.size === 0) {
-            // Grace period allows F5 refresh without shutting down the server
-            scheduleIdleShutdown(6000);
-          }
-        });
+        // Send immediate snapshot
+        try {
+          const initial = buildLiveTelemetrySnapshot();
+          res.write(`event: telemetry\ndata: ${JSON.stringify(initial)}\n\n`);
+        } catch {
+          removeSseClient(res);
+        }
         return;
       }
 
@@ -422,6 +462,12 @@ export function createRigPulseServer(options = {}) {
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
+        if (method === 'POST' && pathname === '/api/optimizer/power-plans/unlock-ultimate') {
+          const body = await readJsonBody(req);
+          const result = await unlockUltimatePerformancePlan({ activate: Boolean(body.activate) });
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
         if (method === 'GET' && pathname === '/api/optimizer/startup') {
           const items = await getStartupItems();
           return sendJson(res, items.ok ? 200 : 500, items);
@@ -442,6 +488,34 @@ export function createRigPulseServer(options = {}) {
           const body = await readJsonBody(req);
           const result = await applyTweak(body.id, body.mode === 'default' ? 'default' : 'recommended');
           return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        // System Integrity (DISM / SFC) & Network/DNS/TCP Diagnostics
+        if (method === 'GET' && pathname === '/api/diagnostics/integrity') {
+          const overview = await getIntegrityOverview();
+          return sendJson(res, 200, overview);
+        }
+
+        if (method === 'POST' && pathname === '/api/diagnostics/integrity/run') {
+          const body = await readJsonBody(req);
+          const result = await runIntegrityAction(body.actionId);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/diagnostics/network') {
+          const diag = await getNetworkDiagnostics();
+          return sendJson(res, diag.ok ? 200 : 500, diag);
+        }
+
+        if (method === 'POST' && pathname === '/api/diagnostics/network/probe') {
+          const probe = await runNetworkProbe();
+          return sendJson(res, probe.ok ? 200 : 500, probe);
+        }
+
+        if (method === 'POST' && pathname === '/api/diagnostics/network/action') {
+          const body = await readJsonBody(req);
+          const result = await runNetworkAction(body.actionId);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         // Drivers & Winget Health
@@ -491,7 +565,7 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'POST' && pathname === '/api/safety/restore-point') {
           const body = await readJsonBody(req);
-          const result = await createRestorePoint(body.description || 'RigPulse Safety Checkpoint');
+          const result = await createRestorePoint(body.description || 'DGC_RigPulse Safety Checkpoint');
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
@@ -541,10 +615,20 @@ export function createRigPulseServer(options = {}) {
 
       sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
     } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      sendJson(res, status, { ok: false, error: err?.message || 'Internal server error.' });
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, { ok: false, error: err.message });
+      } else {
+        sendJson(res, 500, { ok: false, error: 'Internal server error.' });
+      }
     }
   });
+
+  // Allow long-running DISM/SFC repairs to complete without hitting Node's 5-min default timeout
+  server.requestTimeout = 20 * 60 * 1000;
 
   server.on('close', () => {
     if (fastTimer) clearInterval(fastTimer);
@@ -562,6 +646,6 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const { server } = createRigPulseServer();
   server.listen(PORT, HOST, () => {
-    console.log(`[RigPulse] Local studio listening on http://${HOST}:${PORT}`);
+    console.log(`[DGC_RigPulse] Local studio listening on http://${HOST}:${PORT}`);
   });
 }

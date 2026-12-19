@@ -1,13 +1,53 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { runPowerShell, runPowerShellJson } from './ps.mjs';
+import { checkIsAdmin, runPowerShell, runPowerShellJson } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 
 const HOME = os.homedir();
 const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-const USER_TEMP = process.env.TEMP || path.join(LOCAL_APPDATA, 'Temp');
+const WIN_TEMP = path.join(SYSTEM_ROOT, 'Temp');
+const TEMP_MIN_AGE_MS = 60 * 60 * 1000;
+const FS_CONCURRENCY = 32;
+
+function normalizePathForCompare(p) {
+  return path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function isSameOrAncestorPath(candidate, protectedPath) {
+  if (!protectedPath) return false;
+  const candNorm = normalizePathForCompare(candidate);
+  const protNorm = normalizePathForCompare(protectedPath);
+  if (candNorm === protNorm) return true;
+  return protNorm.startsWith(candNorm + path.sep.toLowerCase()) || protNorm.startsWith(candNorm + '/');
+}
+
+function resolveSafeUserTemp() {
+  const fallback = path.join(LOCAL_APPDATA, 'Temp');
+  const raw = process.env.TEMP;
+  if (!raw || !raw.trim()) return fallback;
+  let resolved;
+  try {
+    resolved = path.resolve(raw.trim());
+  } catch {
+    return fallback;
+  }
+  const parsed = path.parse(resolved);
+  if (normalizePathForCompare(resolved) === normalizePathForCompare(parsed.root)) {
+    return fallback;
+  }
+  for (const guarded of [HOME, SYSTEM_ROOT, LOCAL_APPDATA]) {
+    if (isSameOrAncestorPath(resolved, guarded)) {
+      return fallback;
+    }
+  }
+  return resolved;
+}
+
+const USER_TEMP = resolveSafeUserTemp();
+const USER_TEMP_PATHS =
+  normalizePathForCompare(USER_TEMP) === normalizePathForCompare(WIN_TEMP) ? [] : [USER_TEMP];
 
 export const CLEANER_TARGETS = [
   {
@@ -17,7 +57,7 @@ export const CLEANER_TARGETS = [
     risk: 'safe',
     requiresAdmin: false,
     description: 'App scratch files and installer remnants inside your user Temp directory.',
-    paths: [USER_TEMP],
+    paths: USER_TEMP_PATHS,
   },
   {
     id: 'win-temp',
@@ -26,7 +66,7 @@ export const CLEANER_TARGETS = [
     risk: 'safe',
     requiresAdmin: true,
     description: 'System-level temporary files in %SystemRoot%\\Temp.',
-    paths: [path.join(SYSTEM_ROOT, 'Temp')],
+    paths: [WIN_TEMP],
   },
   {
     id: 'wu-cache',
@@ -136,11 +176,26 @@ export const CLEANER_TARGETS = [
   },
 ];
 
-async function measureDirectory(dirPath, maxEntries = 25000) {
+async function runWithConcurrency(items, limit, worker) {
+  if (items.length === 0) return;
+  let index = 0;
+  const workerCount = Math.min(limit, items.length);
+  const runners = Array.from({ length: workerCount }, async () => {
+    while (index < items.length) {
+      const current = index++;
+      await worker(items[current]);
+    }
+  });
+  await Promise.all(runners);
+}
+
+async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0 } = {}) {
   let bytes = 0;
   let files = 0;
   let exists = false;
   let truncated = false;
+  let inspected = 0;
+  const now = Date.now();
 
   try {
     const rootStat = await fs.lstat(dirPath);
@@ -162,24 +217,37 @@ async function measureDirectory(dirPath, maxEntries = 25000) {
       continue;
     }
 
+    const filePaths = [];
     for (const entry of entries) {
-      if (files >= maxEntries) {
-        truncated = true;
-        return { exists, bytes, files, truncated };
-      }
       if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
         stack.push(fullPath);
       } else if (entry.isFile()) {
-        try {
-          const st = await fs.lstat(fullPath);
-          bytes += st.size;
-          files += 1;
-        } catch {
-          // locked or disappeared
+        if (inspected >= maxEntries) {
+          truncated = true;
+          break;
         }
+        inspected += 1;
+        filePaths.push(fullPath);
       }
+    }
+
+    await runWithConcurrency(filePaths, FS_CONCURRENCY, async (fullPath) => {
+      try {
+        const st = await fs.lstat(fullPath);
+        if (minAgeMs > 0 && now - st.mtimeMs < minAgeMs) {
+          return;
+        }
+        bytes += st.size;
+        files += 1;
+      } catch {
+        // locked or disappeared
+      }
+    });
+
+    if (truncated) {
+      return { exists, bytes, files, truncated };
     }
   }
 
@@ -194,7 +262,11 @@ async function measureRecycleBin() {
     $items = @($bin.Items())
     $bytes = 0
     foreach ($it in $items) {
-      try { $bytes += [int64]$it.Size } catch {}
+      try {
+        $size = $it.ExtendedProperty('System.Size')
+        if ($null -eq $size) { $size = $it.Size }
+        if ($null -ne $size) { $bytes += [int64]$size }
+      } catch {}
     }
     [PSCustomObject]@{ files = $items.Count; bytes = $bytes } | ConvertTo-Json -Compress
     `,
@@ -217,13 +289,14 @@ export async function scanCleanerTargets() {
         };
       }
 
+      const minAgeMs = target.id === 'user-temp' || target.id === 'win-temp' ? TEMP_MIN_AGE_MS : 0;
       let totalBytes = 0;
       let totalFiles = 0;
       let anyExists = false;
       let anyTruncated = false;
 
       for (const p of target.paths) {
-        const st = await measureDirectory(p);
+        const st = await measureDirectory(p, { minAgeMs });
         if (st.exists) anyExists = true;
         totalBytes += st.bytes;
         totalFiles += st.files;
@@ -248,7 +321,11 @@ export async function scanCleanerTargets() {
   };
 }
 
-async function cleanDirectoryContents(dirPath) {
+function isAccessError(err) {
+  return err?.code === 'EPERM' || err?.code === 'EACCES';
+}
+
+async function cleanDirectoryContents(dirPath, { minAgeMs = 0, isRoot = true, now = Date.now() } = {}) {
   let bytesFreed = 0;
   let filesDeleted = 0;
   let skipped = 0;
@@ -256,24 +333,51 @@ async function cleanDirectoryContents(dirPath) {
   try {
     const rootStat = await fs.lstat(dirPath);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-      return { bytesFreed, filesDeleted, skipped };
+      return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
     }
-  } catch {
-    return { bytesFreed, filesDeleted, skipped };
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
+    }
+    if (isRoot) {
+      const accessDenied = isAccessError(err);
+      return {
+        bytesFreed,
+        filesDeleted,
+        skipped,
+        accessDenied,
+        error: accessDenied ? `Access denied: ${dirPath}` : err?.message || `Failed to inspect ${dirPath}`,
+      };
+    }
+    return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
   }
 
   let entries;
   try {
     entries = await fs.readdir(dirPath, { withFileTypes: true });
-  } catch {
-    return { bytesFreed, filesDeleted, skipped };
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
+    }
+    if (isRoot) {
+      const accessDenied = isAccessError(err);
+      return {
+        bytesFreed,
+        filesDeleted,
+        skipped,
+        accessDenied,
+        error: accessDenied ? `Access denied: ${dirPath}` : err?.message || `Failed to read ${dirPath}`,
+      };
+    }
+    return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
   }
 
+  const filePaths = [];
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
-      const sub = await cleanDirectoryContents(fullPath);
+      const sub = await cleanDirectoryContents(fullPath, { minAgeMs, isRoot: false, now });
       bytesFreed += sub.bytesFreed;
       filesDeleted += sub.filesDeleted;
       skipped += sub.skipped;
@@ -283,18 +387,26 @@ async function cleanDirectoryContents(dirPath) {
         // non-empty or locked
       }
     } else if (entry.isFile()) {
-      try {
-        const st = await fs.lstat(fullPath);
-        await fs.unlink(fullPath);
-        bytesFreed += st.size;
-        filesDeleted += 1;
-      } catch {
-        skipped += 1;
-      }
+      filePaths.push(fullPath);
     }
   }
 
-  return { bytesFreed, filesDeleted, skipped };
+  await runWithConcurrency(filePaths, FS_CONCURRENCY, async (fullPath) => {
+    try {
+      const st = await fs.lstat(fullPath);
+      if (minAgeMs > 0 && now - st.mtimeMs < minAgeMs) {
+        skipped += 1;
+        return;
+      }
+      await fs.unlink(fullPath);
+      bytesFreed += st.size;
+      filesDeleted += 1;
+    } catch {
+      skipped += 1;
+    }
+  });
+
+  return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
 }
 
 export async function cleanSelectedTargets(targetIds) {
@@ -305,26 +417,57 @@ export async function cleanSelectedTargets(targetIds) {
     return { ok: false, error: 'No valid cleaner targets selected.' };
   }
 
+  const isAdmin = await checkIsAdmin();
+  const visitedPaths = new Set();
   const outcomes = [];
   let totalBytesFreed = 0;
   let totalFilesDeleted = 0;
   let totalSkipped = 0;
 
   for (const target of selected) {
-    if (target.isRecycleBin) {
-      const before = await measureRecycleBin();
-      const res = await runPowerShell('Clear-RecycleBin -Force -ErrorAction SilentlyContinue', {
-        timeoutMs: 15000,
-      });
-      const after = await measureRecycleBin();
-      const freed = Math.max(0, before.bytes - after.bytes);
-      const deleted = Math.max(0, before.files - after.files);
-      totalBytesFreed += freed;
-      totalFilesDeleted += deleted;
+    if (target.requiresAdmin && !isAdmin) {
       outcomes.push({
         id: target.id,
         name: target.name,
-        ok: res.ok,
+        ok: false,
+        error: 'Requires Administrator privileges.',
+        bytesFreed: 0,
+        filesDeleted: 0,
+        skipped: 0,
+      });
+      continue;
+    }
+
+    if (target.isRecycleBin) {
+      const before = await measureRecycleBin();
+      const res = await runPowerShell(
+        `
+        try {
+          Clear-RecycleBin -Force -ErrorAction Stop
+          'OK'
+        } catch {
+          $msg = $_.Exception.Message
+          if ($msg -match 'cannot find the path|empty|no items') {
+            'EMPTY'
+          } else {
+            throw
+          }
+        }
+        `,
+        { timeoutMs: 15000 }
+      );
+      const after = await measureRecycleBin();
+      const freed = Math.max(0, before.bytes - after.bytes);
+      const deleted = Math.max(0, before.files - after.files);
+      const binOk = res.ok || (before.files === 0 && res.stdout === 'EMPTY');
+      totalBytesFreed += freed;
+      totalFilesDeleted += deleted;
+      totalSkipped += after.files;
+      outcomes.push({
+        id: target.id,
+        name: target.name,
+        ok: binOk,
+        error: binOk ? null : res.stderr || 'Failed to clear Windows Recycle Bin.',
         bytesFreed: freed,
         filesDeleted: deleted,
         skipped: after.files,
@@ -332,24 +475,35 @@ export async function cleanSelectedTargets(targetIds) {
       continue;
     }
 
+    const minAgeMs = target.id === 'user-temp' || target.id === 'win-temp' ? TEMP_MIN_AGE_MS : 0;
     let bytesFreed = 0;
     let filesDeleted = 0;
     let skipped = 0;
+    let accessDenied = false;
+    let firstError = null;
 
     for (const p of target.paths) {
-      const res = await cleanDirectoryContents(p);
+      const norm = normalizePathForCompare(p);
+      if (visitedPaths.has(norm)) continue;
+      visitedPaths.add(norm);
+
+      const res = await cleanDirectoryContents(p, { minAgeMs, isRoot: true });
       bytesFreed += res.bytesFreed;
       filesDeleted += res.filesDeleted;
       skipped += res.skipped;
+      if (res.accessDenied) accessDenied = true;
+      if (res.error && !firstError) firstError = res.error;
     }
 
     totalBytesFreed += bytesFreed;
     totalFilesDeleted += filesDeleted;
     totalSkipped += skipped;
+    const targetOk = !accessDenied && !firstError;
     outcomes.push({
       id: target.id,
       name: target.name,
-      ok: true,
+      ok: targetOk,
+      ...(targetOk ? {} : { accessDenied, error: firstError || 'Cleanup failed.' }),
       bytesFreed,
       filesDeleted,
       skipped,
@@ -362,11 +516,16 @@ export async function cleanSelectedTargets(targetIds) {
     target: selected.map((s) => s.name).join(', '),
     summary: `Cleaned ${selected.length} target(s): freed ${(totalBytesFreed / (1024 * 1024)).toFixed(1)} MB (${totalFilesDeleted} files, ${totalSkipped} locked/skipped)`,
     after: { totalBytesFreed, totalFilesDeleted, totalSkipped, targets: selected.map((s) => s.id) },
+    status: outcomes.some((o) => o.ok) ? 'applied' : 'failed',
     reversible: false,
   });
 
+  const anySucceeded = outcomes.some((o) => o.ok);
+  const firstOutcomeError = outcomes.find((o) => !o.ok && o.error)?.error || null;
+
   return {
-    ok: true,
+    ok: anySucceeded,
+    ...(anySucceeded ? {} : { error: firstOutcomeError || 'Selected cleaner targets failed.' }),
     totalBytesFreed,
     totalFilesDeleted,
     totalSkipped,

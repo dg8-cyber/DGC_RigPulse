@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Flame,
+  Info,
   Lock,
   Power,
   RefreshCw,
@@ -10,7 +12,13 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
-import type { CuratedTweak, PowerPlan, StartupItem } from '../types/rigpulse';
+import type {
+  CuratedTweak,
+  PowerPlan,
+  PowerPlansResponse,
+  StartupItem,
+  WindowsOsInfo,
+} from '../types/rigpulse';
 
 type OptimizerTab = 'tweaks' | 'startup';
 
@@ -23,43 +31,97 @@ export function OptimizerView({
 }) {
   const [tab, setTab] = useState<OptimizerTab>('tweaks');
   const [plans, setPlans] = useState<PowerPlan[]>([]);
+  const [hasUltimate, setHasUltimate] = useState(false);
+  const [supportsUltimateUnlock, setSupportsUltimateUnlock] = useState(true);
+  const [osInfo, setOsInfo] = useState<WindowsOsInfo | null>(null);
   const [tweaks, setTweaks] = useState<CuratedTweak[]>([]);
   const [startup, setStartup] = useState<StartupItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [confirmTweakId, setConfirmTweakId] = useState<string | null>(null);
+  const [plansError, setPlansError] = useState<string | null>(null);
   const [startupQuery, setStartupQuery] = useState('');
+  const [hideUnsupported, setHideUnsupported] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  async function loadAll(signal?: AbortSignal) {
+  const loadAll = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setPlansError(null);
     try {
-      const [planRes, tweakRes, startRes] = await Promise.all([
-        apiGet<{ ok: true; plans: PowerPlan[] }>('/api/optimizer/power-plans', signal),
-        apiGet<{ ok: true; tweaks: CuratedTweak[] }>('/api/optimizer/tweaks', signal),
+      const [planResult, tweakResult, startResult] = await Promise.allSettled([
+        apiGet<PowerPlansResponse>('/api/optimizer/power-plans', signal),
+        apiGet<{ ok: true; osInfo?: WindowsOsInfo; tweaks: CuratedTweak[] }>(
+          '/api/optimizer/tweaks',
+          signal
+        ),
         apiGet<{ ok: true; items: StartupItem[] }>('/api/optimizer/startup', signal),
       ]);
-      setPlans(planRes.plans);
-      setTweaks(tweakRes.tweaks);
-      setStartup(startRes.items);
-    } catch (err) {
-      if (signal?.aborted) return;
-      setBanner({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to load Windows optimizer state.',
-      });
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }
+      if (signal?.aborted || !mountedRef.current || seq !== loadSeqRef.current) return;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadAll(controller.signal);
-    return () => controller.abort();
+      const errors: string[] = [];
+
+      if (planResult.status === 'fulfilled') {
+        const planRes = planResult.value;
+        setPlans(planRes.plans);
+        setHasUltimate(Boolean(planRes.hasUltimatePerformance));
+        setSupportsUltimateUnlock(planRes.supportsUltimateUnlock !== false);
+        if (planRes.osInfo) setOsInfo(planRes.osInfo);
+      } else {
+        const msg =
+          planResult.reason instanceof Error
+            ? planResult.reason.message
+            : 'Failed to load power plans.';
+        setPlansError(msg);
+        errors.push(msg);
+      }
+
+      if (tweakResult.status === 'fulfilled') {
+        const tweakRes = tweakResult.value;
+        if (tweakRes.osInfo) setOsInfo(tweakRes.osInfo);
+        setTweaks(tweakRes.tweaks);
+      } else {
+        errors.push(
+          tweakResult.reason instanceof Error
+            ? tweakResult.reason.message
+            : 'Failed to load registry tweaks.'
+        );
+      }
+
+      if (startResult.status === 'fulfilled') {
+        setStartup(startResult.value.items);
+      } else {
+        errors.push(
+          startResult.reason instanceof Error
+            ? startResult.reason.message
+            : 'Failed to load startup entries.'
+        );
+      }
+
+      if (errors.length > 0) {
+        setBanner({ kind: 'err', text: errors.join(' · ') });
+      }
+    } finally {
+      if (!signal?.aborted && mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
+    }
   }, []);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    const controller = new AbortController();
+    void loadAll(controller.signal);
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+    };
+  }, [loadAll]);
+
   async function handleSelectPlan(plan: PowerPlan) {
-    if (plan.active) return;
+    if (plan.active || busyKey !== null) return;
     setBusyKey(`plan:${plan.guid}`);
     setBanner(null);
     try {
@@ -67,13 +129,51 @@ export function OptimizerView({
       setBanner({ kind: 'ok', text: `Switched active Windows Power Plan to "${plan.name}".` });
       await loadAll();
     } catch (err) {
-      setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Power plan switch failed.' });
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Power plan switch failed.',
+      });
     } finally {
-      setBusyKey(null);
+      if (mountedRef.current) setBusyKey(null);
+    }
+  }
+
+  async function handleUnlockUltimate() {
+    if (busyKey !== null) return;
+    setBusyKey('plan:unlock-ultimate');
+    setBanner(null);
+    try {
+      const res = await apiPost<{ ok: true; message?: string }>(
+        '/api/optimizer/power-plans/unlock-ultimate',
+        { activate: false }
+      );
+      setBanner({
+        kind: 'ok',
+        text:
+          res.message ||
+          'Unlocked hidden Ultimate Performance power plan (reversible in Safety & Rollback).',
+      });
+      await loadAll();
+    } catch (err) {
+      setBanner({
+        kind: 'err',
+        text:
+          err instanceof Error ? err.message : 'Failed to unlock Ultimate Performance power plan.',
+      });
+    } finally {
+      if (mountedRef.current) setBusyKey(null);
     }
   }
 
   async function handleTweakAction(tweak: CuratedTweak, mode: 'recommended' | 'default') {
+    if (busyKey !== null) return;
+    const needsConfirm =
+      mode === 'recommended' && (tweak.risk === 'moderate' || tweak.rebootRequired);
+    if (needsConfirm && confirmTweakId !== tweak.id) {
+      setConfirmTweakId(tweak.id);
+      return;
+    }
+    setConfirmTweakId(null);
     setBusyKey(`tweak:${tweak.id}`);
     setBanner(null);
     try {
@@ -91,11 +191,12 @@ export function OptimizerView({
     } catch (err) {
       setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Tweak update failed.' });
     } finally {
-      setBusyKey(null);
+      if (mountedRef.current) setBusyKey(null);
     }
   }
 
   async function handleStartupToggle(item: StartupItem) {
+    if (busyKey !== null) return;
     setBusyKey(`startup:${item.id}`);
     setBanner(null);
     try {
@@ -110,31 +211,57 @@ export function OptimizerView({
       });
       await loadAll();
     } catch (err) {
-      setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Startup toggle failed.' });
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Startup toggle failed.',
+      });
     } finally {
-      setBusyKey(null);
+      if (mountedRef.current) setBusyKey(null);
     }
   }
 
-  const filteredStartup = startup.filter((s) => {
-    if (!startupQuery.trim()) return true;
-    const q = startupQuery.toLowerCase();
-    return s.name.toLowerCase().includes(q) || s.command.toLowerCase().includes(q);
-  });
+  const filteredStartup = useMemo(() => {
+    const q = startupQuery.trim().toLowerCase();
+    if (!q) return startup;
+    return startup.filter(
+      (s) => s.name.toLowerCase().includes(q) || s.command.toLowerCase().includes(q)
+    );
+  }, [startup, startupQuery]);
 
-  const optimizedCount = tweaks.filter((t) => t.isOptimized).length;
+  const sortedTweaks = useMemo(() => {
+    const list = hideUnsupported ? tweaks.filter((t) => t.supported) : [...tweaks];
+    return list.sort((a, b) => Number(b.supported) - Number(a.supported));
+  }, [tweaks, hideUnsupported]);
+
+  const supportedTweaks = useMemo(() => tweaks.filter((t) => t.supported), [tweaks]);
+  const unsupportedCount = tweaks.length - supportedTweaks.length;
+  const optimizedCount = useMemo(
+    () => supportedTweaks.filter((t) => t.isOptimized).length,
+    [supportedTweaks]
+  );
+  const enabledStartupCount = useMemo(
+    () => startup.filter((s) => s.enabled).length,
+    [startup]
+  );
 
   return (
     <div className="flex flex-col gap-6">
       {/* Header */}
       <section className="surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-6 sm:flex-row sm:items-center">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-            Safe Windows Optimizer
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
+              Safe Windows Optimizer
+            </h1>
+            {osInfo && (
+              <span className="rounded-md bg-elevated px-2.5 py-1 font-mono text-[11px] font-semibold text-ink-secondary numeric-table">
+                {osInfo.label}
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-sm text-ink-secondary">
-            Every registry tweak, power plan switch, and startup toggle records its exact prior
-            state in Safety & Rollback.
+            OS-build-gated tweaks for Windows 10 &amp; 11. Every tweak, power plan change, and
+            startup toggle records its exact prior state in Safety &amp; Rollback.
           </p>
         </div>
 
@@ -165,17 +292,50 @@ export function OptimizerView({
 
       {/* Power Plan Strip */}
       <section className="surface-card-crafted rounded-[20px] p-5">
-        <div className="mb-3.5 flex items-center justify-between gap-2">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Zap size={16} className="text-emerald-accent" />
             <h2 className="font-display text-base font-bold text-ink">Windows Power Plans</h2>
+            <span className="hidden font-mono text-xs text-ink-muted sm:inline">powercfg /list</span>
           </div>
-          <span className="font-mono text-xs text-ink-muted">powercfg /list</span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {hasUltimate ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-elevated px-2.5 py-1 text-[11px] font-semibold text-ink-secondary">
+                <Flame size={12} className="text-amber-accent" />
+                Ultimate Performance Available
+              </span>
+            ) : supportsUltimateUnlock ? (
+              <button
+                type="button"
+                disabled={busyKey !== null}
+                onClick={() => void handleUnlockUltimate()}
+                title="Duplicates Microsoft's built-in Ultimate Performance scheme (e9a42b02-...) without replacing your active plan. Reversible via Rollback Center."
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
+              >
+                <Flame size={13} className="text-amber-accent" />
+                {busyKey === 'plan:unlock-ultimate'
+                  ? 'Unlocking...'
+                  : 'Unlock Ultimate Performance'}
+              </button>
+            ) : null}
+          </div>
         </div>
+
+        {hasBattery && !hasUltimate && supportsUltimateUnlock && (
+          <p className="mb-3 text-xs text-ink-muted">
+            Battery detected: Ultimate Performance is best suited for plugged-in desktops; on
+            Modern Standby (S0) laptops Windows may keep Balanced as the primary firmware scheme.
+          </p>
+        )}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {plans.length === 0 ? (
-            <div className="text-xs text-ink-muted">Loading power plans...</div>
+            <div className={cn('text-xs', plansError ? 'text-coral-accent' : 'text-ink-muted')}>
+              {loading
+                ? 'Loading power plans...'
+                : plansError || 'No Windows power plans detected.'}
+            </div>
           ) : (
             plans.map((plan) => {
               const isBusy = busyKey === `plan:${plan.guid}`;
@@ -183,7 +343,7 @@ export function OptimizerView({
                 <button
                   key={plan.guid}
                   type="button"
-                  disabled={isBusy}
+                  disabled={busyKey !== null}
                   onClick={() => void handleSelectPlan(plan)}
                   className={cn(
                     'flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors',
@@ -224,32 +384,45 @@ export function OptimizerView({
 
       {/* Sub-navigation: Tweaks vs Startup */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
             onClick={() => setTab('tweaks')}
             className={cn(
-              'rounded-xl px-4 py-2 text-xs font-semibold transition-colors',
+              'rounded-xl px-4 py-2 text-xs font-semibold transition-colors numeric-table',
               tab === 'tweaks'
                 ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
                 : 'border border-border bg-card text-ink-secondary hover:text-ink'
             )}
           >
-            Curated Tweaks ({optimizedCount}/{tweaks.length} Optimized)
+            Curated Tweaks ({optimizedCount}/{supportedTweaks.length} Optimized)
           </button>
           <button
             type="button"
             onClick={() => setTab('startup')}
             className={cn(
-              'rounded-xl px-4 py-2 text-xs font-semibold transition-colors',
+              'rounded-xl px-4 py-2 text-xs font-semibold transition-colors numeric-table',
               tab === 'startup'
                 ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
                 : 'border border-border bg-card text-ink-secondary hover:text-ink'
             )}
           >
-            Startup Apps ({startup.filter((s) => s.enabled).length} Enabled)
+            Startup Apps ({enabledStartupCount} Enabled)
           </button>
         </div>
+
+        {tab === 'tweaks' && unsupportedCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setHideUnsupported((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+          >
+            <Info size={13} />
+            {hideUnsupported
+              ? `Show ${unsupportedCount} OS-gated tweak${unsupportedCount > 1 ? 's' : ''}`
+              : `Hide ${unsupportedCount} OS-gated tweak${unsupportedCount > 1 ? 's' : ''}`}
+          </button>
+        )}
 
         {tab === 'startup' && (
           <div className="relative w-full sm:w-64">
@@ -271,19 +444,32 @@ export function OptimizerView({
       {/* Curated Tweaks Panel */}
       {tab === 'tweaks' ? (
         <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {tweaks.map((tweak) => {
+          {sortedTweaks.map((tweak) => {
             const isBusy = busyKey === `tweak:${tweak.id}`;
-            const locked = tweak.requiresAdmin && !isAdmin;
+            const adminLocked = tweak.requiresAdmin && !isAdmin;
+            const osGated = !tweak.supported;
+            const disabled = osGated || adminLocked || busyKey !== null;
+            const confirming = confirmTweakId === tweak.id;
+            const showOsBadge =
+              Boolean(tweak.osSupportLabel) && tweak.osSupportLabel !== 'Win10 / Win11';
+
             return (
               <article
                 key={tweak.id}
-                className="surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-5"
+                className={cn(
+                  'surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-5',
+                  osGated && 'opacity-70'
+                )}
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-display text-[15px] font-bold text-ink">{tweak.title}</h3>
-                    <div className="flex items-center gap-1.5">
-                      {tweak.isOptimized ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {osGated ? (
+                        <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-muted">
+                          OS Gated
+                        </span>
+                      ) : tweak.isOptimized ? (
                         <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
                           Optimized
                         </span>
@@ -297,12 +483,17 @@ export function OptimizerView({
                           Moderate
                         </span>
                       )}
+                      {showOsBadge && (
+                        <span className="rounded-md border border-border px-2 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
+                          {tweak.osSupportLabel}
+                        </span>
+                      )}
                       {tweak.desktopOnly && hasBattery && (
                         <span
                           title="Battery detected on this device — skipping this tweak preserves laptop battery life."
                           className="rounded-md bg-amber-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent"
                         >
-                          Laptop Detected · Skip
+                          Laptop · Skip
                         </span>
                       )}
                       {tweak.rebootRequired && (
@@ -336,32 +527,60 @@ export function OptimizerView({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
-                  {locked ? (
+                  {osGated ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted">
+                      <Info size={13} className="shrink-0" />
+                      {tweak.unsupportedReason}
+                    </span>
+                  ) : adminLocked ? (
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-accent">
                       <Lock size={13} />
-                      Run RigPulse as Administrator to edit HKLM
+                      Run DGC_RigPulse as Administrator to edit HKLM
                     </span>
                   ) : (
-                    <span className="text-[11px] text-ink-muted uppercase tracking-wide">
+                    <span className="text-[11px] uppercase tracking-wide text-ink-muted">
                       {tweak.category}
                     </span>
                   )}
 
-                  <div className="flex items-center gap-2">
-                    {tweak.isOptimized ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    {osGated ? (
+                      <span className="rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-muted">
+                        Not Applicable
+                      </span>
+                    ) : tweak.isOptimized ? (
                       <button
                         type="button"
-                        disabled={locked || isBusy}
+                        disabled={disabled}
                         onClick={() => void handleTweakAction(tweak, 'default')}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-40"
                       >
                         <RotateCcw size={13} />
                         {isBusy ? 'Working...' : 'Restore Default'}
                       </button>
+                    ) : confirming ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => setConfirmTweakId(null)}
+                          className="rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink disabled:opacity-40"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => void handleTweakAction(tweak, 'recommended')}
+                          className="rounded-xl bg-amber-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                        >
+                          {isBusy ? 'Applying...' : 'Confirm'}
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
-                        disabled={locked || isBusy}
+                        disabled={disabled}
                         onClick={() => void handleTweakAction(tweak, 'recommended')}
                         className="rounded-xl bg-emerald-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
                       >
@@ -414,7 +633,7 @@ export function OptimizerView({
                       )}
                       <button
                         type="button"
-                        disabled={locked || isBusy}
+                        disabled={locked || busyKey !== null}
                         onClick={() => void handleStartupToggle(item)}
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40',

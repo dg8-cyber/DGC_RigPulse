@@ -1,12 +1,12 @@
-# Contributing to RigPulse
+# Contributing to DGC_RigPulse
 
 Thanks for helping make Windows system tooling cleaner, faster, and transparent!
 
 ## Prerequisites
 
-- **Windows 10 / 11 (x64)**
-- **Node.js 20+** (Node 24 recommended)
-- **Microsoft Winget** (included with Windows 11 App Installer)
+- **Windows 10 (1809 / build 17763+) or Windows 11 (x64)**
+- **Node.js 22+** (matches CI and release workflows)
+- **Microsoft Winget** *(optional — built into Windows 11 and available on Windows 10 1809+ via Microsoft App Installer; DGC_RigPulse runs without it)*
 
 ## Local Development
 
@@ -22,7 +22,7 @@ npm.cmd run typecheck
 npm.cmd run build
 npm.cmd test
 
-# Compile the native Windows UAC Administrator launcher (RigPulse.exe)
+# Compile the native Windows UAC Administrator launcher (DGC_RigPulse.exe)
 npm.cmd run build:exe
 ```
 

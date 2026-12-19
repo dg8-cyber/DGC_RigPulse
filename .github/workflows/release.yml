@@ -25,10 +25,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify typecheck and tests
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
         run: |
-          npm run typecheck
-          npm test
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$pkgVer" -ne $env:GITHUB_REF_NAME) {
+            throw "Tag '$($env:GITHUB_REF_NAME)' does not match package.json version 'v$pkgVer'."
+          }
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Backend unit and security tests
+        run: npm test
 
       - name: Install Inno Setup 6
         shell: powershell
@@ -41,7 +51,7 @@ jobs:
       - name: Upload release artifacts (workflow run)
         uses: actions/upload-artifact@v4
         with:
-          name: rigpulse-win-x64-release
+          name: dgc-rigpulse-win-x64-release
           path: |
             release/*.zip
             release/*.exe

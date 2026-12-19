@@ -11,28 +11,27 @@ import {
 import { cn } from '../lib/cn';
 import { apiPost } from '../lib/api';
 import { formatBytes, formatUptime } from '../lib/format';
-import type { NavSection, SystemProfile, TelemetrySnapshot } from '../types/rigpulse';
+import { useTelemetry } from '../lib/useTelemetry';
+import type { NavSection, SystemProfile } from '../types/rigpulse';
 import { RadialGauge, Sparkline } from './Sparkline';
 
 interface OverviewViewProps {
   profile: SystemProfile | null;
-  telemetry: TelemetrySnapshot | null;
-  cpuHistory: number[];
-  ramHistory: number[];
   onNavigate: (section: NavSection) => void;
-  onRefreshSnapshot: () => void;
 }
 
-const PRIORITIES = ['BelowNormal', 'Normal', 'AboveNormal', 'High'] as const;
+const PRIORITIES = ['Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High'] as const;
 
-export function OverviewView({
-  profile,
-  telemetry,
-  cpuHistory,
-  ramHistory,
-  onNavigate,
-  onRefreshSnapshot,
-}: OverviewViewProps) {
+export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
+  const {
+    telemetry,
+    cpuHistory,
+    ramHistory,
+    connected,
+    connectionError,
+    refreshing,
+    refreshSnapshot,
+  } = useTelemetry();
   const [busyPid, setBusyPid] = useState<number | null>(null);
   const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -45,6 +44,13 @@ export function OverviewView({
   const cpuTone = cpuPct >= 85 ? 'coral' : cpuPct >= 60 ? 'amber' : 'emerald';
   const ramTone = ramPct >= 88 ? 'coral' : ramPct >= 70 ? 'amber' : 'emerald';
 
+  async function handleRefreshClick() {
+    const res = await refreshSnapshot();
+    if (!res.ok) {
+      setFeedback({ kind: 'err', text: res.error });
+    }
+  }
+
   async function handlePriorityChange(pid: number, priority: string) {
     setBusyPid(pid);
     setFeedback(null);
@@ -54,7 +60,7 @@ export function OverviewView({
         { pid, priority }
       );
       setFeedback({ kind: 'ok', text: `Set ${res.name} (PID ${pid}) priority to ${res.priority}.` });
-      onRefreshSnapshot();
+      await refreshSnapshot();
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Priority update failed.' });
     } finally {
@@ -69,7 +75,7 @@ export function OverviewView({
       const res = await apiPost<{ ok: boolean; name: string }>('/api/processes/terminate', { pid });
       setFeedback({ kind: 'ok', text: `Terminated ${res.name} (PID ${pid}).` });
       setConfirmKillPid(null);
-      onRefreshSnapshot();
+      await refreshSnapshot();
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Terminate failed.' });
     } finally {
@@ -79,13 +85,27 @@ export function OverviewView({
 
   return (
     <div className="flex flex-col gap-6">
+      {connectionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+        >
+          {connectionError}
+        </div>
+      )}
+
       {/* Asymmetric Hero Charcoal Anchor */}
       <section className="surface-anchor-crafted rounded-[22px] p-6">
         <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="rounded-md bg-emerald-accent px-2.5 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
-                Live Telemetry
+              <span
+                className={cn(
+                  'rounded-md px-2.5 py-0.5 text-[11px] font-semibold text-white dark:text-anchor',
+                  connected ? 'bg-emerald-accent' : 'bg-amber-accent'
+                )}
+              >
+                {connected ? 'Live Telemetry' : 'Connecting...'}
               </span>
               <span className="font-mono text-xs text-on-anchor-muted">
                 {profile?.osCaption || 'Windows Workstation'}
@@ -111,7 +131,7 @@ export function OverviewView({
                 {formatUptime(telemetry?.uptimeSeconds)}
               </span>
               <span className="numeric-table">
-                <strong className="font-semibold text-on-anchor">RigPulse Overhead:</strong>{' '}
+                <strong className="font-semibold text-on-anchor">DGC_RigPulse Overhead:</strong>{' '}
                 {formatBytes(telemetry?.selfRssBytes)}
               </span>
             </div>
@@ -186,21 +206,26 @@ export function OverviewView({
                 <div
                   key={idx}
                   title={`Thread ${idx}: ${val}%`}
-                  className="flex h-7 flex-1 items-end rounded-xs bg-sunken"
+                  className="flex h-7 flex-1 items-end overflow-hidden rounded-xs bg-sunken"
                 >
                   <div
                     className={cn(
-                      'w-full rounded-xs transition-[height] duration-300',
+                      'h-full w-full origin-bottom rounded-xs transition-transform duration-300',
                       val >= 85
                         ? 'bg-coral-accent'
                         : val >= 60
                           ? 'bg-amber-accent'
                           : 'bg-emerald-accent'
                     )}
-                    style={{ height: `${Math.max(8, val)}%` }}
+                    style={{ transform: `scaleY(${Math.max(0.08, Math.min(1, val / 100))})` }}
                   />
                 </div>
               ))}
+              {telemetry.cpu.perCore.length > 24 && (
+                <span className="shrink-0 rounded-md bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-muted numeric-table">
+                  +{telemetry.cpu.perCore.length - 24} more
+                </span>
+              )}
             </div>
           )}
         </article>
@@ -264,7 +289,7 @@ export function OverviewView({
               </span>
             ) : (
               <span
-                title="RigPulse avoids third-party Ring-0 kernel sensor drivers to stay zero-bloat and anti-cheat safe."
+                title="DGC_RigPulse avoids third-party Ring-0 kernel sensor drivers to stay zero-bloat and anti-cheat safe."
                 className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-muted"
               >
                 No Ring-0 driver
@@ -320,16 +345,17 @@ export function OverviewView({
             <div>
               <h2 className="font-display text-base font-bold text-ink">Top Memory Processes</h2>
               <p className="text-xs text-ink-muted">
-                Protected Windows kernel processes cannot be terminated from RigPulse.
+                Protected Windows kernel processes cannot be terminated from DGC_RigPulse.
               </p>
             </div>
             <button
               type="button"
-              onClick={onRefreshSnapshot}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+              disabled={refreshing}
+              onClick={() => void handleRefreshClick()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-50"
             >
-              <RefreshCw size={13} />
-              Refresh
+              <RefreshCw size={13} className={cn(refreshing && 'animate-spin')} />
+              {refreshing ? 'Refreshing...' : 'Refresh'}
             </button>
           </div>
 
@@ -473,8 +499,11 @@ export function OverviewView({
                     </div>
                     <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-sunken">
                       <div
-                        className={cn('h-full rounded-full transition-[width] duration-300', barClass)}
-                        style={{ width: `${usedPct}%` }}
+                        className={cn(
+                          'h-full w-full origin-left rounded-full transition-transform duration-300',
+                          barClass
+                        )}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(1, usedPct / 100))})` }}
                       />
                     </div>
                     <div className="mt-2 flex justify-between font-mono text-[11px] text-ink-muted numeric-table">

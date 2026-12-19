@@ -1,30 +1,9 @@
 import os from 'node:os';
 import { runPowerShellJson } from './ps.mjs';
+import { scoreGpuPriority } from './telemetry.mjs';
 
 let cachedHardware = null;
-
-function scoreGpuPriority(gpu) {
-  const name = String(gpu?.name || '').toLowerCase();
-  let score = 0;
-  if (
-    name.includes('rtx') ||
-    name.includes('gtx') ||
-    name.includes('radeon rx') ||
-    name.includes('arc ')
-  ) {
-    score += 100;
-  }
-  if (name.includes('nvidia')) score += 50;
-  if (
-    name === 'amd radeon(tm) graphics' ||
-    name.includes('uhd graphics') ||
-    name.includes('iris')
-  ) {
-    score -= 40;
-  }
-  if (gpu?.vramBytes) score += Math.min(40, gpu.vramBytes / (1024 * 1024 * 512));
-  return score;
-}
+let hardwareInFlight = null;
 
 const SMBIOS_MEM_TYPES = {
   20: 'DDR',
@@ -44,8 +23,10 @@ const FORM_FACTORS = {
 
 export async function getHardwareInventory(forceRefresh = false) {
   if (cachedHardware && !forceRefresh) return cachedHardware;
+  if (hardwareInFlight && !forceRefresh) return hardwareInFlight;
 
-  const script = `
+  const run = (async () => {
+    const script = `
     $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
     $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
     $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -166,53 +147,67 @@ export async function getHardwareInventory(forceRefresh = false) {
     } | ConvertTo-Json -Depth 5 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 18000 });
-  const data = res.ok && res.data ? res.data : {};
+    const res = await runPowerShellJson(script, { timeoutMs: 18000 });
+    const data = res.ok && res.data ? res.data : {};
 
-  const gpus = (Array.isArray(data.gpus) ? data.gpus : data.gpus ? [data.gpus] : []).sort(
-    (a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)
-  );
+    const gpus = (Array.isArray(data.gpus) ? data.gpus : data.gpus ? [data.gpus] : []).sort(
+      (a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)
+    );
 
-  const dimmsRaw = Array.isArray(data.memory) ? data.memory : data.memory ? [data.memory] : [];
-  const memoryModules = dimmsRaw.map((m) => ({
-    ...m,
-    typeLabel: SMBIOS_MEM_TYPES[m.smbiosType] || 'RAM',
-    formFactorLabel: FORM_FACTORS[m.formFactor] || 'DIMM',
-  }));
+    const dimmsRaw = Array.isArray(data.memory) ? data.memory : data.memory ? [data.memory] : [];
+    const memoryModules = dimmsRaw.map((m) => ({
+      ...m,
+      typeLabel: SMBIOS_MEM_TYPES[m.smbiosType] || 'RAM',
+      formFactorLabel: FORM_FACTORS[m.formFactor] || 'DIMM',
+    }));
 
-  const totalInstalledRamBytes =
-    memoryModules.reduce((sum, m) => sum + (Number(m.capacityBytes) || 0), 0) || os.totalmem();
+    const totalInstalledRamBytes =
+      memoryModules.reduce((sum, m) => sum + (Number(m.capacityBytes) || 0), 0) || os.totalmem();
 
-  cachedHardware = {
-    scannedAt: new Date().toISOString(),
-    cpu: {
-      name: data.cpu?.name || os.cpus()[0]?.model || 'Unknown Processor',
-      manufacturer: data.cpu?.manufacturer || '',
-      socket: data.cpu?.socket || '—',
-      cores: data.cpu?.cores || os.cpus().length,
-      threads: data.cpu?.threads || os.cpus().length,
-      maxClockMhz: data.cpu?.maxClockMhz || os.cpus()[0]?.speed || 0,
-      l2CacheKb: data.cpu?.l2CacheKb ?? null,
-      l3CacheKb: data.cpu?.l3CacheKb ?? null,
-      virtualizationEnabled: Boolean(data.cpu?.virtualizationEnabled),
-    },
-    motherboard: data.motherboard || {},
-    os: data.os || {
-      caption: `Windows (${os.release()})`,
-      version: os.release(),
-      build: '',
-      architecture: os.arch(),
-      installDate: null,
-    },
-    gpus,
-    memory: {
-      totalInstalledBytes: totalInstalledRamBytes,
-      usableBytes: os.totalmem(),
-      modules: memoryModules,
-    },
-    storage: Array.isArray(data.storage) ? data.storage : data.storage ? [data.storage] : [],
-    network: Array.isArray(data.network) ? data.network : data.network ? [data.network] : [],
-  };
+    const inventory = {
+      scannedAt: new Date().toISOString(),
+      cpu: {
+        name: data.cpu?.name || os.cpus()[0]?.model || 'Unknown Processor',
+        manufacturer: data.cpu?.manufacturer || '',
+        socket: data.cpu?.socket || '—',
+        cores: data.cpu?.cores || os.cpus().length,
+        threads: data.cpu?.threads || os.cpus().length,
+        maxClockMhz: data.cpu?.maxClockMhz || os.cpus()[0]?.speed || 0,
+        l2CacheKb: data.cpu?.l2CacheKb ?? null,
+        l3CacheKb: data.cpu?.l3CacheKb ?? null,
+        virtualizationEnabled: Boolean(data.cpu?.virtualizationEnabled),
+      },
+      motherboard: data.motherboard || {},
+      os: data.os || {
+        caption: `Windows (${os.release()})`,
+        version: os.release(),
+        build: '',
+        architecture: os.arch(),
+        installDate: null,
+      },
+      gpus,
+      memory: {
+        totalInstalledBytes: totalInstalledRamBytes,
+        usableBytes: os.totalmem(),
+        modules: memoryModules,
+      },
+      storage: Array.isArray(data.storage) ? data.storage : data.storage ? [data.storage] : [],
+      network: Array.isArray(data.network) ? data.network : data.network ? [data.network] : [],
+    };
 
-  return cachedHardware;
+    if (res.ok && res.data) {
+      cachedHardware = inventory;
+    }
+
+    return inventory;
+  })();
+
+  hardwareInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (hardwareInFlight === run) {
+      hardwareInFlight = null;
+    }
+  }
 }

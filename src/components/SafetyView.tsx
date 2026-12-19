@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -20,17 +20,34 @@ interface SafetyViewProps {
   onUpdaterChange: (status: UpdaterStatus) => void;
 }
 
+const AUDIT_PAGE_SIZE = 50;
+
 export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProps) {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
-  const [dataDir, setDataDir] = useState<string>('%LOCALAPPDATA%\\RigPulse');
+  const [visibleCount, setVisibleCount] = useState(AUDIT_PAGE_SIZE);
+  const [dataDir, setDataDir] = useState<string>('%LOCALAPPDATA%\\DGC_RigPulse');
   const [loading, setLoading] = useState(true);
-  const [restoreDesc, setRestoreDesc] = useState('RigPulse Pre-Optimization Checkpoint');
+  const [restoreDesc, setRestoreDesc] = useState('DGC_RigPulse Pre-Optimization Checkpoint');
   const [creatingRestore, setCreatingRestore] = useState(false);
   const [revertingId, setRevertingId] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [togglingAutoCheck, setTogglingAutoCheck] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const mountedRef = useRef(true);
+  const pollTimerRef = useRef<number | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+
+  const clearUpdatePolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+  }, []);
 
   async function loadAudit(signal?: AbortSignal) {
     setLoading(true);
@@ -39,33 +56,40 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         '/api/safety/audit',
         signal
       );
+      if (signal?.aborted || !mountedRef.current) return;
       setEntries(res.entries);
+      setVisibleCount(AUDIT_PAGE_SIZE);
       if (res.dataDir) setDataDir(res.dataDir);
     } catch (err) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || !mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Failed to load rollback log.',
       });
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal?.aborted && mountedRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
     void loadAudit(controller.signal);
     if (!updater) {
       apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
         .then((res) => {
-          if (!controller.signal.aborted) onUpdaterChange(res);
+          if (!controller.signal.aborted && mountedRef.current) onUpdaterChange(res);
         })
         .catch(() => {
           // ignore
         });
     }
-    return () => controller.abort();
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+      clearUpdatePolling();
+    };
+  }, [clearUpdatePolling]);
 
   async function handleCheckUpdates() {
     setCheckingUpdate(true);
@@ -74,7 +98,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       const res = await apiPost<UpdaterStatus>('/api/updater/check', {});
       onUpdaterChange(res);
       if (res.updateAvailable && res.latestVersion) {
-        setBanner({ kind: 'ok', text: `RigPulse v${res.latestVersion} is ready to install.` });
+        setBanner({ kind: 'ok', text: `DGC_RigPulse v${res.latestVersion} is ready to install.` });
       }
     } catch (err) {
       setBanner({
@@ -106,10 +130,18 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   async function handleInstallUpdate() {
     setInstallingUpdate(true);
     setBanner(null);
+    clearUpdatePolling();
 
-    const pollTimer = window.setInterval(() => {
-      apiGet<UpdaterStatus>('/api/updater/status')
-        .then((res) => onUpdaterChange(res))
+    pollTimerRef.current = window.setInterval(() => {
+      pollAbortRef.current?.abort();
+      const controller = new AbortController();
+      pollAbortRef.current = controller;
+      apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted && mountedRef.current) {
+            onUpdaterChange(res);
+          }
+        })
         .catch(() => {
           // Expected briefly when server hands off to installer/restarts
         });
@@ -117,20 +149,22 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
 
     try {
       const res = await apiPost<{ ok: true; message?: string }>('/api/updater/install', {});
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'ok',
         text:
           res.message ||
-          'Update verified via SHA-256 and launched. RigPulse will restart automatically.',
+          'Update verified via SHA-256 and launched. DGC_RigPulse will restart automatically.',
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Update installation failed.',
       });
     } finally {
-      window.clearInterval(pollTimer);
-      setInstallingUpdate(false);
+      clearUpdatePolling();
+      if (mountedRef.current) setInstallingUpdate(false);
     }
   }
 
@@ -176,7 +210,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
           Safety, Updates & Rollback
         </h1>
         <p className="mt-1 text-sm text-ink-secondary">
-          Manage RigPulse versions with mandatory SHA-256 verification, create Windows System
+          Manage DGC_RigPulse versions with mandatory SHA-256 verification, create Windows System
           Restore Points, and review or revert actions logged to{' '}
           <code className="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs text-ink">
             {dataDir}\audit-log.json
@@ -217,7 +251,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
 
           {isAdmin ? (
             <p className="mt-3 text-xs leading-relaxed text-ink-secondary">
-              RigPulse is running elevated. Full access to HKLM tweaks, machine-wide startup items,
+              DGC_RigPulse is running elevated. Full access to HKLM tweaks, machine-wide startup items,
               Windows Update cache cleanup, driver backup export, and System Restore Points is
               unlocked.
             </p>
@@ -228,7 +262,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 now. To unlock HKLM tweaks, machine-wide startup items, driver export backups, and
                 System Restore Points, launch{' '}
                 <code className="rounded bg-elevated px-1.5 py-0.5 font-mono text-ink">
-                  RigPulse.exe
+                  DGC_RigPulse.exe
                 </code>{' '}
                 or run from an elevated PowerShell terminal:
               </p>
@@ -305,8 +339,10 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               )}
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-              {updater?.message ??
-                'Checks GitHub Releases for newer versions and verifies every download against SHA256SUMS.txt before applying. Zero telemetry or machine identifiers are sent.'}
+              {updater?.state === 'disabled'
+                ? 'Automatic update checks are disabled. Click "Check for Updates" to check manually.'
+                : updater?.message ??
+                  'Checks GitHub Releases for newer versions and verifies every download against SHA256SUMS.txt before applying. Zero telemetry or machine identifiers are sent.'}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-ink-muted">
               <label className="inline-flex cursor-pointer items-center gap-2 select-none">
@@ -357,7 +393,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
               <div>
                 <div className="font-display text-sm font-bold text-ink">
-                  {updater.releaseName || `RigPulse v${updater.latestVersion}`}
+                  {updater.releaseName || `DGC_RigPulse v${updater.latestVersion}`}
                 </div>
                 <div className="mt-0.5 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
                   {updater.assetName && <span>Package: {updater.assetName}</span>}
@@ -420,8 +456,10 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-elevated">
                   <div
-                    className="h-full rounded-full bg-emerald-accent transition-all duration-300"
-                    style={{ width: `${Math.max(4, updater.installState.progressPct)}%` }}
+                    className="h-full w-full origin-left rounded-full bg-emerald-accent transition-transform duration-300"
+                    style={{
+                      transform: `scaleX(${Math.max(0.04, Math.min(1, updater.installState.progressPct / 100))})`,
+                    }}
                   />
                 </div>
               </div>
@@ -459,54 +497,70 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               appear here.
             </div>
           ) : (
-            entries.map((entry) => {
-              const canRevert = entry.reversible && entry.status !== 'reverted';
-              const isBusy = revertingId === entry.id;
-              return (
-                <div
-                  key={entry.id}
-                  className="flex flex-col justify-between gap-3 px-5 py-4 sm:flex-row sm:items-center"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase text-ink-secondary">
-                        {entry.category}
-                      </span>
-                      <span className="font-display text-sm font-semibold text-ink">
-                        {entry.summary}
-                      </span>
+            <>
+              {entries.slice(0, visibleCount).map((entry) => {
+                const canRevert = entry.reversible && entry.status !== 'reverted';
+                const isBusy = revertingId === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex flex-col justify-between gap-3 px-5 py-4 sm:flex-row sm:items-center"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase text-ink-secondary">
+                          {entry.category}
+                        </span>
+                        <span className="font-display text-sm font-semibold text-ink">
+                          {entry.summary}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
+                        <span>{formatRelativeDate(entry.timestamp)}</span>
+                        <span>Target: {entry.target}</span>
+                        {entry.status === 'reverted' && (
+                          <span className="text-emerald-accent">Reverted</span>
+                        )}
+                      </div>
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
-                      <span>{formatRelativeDate(entry.timestamp)}</span>
-                      <span>Target: {entry.target}</span>
-                      {entry.status === 'reverted' && (
-                        <span className="text-emerald-accent">Reverted</span>
+
+                    <div className="shrink-0">
+                      {canRevert ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRevert(entry)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
+                        >
+                          <RotateCcw size={13} />
+                          {isBusy ? 'Reverting...' : 'Revert'}
+                        </button>
+                      ) : entry.status === 'reverted' ? (
+                        <span className="rounded-md bg-elevated px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
+                          Restored
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-ink-muted">Logged</span>
                       )}
                     </div>
                   </div>
-
-                  <div className="shrink-0">
-                    {canRevert ? (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleRevert(entry)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
-                      >
-                        <RotateCcw size={13} />
-                        {isBusy ? 'Reverting...' : 'Revert'}
-                      </button>
-                    ) : entry.status === 'reverted' ? (
-                      <span className="rounded-md bg-elevated px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
-                        Restored
-                      </span>
-                    ) : (
-                      <span className="text-[11px] text-ink-muted">Logged</span>
-                    )}
-                  </div>
+                );
+              })}
+              {entries.length > visibleCount && (
+                <div className="flex items-center justify-between px-5 py-3.5 text-xs">
+                  <span className="font-mono text-ink-muted numeric-table">
+                    Showing {visibleCount} of {entries.length} entries
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((c) => c + AUDIT_PAGE_SIZE)}
+                    className="rounded-xl border border-border bg-elevated px-3.5 py-1.5 font-semibold text-ink transition-colors hover:border-border-strong"
+                  >
+                    Show more
+                  </button>
                 </div>
-              );
-            })
+              )}
+            </>
           )}
         </div>
       </section>

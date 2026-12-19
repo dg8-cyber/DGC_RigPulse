@@ -26,11 +26,11 @@ jobs:
         run: npm run typecheck
 
       - name: Production Vite build
-        run: npm run build
+        run: npx vite build
 
       - name: Backend unit and security tests
         run: npm test
 
-      - name: Compile native Windows launcher (RigPulse.exe)
+      - name: Compile native Windows launcher (DGC_RigPulse.exe)
         shell: powershell
         run: ./scripts/build-exe.ps1
