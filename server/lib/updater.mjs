@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { appendAuditEntry, getDataDir } from './audit-store.mjs';
+import { appendAuditEntry, ensureProtectedAdminDir, getDataDir } from './audit-store.mjs';
+import { checkIsAdmin, escapePsSingleQuoted } from './ps.mjs';
 import { stopTelemetryWorker } from './telemetry.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -242,14 +243,15 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
       assetName: null,
       assetSize: 0,
       installState,
-      message: 'Automatic update checks are disabled. Click "Check Now" to check manually.',
+      message: 'Automatic update checks are disabled. Click "Check for Updates" to check manually.',
     };
   }
 
   if (!force && cachedCheck && Date.now() - cachedAt < CACHE_TTL_MS) {
+    const freshSettings = await readUpdaterSettings();
     return {
       ...cachedCheck,
-      autoCheckUpdates: settings.autoCheckUpdates,
+      autoCheckUpdates: freshSettings.autoCheckUpdates,
       installState,
     };
   }
@@ -272,12 +274,13 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
 
     if (res.status === 404) {
       await updateUpdaterSettings({ lastCheckedAt: checkedAt });
+      const freshSettings = await readUpdaterSettings();
       const result = {
         ok: true,
         currentVersion,
         repo,
         installMode,
-        autoCheckUpdates: settings.autoCheckUpdates,
+        autoCheckUpdates: freshSettings.autoCheckUpdates,
         lastCheckedAt: checkedAt,
         state: 'no-release',
         updateAvailable: false,
@@ -299,14 +302,15 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
     }
 
     if (!res.ok) {
+      const freshSettings = await readUpdaterSettings();
       const rateLimit = res.status === 403 ? ' (GitHub API rate limit reached; try again shortly)' : '';
       return {
         ok: true,
         currentVersion,
         repo,
         installMode,
-        autoCheckUpdates: settings.autoCheckUpdates,
-        lastCheckedAt: settings.lastCheckedAt,
+        autoCheckUpdates: freshSettings.autoCheckUpdates,
+        lastCheckedAt: freshSettings.lastCheckedAt,
         state: 'error',
         updateAvailable: false,
         latestVersion: null,
@@ -345,6 +349,7 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
       Boolean(checksumsAsset);
 
     await updateUpdaterSettings({ lastCheckedAt: checkedAt });
+    const freshSettings = await readUpdaterSettings();
 
     const releaseUrl =
       typeof release.html_url === 'string' &&
@@ -357,7 +362,7 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
       currentVersion,
       repo,
       installMode,
-      autoCheckUpdates: settings.autoCheckUpdates,
+      autoCheckUpdates: freshSettings.autoCheckUpdates,
       lastCheckedAt: checkedAt,
       state: updateAvailable ? 'update-available' : 'up-to-date',
       updateAvailable,
@@ -381,13 +386,14 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
     cachedAt = Date.now();
     return result;
   } catch (err) {
+    const freshSettings = await readUpdaterSettings();
     return {
       ok: true,
       currentVersion,
       repo,
       installMode,
-      autoCheckUpdates: settings.autoCheckUpdates,
-      lastCheckedAt: settings.lastCheckedAt,
+      autoCheckUpdates: freshSettings.autoCheckUpdates,
+      lastCheckedAt: freshSettings.lastCheckedAt,
       state: 'offline',
       updateAvailable: false,
       latestVersion: null,
@@ -547,7 +553,17 @@ async function downloadAndHashFile(url, destPath, expectedTotalBytes, userAgent,
     };
 
     await fs.mkdir(path.dirname(destPath), { recursive: true });
-    const fh = await fs.open(destPath, 'w');
+    // Refuse symlink/reparse targets and remove any prior regular file before O_EXCL create
+    try {
+      const existingStat = await fs.lstat(destPath);
+      if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+        throw new Error('Refusing to write update package to non-regular or symlink path.');
+      }
+      await fs.unlink(destPath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    const fh = await fs.open(destPath, fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_EXCL, 0o600);
     const hash = crypto.createHash('sha256');
     let downloaded = 0;
 
@@ -585,17 +601,24 @@ async function downloadAndHashFile(url, destPath, expectedTotalBytes, userAgent,
   }
 }
 
-function escapePsSingle(str) {
-  return String(str).replace(/'/g, "''");
-}
-
-async function spawnWindowsUpdateHelper({ mode, artifactPath, appDir, serverPid }) {
+async function spawnWindowsUpdateHelper({
+  mode,
+  artifactPath,
+  expectedHash,
+  stagingRoot,
+  appDir,
+  serverPid,
+}) {
+  const scriptDir = stagingRoot || os.tmpdir();
+  await fs.mkdir(scriptDir, { recursive: true });
   const scriptPath = path.join(
-    os.tmpdir(),
+    scriptDir,
     `dgc-rigpulse-update-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.ps1`
   );
-  const safeArtifact = escapePsSingle(artifactPath);
-  const safeAppDir = escapePsSingle(appDir);
+  const safeArtifact = escapePsSingleQuoted(artifactPath);
+  const safeAppDir = escapePsSingleQuoted(appDir);
+  const safeStagingRoot = escapePsSingleQuoted(scriptDir);
+  const safeExpectedHash = escapePsSingleQuoted(String(expectedHash || '').toLowerCase());
 
   let scriptBody;
   if (mode === 'installed') {
@@ -603,6 +626,7 @@ async function spawnWindowsUpdateHelper({ mode, artifactPath, appDir, serverPid 
 $ErrorActionPreference = 'Stop'
 $targetPid = ${Number(serverPid)}
 $installer = '${safeArtifact}'
+$expectedHash = '${safeExpectedHash}'
 $appDir = '${safeAppDir}'
 $launcher = Join-Path $appDir 'DGC_RigPulse.exe'
 
@@ -617,6 +641,13 @@ if ($lingering) {
 }
 
 try {
+  # Re-verify SHA-256 right before elevated execution to eliminate download-to-run TOCTOU
+  $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (-not $expectedHash -or $actualHash -ne $expectedHash) {
+    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    throw "Update installer SHA-256 verification failed right before launch."
+  }
+
   $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
   $dirWritable = $false
   try {
@@ -657,9 +688,11 @@ try {
 $ErrorActionPreference = 'Stop'
 $targetPid = ${Number(serverPid)}
 $zipFile = '${safeArtifact}'
+$expectedHash = '${safeExpectedHash}'
 $appDir = '${safeAppDir}'
+$stagingRoot = '${safeStagingRoot}'
 $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
-$stageDir = Join-Path $env:TEMP ('dgc-rigpulse-stage-' + [Guid]::NewGuid().ToString('N'))
+$stageDir = Join-Path $stagingRoot ('dgc-rigpulse-stage-' + [Guid]::NewGuid().ToString('N'))
 $backupDir = Join-Path $appDir ('.update-backup-' + $stamp + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
 $launcher = Join-Path $appDir 'DGC_RigPulse.exe'
 
@@ -676,6 +709,13 @@ if ($lingering) {
 $movedItems = @()
 $updateSucceeded = $false
 try {
+  # Re-verify SHA-256 right before extraction to eliminate TOCTOU tampering
+  $actualHash = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (-not $expectedHash -or $actualHash -ne $expectedHash) {
+    Remove-Item -LiteralPath $zipFile -Force -ErrorAction SilentlyContinue
+    throw "Portable update archive SHA-256 verification failed right before extraction."
+  }
+
   Expand-Archive -LiteralPath $zipFile -DestinationPath $stageDir -Force
 
   foreach ($reqRel in @('dist\\index.html', 'server\\index.mjs', 'runtime\\node.exe')) {
@@ -777,7 +817,15 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
   if (installMode === 'source') {
     return {
       ok: false,
-      error: 'In-app auto-install is disabled for Git source checkouts. Run "git pull && npm.cmd run build:exe" instead.',
+      error: 'In-app auto-install is disabled for Git source checkouts. Run "git pull; npm.cmd run build:exe" instead.',
+    };
+  }
+  const isElevated = await checkIsAdmin();
+  if (installMode === 'installed' && !isElevated) {
+    return {
+      ok: false,
+      error:
+        'Installed-mode auto-updates require Administrator privileges so update packages stay in an Admin-only staging folder. Relaunch DGC_RigPulse.exe as Administrator or download from GitHub Releases.',
     };
   }
 
@@ -836,8 +884,10 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       throw new Error(`SHA256SUMS.txt does not contain an entry for ${chosenAsset.name}. Refusing unverified install.`);
     }
 
-    // 2. Download target artifact & hash simultaneously
-    const updatesDir = path.join(getDataDir(), 'updates');
+    // 2. Download target artifact & hash simultaneously into an Admin-only ACL directory when elevated
+    const updatesDir = isElevated
+      ? await ensureProtectedAdminDir('updates')
+      : path.join(getDataDir(), 'updates');
     const artifactPath = path.join(updatesDir, path.basename(chosenAsset.name));
     const actualHash = await downloadAndHashFile(
       chosenAsset.url,
@@ -878,6 +928,8 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     await spawnWindowsUpdateHelper({
       mode: installMode,
       artifactPath,
+      expectedHash,
+      stagingRoot: updatesDir,
       appDir: PROJECT_ROOT,
       serverPid: process.pid,
     });

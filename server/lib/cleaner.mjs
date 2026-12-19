@@ -325,15 +325,58 @@ function isAccessError(err) {
   return err?.code === 'EPERM' || err?.code === 'EACCES';
 }
 
-async function cleanDirectoryContents(dirPath, { minAgeMs = 0, isRoot = true, now = Date.now() } = {}) {
+export async function verifyNoReparseAncestors(targetPath, rootDir, rootRealPath = null) {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    return false;
+  }
+
+  let current = resolvedRoot;
+  const rootStat = await fs.lstat(current);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+
+  const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
+  for (const seg of segments) {
+    current = path.join(current, seg);
+    const st = await fs.lstat(current);
+    if (st.isSymbolicLink()) return false;
+  }
+
+  if (rootRealPath) {
+    const checkDir = rel === '' ? resolvedTarget : path.dirname(resolvedTarget);
+    const dirReal = await fs.realpath(checkDir);
+    if (!isSameOrAncestorPath(rootRealPath, dirReal)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function cleanDirectoryContents(
+  dirPath,
+  {
+    minAgeMs = 0,
+    isRoot = true,
+    now = Date.now(),
+    rootDir = dirPath,
+    rootRealPath = null,
+    strictReparseCheck = false,
+  } = {}
+) {
   let bytesFreed = 0;
   let filesDeleted = 0;
   let skipped = 0;
+  let effectiveRootReal = rootRealPath;
 
   try {
     const rootStat = await fs.lstat(dirPath);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
       return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
+    }
+    if (isRoot && strictReparseCheck && !effectiveRootReal) {
+      effectiveRootReal = await fs.realpath(dirPath);
     }
   } catch (err) {
     if (err?.code === 'ENOENT') {
@@ -350,6 +393,17 @@ async function cleanDirectoryContents(dirPath, { minAgeMs = 0, isRoot = true, no
       };
     }
     return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
+  }
+
+  if (strictReparseCheck) {
+    try {
+      const safeDir = await verifyNoReparseAncestors(dirPath, rootDir, effectiveRootReal);
+      if (!safeDir) {
+        return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
+      }
+    } catch {
+      return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
+    }
   }
 
   let entries;
@@ -377,11 +431,22 @@ async function cleanDirectoryContents(dirPath, { minAgeMs = 0, isRoot = true, no
     if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
-      const sub = await cleanDirectoryContents(fullPath, { minAgeMs, isRoot: false, now });
+      const sub = await cleanDirectoryContents(fullPath, {
+        minAgeMs,
+        isRoot: false,
+        now,
+        rootDir,
+        rootRealPath: effectiveRootReal,
+        strictReparseCheck,
+      });
       bytesFreed += sub.bytesFreed;
       filesDeleted += sub.filesDeleted;
       skipped += sub.skipped;
       try {
+        if (strictReparseCheck) {
+          const safeRm = await verifyNoReparseAncestors(fullPath, rootDir, effectiveRootReal);
+          if (!safeRm) continue;
+        }
         await fs.rmdir(fullPath);
       } catch {
         // non-empty or locked
@@ -391,9 +456,21 @@ async function cleanDirectoryContents(dirPath, { minAgeMs = 0, isRoot = true, no
     }
   }
 
-  await runWithConcurrency(filePaths, FS_CONCURRENCY, async (fullPath) => {
+  const concurrency = strictReparseCheck ? 1 : FS_CONCURRENCY;
+  await runWithConcurrency(filePaths, concurrency, async (fullPath) => {
     try {
+      if (strictReparseCheck) {
+        const safeFile = await verifyNoReparseAncestors(fullPath, rootDir, effectiveRootReal);
+        if (!safeFile) {
+          skipped += 1;
+          return;
+        }
+      }
       const st = await fs.lstat(fullPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        skipped += 1;
+        return;
+      }
       if (minAgeMs > 0 && now - st.mtimeMs < minAgeMs) {
         skipped += 1;
         return;
@@ -487,7 +564,12 @@ export async function cleanSelectedTargets(targetIds) {
       if (visitedPaths.has(norm)) continue;
       visitedPaths.add(norm);
 
-      const res = await cleanDirectoryContents(p, { minAgeMs, isRoot: true });
+      const res = await cleanDirectoryContents(p, {
+        minAgeMs,
+        isRoot: true,
+        rootDir: p,
+        strictReparseCheck: Boolean(target.requiresAdmin),
+      });
       bytesFreed += res.bytesFreed;
       filesDeleted += res.filesDeleted;
       skipped += res.skipped;

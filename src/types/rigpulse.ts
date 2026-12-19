@@ -53,6 +53,26 @@ export interface DiskItem {
   freeBytes: number;
 }
 
+export interface DiskIoMetrics {
+  readBytesPerSec: number;
+  writeBytesPerSec: number;
+  totalBytesPerSec: number;
+  activePct: number;
+  sampledAt: string | null;
+}
+
+export interface NetworkIoMetrics {
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+  totalBytesPerSec: number;
+  rxBitsPerSec: number;
+  txBitsPerSec: number;
+  totalBitsPerSec: number;
+  activeAdapter: string | null;
+  linkSpeedBps: number | null;
+  sampledAt: string | null;
+}
+
 export interface TelemetrySnapshot {
   timestamp: string;
   uptimeSeconds: number;
@@ -76,6 +96,8 @@ export interface TelemetrySnapshot {
     tempC: number | null;
     source: string;
   };
+  diskIo?: DiskIoMetrics;
+  networkIo?: NetworkIoMetrics;
   disks: DiskItem[];
   processes: ProcessItem[];
   selfRssBytes: number;
@@ -352,8 +374,29 @@ export interface AuditEntry {
   details: string | null;
 }
 
+export interface StorageSmartMetrics {
+  status: 'available' | 'requires-admin' | 'unavailable';
+  temperatureC: number | null;
+  temperatureMaxC: number | null;
+  thermalStatus: 'normal' | 'warm' | 'hot' | null;
+  wearPct: number | null;
+  healthRemainingPct: number | null;
+  wearStatus: 'healthy' | 'warning' | 'critical' | null;
+  powerOnHours: number | null;
+  readErrorsTotal: number | null;
+  readErrorsUncorrected: number | null;
+  writeErrorsTotal: number | null;
+  writeErrorsUncorrected: number | null;
+  uncorrectedErrors: number | null;
+  readLatencyMaxMs: number | null;
+  writeLatencyMaxMs: number | null;
+  flushLatencyMaxMs: number | null;
+  startStopCycleCount: number | null;
+}
+
 export interface HardwareInventory {
   scannedAt: string;
+  isAdmin?: boolean;
   cpu: {
     name: string;
     manufacturer: string;
@@ -410,6 +453,7 @@ export interface HardwareInventory {
     }>;
   };
   storage: Array<{
+    deviceId?: string | null;
     model: string;
     mediaType: string;
     busType: string;
@@ -417,6 +461,7 @@ export interface HardwareInventory {
     healthStatus: string;
     operationalStatus: string;
     firmwareVersion: string | null;
+    smart?: StorageSmartMetrics;
   }>;
   network: Array<{
     name: string;

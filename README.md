@@ -21,8 +21,8 @@ Built as a fast local web dashboard + tiny native Windows launcher (`DGC_RigPuls
 
 ## Features
 
-- **Live Telemetry & Process Radar** — Real-time CPU (overall + per-thread bars), Memory pressure (Active / Free / Standby), GPU utilization & 64-bit VRAM tracking (locale-invariant CIM GPU counters + `nvidia-smi`), Storage volumes, and Top Memory Processes with priority controls and kernel-process protection. Powered by a lightweight persistent worker (no repeated PowerShell spawning).
-- **Hardware Specifications** — Deep WMI/CIM + 64-bit Display registry inventory: CPU socket & L2/L3 caches, full GPU VRAM (bypasses Windows' 32-bit `4095 MB` WMI cap), populated RAM DIMMs & MT/s speeds, Motherboard/BIOS/Secure Boot/TPM 2.0, physical NVMe/SSD/HDD drives, network adapters (with MAC privacy toggle), and one-click **Copy Specs (Markdown)**.
+- **Live Telemetry & Process Radar** — Real-time CPU (overall + per-thread bars), Memory pressure (Active / Free / Standby), GPU utilization & 64-bit VRAM tracking (locale-invariant CIM GPU counters + `nvidia-smi`), live **Disk I/O (`MB/s` Read/Write)** and **Network (`Mbps` Download/Upload)** throughput sparklines, Storage volumes, and Top Memory Processes with priority controls and kernel-process protection. Powered by a lightweight persistent worker (no repeated PowerShell spawning).
+- **Hardware Specifications & NVMe/SSD SMART Health** — Deep WMI/CIM + 64-bit Display registry inventory: CPU socket & L2/L3 caches, full GPU VRAM (bypasses Windows' 32-bit `4095 MB` WMI cap), populated RAM DIMMs & MT/s speeds, Motherboard/BIOS/Secure Boot/TPM 2.0, physical NVMe/SSD/HDD drives with **zero-Ring-0 SMART health, temperature, wear/life remaining, power-on hours, and media error counters** (`Get-StorageReliabilityCounter`), network adapters (with MAC privacy toggle), and one-click **Copy Specs (Markdown)**.
 - **Smart Deep Cleaner *(Dry-Run First)*** — Scans and previews exact sizes across verified Windows, GPU shader (`DirectX`, `NVIDIA`, `AMD`), Recycle Bin, and developer caches (`npm`, `pnpm`, `pip`, `uv`, `NuGet`) with two-step deletion confirmation. Never follows symlinks or touches personal folders.
 - **Safe Windows 10/11 Optimizer & Startup Manager** — One-click `powercfg` Power Plan switching, reversible **Ultimate Performance** scheme unlocker, 12 OS-build-gated reversible Windows 10/11 registry tweaks (automatically gating Win10-only vs. Win11-only builds, showing exact keys, current/target values, risk/reboot badges, and automatic laptop/battery detection), and non-destructive `StartupApproved\Run` toggles.
 - **System Integrity & Network/DNS Diagnostics** — Allowlisted Windows **DISM & SFC** read-only checks and guided repairs (`CheckHealth`, `ScanHealth`, `sfc /verifyonly`, `RestoreHealth`, `sfc /scannow`) with pending-reboot detection and clean UTF-16/progress-stripped logs, plus live LAN gateway & public DNS latency/jitter probes, system DNS resolution benchmarks, Windows TCP/IP global stack inspection, and safe DNS Flush / Winsock Reset actions.
@@ -48,8 +48,8 @@ See [SECURITY.md](./SECURITY.md) for the full security model.
 
 ### Option A — One-Click Release (Zero Prerequisites)
 Download the latest release from **GitHub Releases** (no Node.js or Git required):
-- **Windows Installer:** `DGC_RigPulse-v1.0.1-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
-- **Portable ZIP:** `DGC_RigPulse-v1.0.1-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
+- **Windows Installer:** `DGC_RigPulse-v1.0.2-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
+- **Portable ZIP:** `DGC_RigPulse-v1.0.2-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
 - Verify downloads against `SHA256SUMS.txt`.
 
 > **Note on Windows SmartScreen:** Until an Authenticode code-signing certificate is attached to public releases, Windows SmartScreen may show an "Unknown publisher" prompt on first run of downloaded binaries. You can inspect the source and build locally in ~10 seconds using Option B below.

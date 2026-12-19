@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -70,7 +72,11 @@ namespace DGC_RigPulseLauncher
             try
             {
                 int selectedPort = -1;
+                string sessionToken = null;
+                string bootstrapNonce = null;
                 string expectedVersion = ReadPackageVersion(rootDir);
+                bool launcherElevated = IsCurrentProcessElevated();
+                string runtimeStatePath = GetProtectedRuntimeFilePath(rootDir, launcherElevated);
 
                 using (Mutex initMutex = new Mutex(false, @"Local\DGC_RigPulse_Launcher_Init"))
                 {
@@ -98,25 +104,45 @@ namespace DGC_RigPulseLauncher
                         }
 
                         HealthInfo health = null;
+                        RuntimeState savedState = TryLoadRuntimeState(runtimeStatePath);
 
-                        // 1. Check if this install's DGC_RigPulse server is already running on any port in the range
+                        // 1. Check if this install's verified DGC_RigPulse server is already running
                         for (int p = BasePort; p <= MaxPort; p++)
                         {
                             HealthInfo probe = ProbeHealth(p);
                             if (probe != null && probe.IsRigPulse)
                             {
-                                if (!string.IsNullOrEmpty(probe.RootDir) && !PathsEqual(probe.RootDir, rootDir))
+                                // Require non-empty exact-match rootDir and a valid PID (blocks port-squatting spoofing)
+                                if (string.IsNullOrEmpty(probe.RootDir) || !PathsEqual(probe.RootDir, rootDir) || probe.Pid <= 0)
                                 {
-                                    // Another installation owns this port; leave it untouched and probe further
+                                    continue;
+                                }
+                                if (!IsVerifiedNodeProcess(probe.Pid, nodeExe))
+                                {
+                                    continue;
+                                }
+                                // When running elevated, only trust an existing server recorded in our Admin-only runtime state
+                                bool matchesSaved =
+                                    savedState != null &&
+                                    savedState.Port == p &&
+                                    savedState.Pid == probe.Pid &&
+                                    PathsEqual(savedState.RootDir, rootDir) &&
+                                    IsValidHexToken(savedState.Token);
+                                if (launcherElevated && !matchesSaved)
+                                {
                                     continue;
                                 }
                                 selectedPort = p;
                                 health = probe;
+                                if (matchesSaved)
+                                {
+                                    sessionToken = savedState.Token;
+                                }
                                 break;
                             }
                         }
 
-                        // 2. Replace running DGC_RigPulse server if non-admin, version-mismatched, or older than server/dist assets
+                        // 2. Replace running DGC_RigPulse server if non-admin, version-mismatched, missing token, or older than server/dist assets
                         if (health != null && health.IsRigPulse && health.Pid > 0)
                         {
                             DateTime newestAssetUtc = GetNewestAssetWriteTimeUtc(rootDir);
@@ -125,21 +151,38 @@ namespace DGC_RigPulseLauncher
                                 !string.IsNullOrEmpty(health.Version) &&
                                 !string.Equals(health.Version, expectedVersion, StringComparison.OrdinalIgnoreCase);
                             bool staleServer = versionMismatch || IsProcessOlderThanUtc(health.Pid, newestAssetUtc);
+                            bool missingToken = string.IsNullOrEmpty(sessionToken);
 
-                            if (!health.IsAdmin || staleServer)
+                            if (!health.IsAdmin || staleServer || missingToken)
                             {
-                                TryStopProcess(health.Pid);
+                                TryStopVerifiedNodeProcess(health.Pid, nodeExe);
                                 Thread.Sleep(400);
-                                health = ProbeHealth(selectedPort);
-                                if (health != null && !string.IsNullOrEmpty(health.RootDir) && !PathsEqual(health.RootDir, rootDir))
+                                health = null;
+                                sessionToken = null;
+                                if (!IsPortAvailable(selectedPort))
                                 {
-                                    health = null;
                                     selectedPort = -1;
+                                }
+                            }
+                            else
+                            {
+                                // Mint a fresh single-use bootstrap nonce from the running server so the live bearer token never appears on browser CommandLine
+                                bootstrapNonce = RequestBootstrapNonce(selectedPort, sessionToken);
+                                if (string.IsNullOrEmpty(bootstrapNonce))
+                                {
+                                    TryStopVerifiedNodeProcess(health.Pid, nodeExe);
+                                    Thread.Sleep(400);
+                                    health = null;
+                                    sessionToken = null;
+                                    if (!IsPortAvailable(selectedPort))
+                                    {
+                                        selectedPort = -1;
+                                    }
                                 }
                             }
                         }
 
-                        // 3. Pick a free local port if no healthy DGC_RigPulse server is active
+                        // 3. Pick a free local port if no verified healthy DGC_RigPulse server is active
                         if (health == null || !health.IsRigPulse)
                         {
                             if (selectedPort < 0 || !IsPortAvailable(selectedPort))
@@ -158,6 +201,8 @@ namespace DGC_RigPulseLauncher
                                 return;
                             }
 
+                            sessionToken = GenerateSessionToken();
+                            bootstrapNonce = GenerateSessionToken();
                             var psi = new ProcessStartInfo
                             {
                                 FileName = nodeExe,
@@ -171,9 +216,12 @@ namespace DGC_RigPulseLauncher
                             // Server auto-exits 6s after the last DGC_RigPulse window closes
                             psi.EnvironmentVariables["RIGPULSE_AUTO_EXIT"] = "1";
                             psi.EnvironmentVariables["RIGPULSE_PRODUCTION"] = "1";
+                            psi.EnvironmentVariables["RIGPULSE_STRICT_AUTH"] = "1";
+                            psi.EnvironmentVariables["RIGPULSE_SESSION_TOKEN"] = sessionToken;
+                            psi.EnvironmentVariables["RIGPULSE_BOOTSTRAP_NONCE"] = bootstrapNonce;
 
                             Process serverProc = Process.Start(psi);
-                            bool ready = WaitForServerReady(selectedPort, 8000, serverProc);
+                            bool ready = WaitForServerReady(selectedPort, 8000, serverProc, rootDir);
                             if (!ready)
                             {
                                 if (serverProc != null)
@@ -204,6 +252,7 @@ namespace DGC_RigPulseLauncher
 
                             if (serverProc != null)
                             {
+                                SaveRuntimeState(runtimeStatePath, selectedPort, serverProc.Id, rootDir, sessionToken, launcherElevated);
                                 serverProc.Dispose();
                             }
                         }
@@ -217,7 +266,12 @@ namespace DGC_RigPulseLauncher
                     }
                 }
 
-                LaunchAppWindow(rootDir, "http://127.0.0.1:" + selectedPort);
+                string launchUrl = "http://127.0.0.1:" + selectedPort;
+                if (!string.IsNullOrEmpty(bootstrapNonce))
+                {
+                    launchUrl += "/#rigpulse_nonce=" + bootstrapNonce;
+                }
+                LaunchAppWindow(rootDir, launchUrl);
             }
             catch (Exception ex)
             {
@@ -554,17 +608,236 @@ namespace DGC_RigPulseLauncher
             }
         }
 
-        private static bool WaitForServerReady(int port, int timeoutMs, Process serverProc)
+        private static bool WaitForServerReady(int port, int timeoutMs, Process serverProc, string expectedRootDir)
         {
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < timeoutMs)
             {
                 HealthInfo h = ProbeHealth(port);
-                if (h != null && h.IsRigPulse) return true;
+                if (h != null && h.IsRigPulse && !string.IsNullOrEmpty(h.RootDir) && PathsEqual(h.RootDir, expectedRootDir))
+                {
+                    if (serverProc == null || h.Pid == serverProc.Id) return true;
+                }
                 if (serverProc != null && serverProc.HasExited) return false;
                 Thread.Sleep(150);
             }
             return false;
+        }
+
+        private sealed class RuntimeState
+        {
+            public int Port;
+            public int Pid;
+            public string RootDir;
+            public string Token;
+        }
+
+        private static string GenerateSessionToken()
+        {
+            byte[] bytes = new byte[32];
+            using (var rng = new RNGCryptoServiceProvider())
+            {
+                rng.GetBytes(bytes);
+            }
+            var sb = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                sb.Append(bytes[i].ToString("x2"));
+            }
+            return sb.ToString();
+        }
+
+        private static bool IsValidHexToken(string token)
+        {
+            return !string.IsNullOrEmpty(token) && Regex.IsMatch(token, "^[a-f0-9]{32,128}$", RegexOptions.IgnoreCase);
+        }
+
+        private static string ComputeShortSha256(string text)
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(text ?? ""));
+                var sb = new StringBuilder(16);
+                for (int i = 0; i < 8 && i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2"));
+                }
+                return sb.ToString();
+            }
+        }
+
+        private static string GetProtectedRuntimeFilePath(string rootDir, bool elevated)
+        {
+            string hash = ComputeShortSha256(NormalizeDirPath(rootDir).ToLowerInvariant());
+            string baseDir = elevated
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DGC_RigPulse", "secure")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DGC_RigPulse", "runtime");
+            return Path.Combine(baseDir, "runtime-" + hash + ".json");
+        }
+
+        private static string RequestBootstrapNonce(int port, string sessionToken)
+        {
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/session/nonce");
+                req.Method = "POST";
+                req.ContentType = "application/json";
+                req.Headers["X-RigPulse-Token"] = sessionToken;
+                req.Timeout = 1500;
+                req.ReadWriteTimeout = 1500;
+                byte[] payload = Encoding.UTF8.GetBytes("{}");
+                req.ContentLength = payload.Length;
+                using (Stream reqStream = req.GetRequestStream())
+                {
+                    reqStream.Write(payload, 0, payload.Length);
+                }
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var reader = new StreamReader(resp.GetResponseStream()))
+                {
+                    string body = reader.ReadToEnd();
+                    string nonce = ExtractJsonString(body, "nonce");
+                    return IsValidHexToken(nonce) ? nonce : null;
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void ApplyAdminOnlyDirectoryAcl(string dirPath)
+        {
+            var security = new DirectorySecurity();
+            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            security.SetOwner(adminsSid);
+            security.SetAccessRuleProtection(true, false);
+            var flags = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, flags, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, flags, PropagationFlags.None, AccessControlType.Allow));
+            Directory.SetAccessControl(dirPath, security);
+        }
+
+        private static void EnsureProtectedDirectory(string dirPath, bool adminOnly)
+        {
+            string parentDir = Path.GetDirectoryName(dirPath);
+            if (!string.IsNullOrEmpty(parentDir))
+            {
+                if (Directory.Exists(parentDir))
+                {
+                    if ((File.GetAttributes(parentDir) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        throw new IOException("Refusing reparse point parent directory: " + parentDir);
+                    }
+                }
+                else
+                {
+                    Directory.CreateDirectory(parentDir);
+                }
+                if (adminOnly)
+                {
+                    ApplyAdminOnlyDirectoryAcl(parentDir);
+                }
+            }
+            if (Directory.Exists(dirPath))
+            {
+                FileAttributes attrs = File.GetAttributes(dirPath);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new IOException("Refusing reparse point directory: " + dirPath);
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(dirPath);
+            }
+
+            if (adminOnly)
+            {
+                ApplyAdminOnlyDirectoryAcl(dirPath);
+            }
+        }
+
+        private static string EscapeJsonString(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            return value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", "");
+        }
+
+        private static void SaveRuntimeState(string filePath, int port, int pid, string rootDir, string token, bool adminOnly)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(filePath);
+                EnsureProtectedDirectory(dir, adminOnly);
+                if (File.Exists(filePath) && (File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+                {
+                    return;
+                }
+                string json =
+                    "{\"port\":" + port +
+                    ",\"pid\":" + pid +
+                    ",\"rootDir\":\"" + EscapeJsonString(NormalizeDirPath(rootDir)) + "\"" +
+                    ",\"token\":\"" + EscapeJsonString(token) + "\"}";
+                File.WriteAllText(filePath, json, Encoding.UTF8);
+            }
+            catch
+            {
+                // Non-fatal: current window still receives token directly
+            }
+        }
+
+        private static RuntimeState TryLoadRuntimeState(string filePath)
+        {
+            try
+            {
+                if (!File.Exists(filePath)) return null;
+                if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0) return null;
+                string json = File.ReadAllText(filePath, Encoding.UTF8);
+                int port = 0;
+                int pid = 0;
+                Match pm = Regex.Match(json, "\"port\"\\s*:\\s*(\\d+)");
+                Match idm = Regex.Match(json, "\"pid\"\\s*:\\s*(\\d+)");
+                if (pm.Success) int.TryParse(pm.Groups[1].Value, out port);
+                if (idm.Success) int.TryParse(idm.Groups[1].Value, out pid);
+                string savedRoot = ExtractJsonString(json, "rootDir");
+                string token = ExtractJsonString(json, "token");
+                if (port <= 0 || pid <= 0 || string.IsNullOrEmpty(savedRoot)) return null;
+                return new RuntimeState { Port = port, Pid = pid, RootDir = savedRoot, Token = token };
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsVerifiedNodeProcess(int pid, string expectedNodeExe)
+        {
+            if (pid <= 4) return false;
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    if (p.HasExited || !string.Equals(p.ProcessName, "node", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                    try
+                    {
+                        string actualExe = p.MainModule != null ? p.MainModule.FileName : null;
+                        if (string.IsNullOrEmpty(actualExe)) return false;
+                        return PathsEqual(actualExe, expectedNodeExe);
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static string NormalizeDirPath(string path)
@@ -650,8 +923,9 @@ namespace DGC_RigPulseLauncher
             }
         }
 
-        private static void TryStopProcess(int pid)
+        private static void TryStopVerifiedNodeProcess(int pid, string expectedNodeExe)
         {
+            if (!IsVerifiedNodeProcess(pid, expectedNodeExe)) return;
             try
             {
                 using (Process p = Process.GetProcessById(pid))

@@ -156,9 +156,12 @@ export function cleanIntegrityOutput(rawText) {
 
   const lines = [];
   for (const rawLine of text.split('\n')) {
-    // Handle carriage-return progress overwrites by keeping the final frame on that line
-    const segments = rawLine.split('\r');
-    const line = segments[segments.length - 1].trim();
+    // Handle carriage-return progress overwrites by keeping the last non-empty frame on that line
+    const nonEmpty = rawLine
+      .split('\r')
+      .map((seg) => seg.trim())
+      .filter(Boolean);
+    const line = nonEmpty.length > 0 ? nonEmpty[nonEmpty.length - 1] : '';
     if (!line) continue;
     // Skip intermediate DISM progress bars like "[===  12.4%  ]" and partial SFC percentage ticks
     if (/^\[[=\s]+\d+(?:\.\d+)?%[=\s]*\]$/.test(line)) continue;
@@ -211,11 +214,12 @@ export function parseIntegrityResult(actionId, stdout, stderr, exitCode) {
     health = 'repaired';
     summary = 'DISM component store restore completed successfully.';
   } else if (actionId === 'dism-check' || actionId === 'dism-scan') {
-    health = 'healthy';
-    summary = 'DISM check completed successfully.';
+    // DISM /ScanHealth exits 0 even when repairable corruption is detected; avoid falsely reporting healthy on non-English output
+    health = 'unknown';
+    summary = 'DISM check finished (exit code 0) — inspect the command output below to confirm status.';
   } else if (actionId === 'sfc-verify' || actionId === 'sfc-scan') {
-    health = 'healthy';
-    summary = 'SFC scan completed successfully.';
+    health = 'unknown';
+    summary = 'SFC scan finished (exit code 0) — inspect the command output below to confirm status.';
   }
 
   if (exitCode === 3010 && health === 'repaired' && !/reboot|restart/i.test(summary)) {
@@ -399,7 +403,7 @@ export async function getNetworkDiagnostics() {
         if (-not $ad) { continue }
         $ipv4 = @($cfg.IPv4Address | ForEach-Object { $_.IPAddress }) | Select-Object -First 1
         $ipv6 = @($cfg.IPv6Address | Where-Object { $_.IPAddress -notlike 'fe80*' } | ForEach-Object { $_.IPAddress }) | Select-Object -First 1
-        $gw = if ($cfg.IPv4DefaultGateway) { $cfg.IPv4DefaultGateway.NextHop } else { $null }
+        $gw = if ($cfg.IPv4DefaultGateway) { [string](@($cfg.IPv4DefaultGateway)[0].NextHop) } else { $null }
         $dns = @($cfg.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses }) | Select-Object -Unique
         if (-not $ipv4 -and $ad.Status -ne 'Up') { continue }
         $adapters += [PSCustomObject]@{

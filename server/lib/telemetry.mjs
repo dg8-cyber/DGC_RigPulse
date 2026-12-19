@@ -61,7 +61,27 @@ let cachedHeavy = {
     committedBytes: null,
     commitLimitBytes: null,
   },
+  diskIo: {
+    readBytesPerSec: 0,
+    writeBytesPerSec: 0,
+    totalBytesPerSec: 0,
+    activePct: 0,
+    sampledAt: null,
+  },
+  networkIo: {
+    rxBytesPerSec: 0,
+    txBytesPerSec: 0,
+    totalBytesPerSec: 0,
+    rxBitsPerSec: 0,
+    txBitsPerSec: 0,
+    totalBitsPerSec: 0,
+    activeAdapter: null,
+    linkSpeedBps: null,
+    sampledAt: null,
+  },
 };
+let prevDiskIoRaw = null;
+let prevNetworkIoRaw = null;
 let heavyInFlight = false;
 let workerProc = null;
 let workerStdoutBuf = '';
@@ -266,6 +286,137 @@ export function scoreGpuPriority(gpu) {
   return score;
 }
 
+const TICKS_PER_SECOND = 10_000_000; // Windows PerfRawData Timestamp_Sys100NS (100ns units)
+
+export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISOString()) {
+  if (!currRaw) {
+    return {
+      readBytesPerSec: 0,
+      writeBytesPerSec: 0,
+      totalBytesPerSec: 0,
+      activePct: 0,
+      sampledAt,
+    };
+  }
+  if (!prevRaw) {
+    return {
+      readBytesPerSec: 0,
+      writeBytesPerSec: 0,
+      totalBytesPerSec: 0,
+      activePct: 0,
+      sampledAt,
+    };
+  }
+
+  const deltaTicks = Number(currRaw.timestamp100ns) - Number(prevRaw.timestamp100ns);
+  const deltaSec = deltaTicks / TICKS_PER_SECOND;
+  if (!Number.isFinite(deltaSec) || deltaSec <= 0.05) {
+    return {
+      readBytesPerSec: 0,
+      writeBytesPerSec: 0,
+      totalBytesPerSec: 0,
+      activePct: 0,
+      sampledAt,
+    };
+  }
+
+  const readDelta = Math.max(0, Number(currRaw.readBytes || 0) - Number(prevRaw.readBytes || 0));
+  const writeDelta = Math.max(0, Number(currRaw.writeBytes || 0) - Number(prevRaw.writeBytes || 0));
+  const activeDelta = Math.max(
+    0,
+    Number(currRaw.activeTime100ns || 0) - Number(prevRaw.activeTime100ns || 0)
+  );
+
+  const readBytesPerSec = Math.round(readDelta / deltaSec);
+  const writeBytesPerSec = Math.round(writeDelta / deltaSec);
+  const activePct = Math.max(0, Math.min(100, Math.round((activeDelta / deltaTicks) * 100)));
+
+  return {
+    readBytesPerSec,
+    writeBytesPerSec,
+    totalBytesPerSec: readBytesPerSec + writeBytesPerSec,
+    activePct,
+    sampledAt,
+  };
+}
+
+const VIRTUAL_NIC_RE =
+  /\b(?:vethernet|hyper-v|loopback|pseudo|teredo|isatap|wsl|dockernat|npcap|vmware virtual ethernet|virtualbox host-only)\b/i;
+
+export function isVirtualNetworkAdapter(name) {
+  return VIRTUAL_NIC_RE.test(String(name || ''));
+}
+
+export function computeNetworkIoRate(prevList, currList, sampledAt = new Date().toISOString()) {
+  const allCurrItems = Array.isArray(currList) ? currList : currList ? [currList] : [];
+  const prevItems = Array.isArray(prevList) ? prevList : prevList ? [prevList] : [];
+
+  // Exclude Hyper-V / vEthernet / WSL / loopback virtual switches when physical NICs exist
+  // so bridged virtual switch traffic is never double-counted.
+  const physicalCurrItems = allCurrItems.filter((item) => !isVirtualNetworkAdapter(item?.name));
+  const currItems = physicalCurrItems.length > 0 ? physicalCurrItems : allCurrItems;
+
+  const prevByName = new Map();
+  for (const item of prevItems) {
+    if (item?.name) prevByName.set(String(item.name), item);
+  }
+
+  let totalRxBytesPerSec = 0;
+  let totalTxBytesPerSec = 0;
+  let busiestAdapter = null;
+  let busiestTraffic = -1;
+  let fastestAdapter = null;
+  let fastestLink = 0;
+
+  for (const curr of currItems) {
+    const name = String(curr?.name || '').trim();
+    if (!name) continue;
+    const linkBps = Number(curr.linkSpeedBps) > 0 ? Number(curr.linkSpeedBps) : 0;
+    if (linkBps > fastestLink) {
+      fastestLink = linkBps;
+      fastestAdapter = { name, linkSpeedBps: linkBps };
+    }
+
+    const prev = prevByName.get(name);
+    if (!prev) continue;
+
+    const deltaTicks = Number(curr.timestamp100ns) - Number(prev.timestamp100ns);
+    const deltaSec = deltaTicks / TICKS_PER_SECOND;
+    if (!Number.isFinite(deltaSec) || deltaSec <= 0.05) continue;
+
+    const rxDelta = Math.max(0, Number(curr.rxBytes || 0) - Number(prev.rxBytes || 0));
+    const txDelta = Math.max(0, Number(curr.txBytes || 0) - Number(prev.txBytes || 0));
+    const rxRate = rxDelta / deltaSec;
+    const txRate = txDelta / deltaSec;
+
+    totalRxBytesPerSec += rxRate;
+    totalTxBytesPerSec += txRate;
+
+    const adapterTraffic = rxRate + txRate;
+    if (adapterTraffic > busiestTraffic && (adapterTraffic > 0 || linkBps > 0)) {
+      busiestTraffic = adapterTraffic;
+      busiestAdapter = { name, linkSpeedBps: linkBps || null };
+    }
+  }
+
+  const chosen = busiestTraffic > 0 ? busiestAdapter : fastestAdapter ?? busiestAdapter;
+  const rxBytesPerSec = Math.round(totalRxBytesPerSec);
+  const txBytesPerSec = Math.round(totalTxBytesPerSec);
+  const totalBytesPerSec = rxBytesPerSec + txBytesPerSec;
+
+  return {
+    rxBytesPerSec,
+    txBytesPerSec,
+    totalBytesPerSec,
+    rxBitsPerSec: rxBytesPerSec * 8,
+    txBitsPerSec: txBytesPerSec * 8,
+    totalBitsPerSec: totalBytesPerSec * 8,
+    activeAdapter: chosen?.name ?? null,
+    linkSpeedBps: chosen?.linkSpeedBps ?? null,
+    sampledAt,
+  };
+}
+
 export async function getStaticProfile() {
   if (cachedStaticProfile) return cachedStaticProfile;
   if (staticProfileInFlight) return staticProfileInFlight;
@@ -286,8 +437,17 @@ export async function getStaticProfile() {
           $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
           if ($p -and $p.DriverDesc) {
             $qw = $p.'HardwareInformation.qwMemorySize'
-            if ($null -ne $qw -and [int64]$qw -gt 0) {
-              $regVramMap[$p.DriverDesc.Trim()] = [int64]$qw
+            if ($null -ne $qw) {
+              try {
+                $bytesVal = if ($qw -is [byte[]] -and $qw.Length -ge 8) {
+                  [BitConverter]::ToInt64($qw, 0)
+                } else {
+                  [int64]$qw
+                }
+                if ($bytesVal -gt 0) {
+                  $regVramMap[$p.DriverDesc.Trim()] = $bytesVal
+                }
+              } catch {}
             }
           }
         }
@@ -434,11 +594,32 @@ export async function refreshHeavyMetrics() {
           ? Math.round(primaryGpu.vramBytes / (1024 * 1024))
           : null;
       const vramUsedMb = d.gpuFallback?.vramUsedMb ?? null;
+      const nowIso = new Date().toISOString();
+      const diskIo = d.diskIoRaw
+        ? computeDiskIoRate(prevDiskIoRaw, d.diskIoRaw, nowIso)
+        : cachedHeavy.diskIo;
+      if (d.diskIoRaw) {
+        prevDiskIoRaw = d.diskIoRaw;
+      }
+      const rawNetList = Array.isArray(d.networkIoRaw)
+        ? d.networkIoRaw
+        : d.networkIoRaw
+          ? [d.networkIoRaw]
+          : null;
+      const networkIo = rawNetList
+        ? computeNetworkIoRate(prevNetworkIoRaw, rawNetList, nowIso)
+        : cachedHeavy.networkIo;
+      if (rawNetList) {
+        prevNetworkIoRaw = rawNetList;
+      }
+
       cachedHeavy = {
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
         processes,
         disks: Array.isArray(d.disks) ? d.disks : d.disks ? [d.disks] : [],
         memoryDetail: d.memoryDetail ?? cachedHeavy.memoryDetail,
+        diskIo,
+        networkIo,
         gpu: nvResult ?? {
           name: primaryGpu?.name ?? 'Integrated / DirectX GPU',
           utilizationPct: d.gpuFallback?.utilizationPct ?? null,
@@ -484,6 +665,8 @@ export function buildLiveTelemetrySnapshot() {
       committedBytes: cachedHeavy.memoryDetail?.committedBytes ?? null,
     },
     gpu: cachedHeavy.gpu,
+    diskIo: cachedHeavy.diskIo,
+    networkIo: cachedHeavy.networkIo,
     disks: cachedHeavy.disks,
     processes: cachedHeavy.processes,
     selfRssBytes: process.memoryUsage().rss,

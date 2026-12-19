@@ -88,34 +88,51 @@ export function App() {
   // without triggering App/Sidebar/non-Overview re-renders on 1.5s ticks.
   useEffect(() => startTelemetryStream(), []);
 
-  // Fetch static hardware profile once
+  // Fetch static hardware profile on startup with automatic retry if daemon is still booting
   useEffect(() => {
-    const controller = new AbortController();
-    apiGet<{ ok: true; profile: SystemProfile }>('/api/profile', controller.signal)
-      .then((res) => {
-        setProfile(res.profile);
-        setConnectionError(null);
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        setConnectionError(
-          err instanceof Error ? err.message : 'Unable to reach local DGC_RigPulse daemon.'
-        );
-      });
-    return () => controller.abort();
-  }, []);
+    let cancelled = false;
+    let attempt = 0;
+    let retryTimer: number | null = null;
+    let activeController: AbortController | null = null;
 
-  // Silent non-blocking update check on startup (respects user's auto-check setting)
-  useEffect(() => {
-    const controller = new AbortController();
-    apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setUpdater(res);
-      })
-      .catch(() => {
-        // Offline or local daemon still booting — fail silently
-      });
-    return () => controller.abort();
+    const loadProfile = () => {
+      if (cancelled) return;
+      activeController = new AbortController();
+      const { signal } = activeController;
+      apiGet<{ ok: true; profile: SystemProfile }>('/api/profile', signal)
+        .then((res) => {
+          if (cancelled || signal.aborted) return;
+          setProfile(res.profile);
+          setConnectionError(null);
+          // Also fetch updater status once backend is confirmed reachable
+          apiGet<UpdaterStatus>('/api/updater/status', signal)
+            .then((uRes) => {
+              if (!cancelled && !signal.aborted) {
+                setUpdater((prev) => prev ?? uRes);
+              }
+            })
+            .catch(() => {
+              // Offline or disabled — fail silently
+            });
+        })
+        .catch((err) => {
+          if (cancelled || signal.aborted) return;
+          setConnectionError(
+            err instanceof Error ? err.message : 'Unable to reach local DGC_RigPulse daemon.'
+          );
+          const delayMs = Math.min(5000, 1000 * Math.pow(2, Math.min(attempt, 3)));
+          attempt += 1;
+          retryTimer = window.setTimeout(loadProfile, delayMs);
+        });
+    };
+
+    loadProfile();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      activeController?.abort();
+    };
   }, []);
 
   const isAdmin = Boolean(profile?.isAdmin);

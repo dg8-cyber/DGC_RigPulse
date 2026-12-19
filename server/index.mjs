@@ -146,7 +146,22 @@ async function readJsonBody(req) {
 }
 
 export function createRigPulseServer(options = {}) {
-  const sessionToken = options.sessionToken || crypto.randomBytes(24).toString('hex');
+  const envToken = process.env.RIGPULSE_SESSION_TOKEN?.trim();
+  const sessionToken =
+    options.sessionToken ||
+    (envToken && /^[a-f0-9]{32,128}$/i.test(envToken)
+      ? envToken
+      : crypto.randomBytes(32).toString('hex'));
+  const strictAuth =
+    options.strictAuth !== undefined
+      ? Boolean(options.strictAuth)
+      : process.env.RIGPULSE_STRICT_AUTH === '1' || Boolean(envToken);
+  const bootstrapNonces = new Map();
+  const BOOTSTRAP_NONCE_TTL_MS = 60_000;
+  const envNonce = (options.bootstrapNonce || process.env.RIGPULSE_BOOTSTRAP_NONCE || '').trim();
+  if (envNonce && /^[a-f0-9]{32,128}$/i.test(envNonce)) {
+    bootstrapNonces.set(envNonce.toLowerCase(), Date.now() + BOOTSTRAP_NONCE_TTL_MS);
+  }
   const sseClients = new Set();
   let fastTimer = null;
   let heavyTimer = null;
@@ -223,7 +238,7 @@ export function createRigPulseServer(options = {}) {
       if (sseClients.size > 0) {
         void refreshHeavyMetrics();
       }
-    }, 5000);
+    }, 3000);
   }
 
   function getActivePort() {
@@ -294,7 +309,7 @@ export function createRigPulseServer(options = {}) {
       const ext = path.extname(fullPath).toLowerCase();
       if (ext === '.html') {
         let html = await fs.readFile(fullPath, 'utf8');
-        html = html.replace('__RIGPULSE_TOKEN__', sessionToken);
+        html = html.replace('__RIGPULSE_TOKEN__', strictAuth ? '' : sessionToken);
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'Content-Security-Policy': HTML_CSP,
@@ -316,7 +331,7 @@ export function createRigPulseServer(options = {}) {
       // Fallback to SPA index.html if dist exists
       try {
         let html = await fs.readFile(path.join(DIST_DIR, 'index.html'), 'utf8');
-        html = html.replace('__RIGPULSE_TOKEN__', sessionToken);
+        html = html.replace('__RIGPULSE_TOKEN__', strictAuth ? '' : sessionToken);
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'Content-Security-Policy': HTML_CSP,
@@ -349,8 +364,53 @@ export function createRigPulseServer(options = {}) {
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
-      // Session bootstrap token for local Vite dev or production SPA
+      // Single-use bootstrap nonce exchange for strict-auth launcher windows (burns nonce on first use)
+      if (method === 'POST' && pathname === '/api/session/exchange') {
+        const fetchSite = req.headers['sec-fetch-site'];
+        if (!isLocalOrigin(req) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+          return sendJson(res, 403, { ok: false, error: 'Cross-site session exchange blocked.' });
+        }
+        const body = await readJsonBody(req);
+        const nonce = typeof body.nonce === 'string' ? body.nonce.trim().toLowerCase() : '';
+        const now = Date.now();
+        for (const [k, exp] of bootstrapNonces.entries()) {
+          if (exp <= now) bootstrapNonces.delete(k);
+        }
+        const expiresAt = nonce ? bootstrapNonces.get(nonce) : undefined;
+        if (!expiresAt || expiresAt <= now) {
+          return sendJson(res, 401, {
+            ok: false,
+            error: 'Invalid or expired launch token. Relaunch DGC_RigPulse.exe.',
+          });
+        }
+        bootstrapNonces.delete(nonce);
+        return sendJson(res, 200, { ok: true, token: sessionToken });
+      }
+
+      // Mint a fresh single-use bootstrap nonce for an authenticated launcher reusing this server
+      if (method === 'POST' && pathname === '/api/session/nonce') {
+        if (!requireAuth(req, res)) return;
+        const now = Date.now();
+        for (const [k, exp] of bootstrapNonces.entries()) {
+          if (exp <= now) bootstrapNonces.delete(k);
+        }
+        if (bootstrapNonces.size >= 16) {
+          const oldestKey = bootstrapNonces.keys().next().value;
+          if (oldestKey) bootstrapNonces.delete(oldestKey);
+        }
+        const freshNonce = crypto.randomBytes(32).toString('hex');
+        bootstrapNonces.set(freshNonce, now + BOOTSTRAP_NONCE_TTL_MS);
+        return sendJson(res, 200, { ok: true, nonce: freshNonce });
+      }
+
+      // Session bootstrap token for local Vite dev or direct browser mode (disabled in strict launcher mode)
       if (method === 'GET' && pathname === '/api/session') {
+        if (strictAuth) {
+          return sendJson(res, 403, {
+            ok: false,
+            error: 'Session token bootstrap is restricted to the DGC_RigPulse launcher.',
+          });
+        }
         const fetchSite = req.headers['sec-fetch-site'];
         if (!isLocalOrigin(req) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
           return sendJson(res, 403, { ok: false, error: 'Cross-site session request blocked.' });
@@ -481,7 +541,7 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'GET' && pathname === '/api/optimizer/tweaks') {
           const tweaks = await getTweaksStatus();
-          return sendJson(res, 200, tweaks);
+          return sendJson(res, tweaks.ok ? 200 : 500, tweaks);
         }
 
         if (method === 'POST' && pathname === '/api/optimizer/tweaks') {

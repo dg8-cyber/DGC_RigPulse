@@ -14,6 +14,7 @@
 AppId={{8D6B2A1E-9C4F-4E3A-B7D1-4F2C8E91A501}
 AppName=DGC_RigPulse
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
 AppVerName=DGC_RigPulse {#MyAppVersion}
 AppPublisher=DGC_RigPulse Contributors
 AppPublisherURL=https://github.com/dg8-cyber/DGC_RigPulse

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -17,7 +17,7 @@ import type { AuditEntry, UpdaterStatus } from '../types/rigpulse';
 interface SafetyViewProps {
   isAdmin: boolean;
   updater: UpdaterStatus | null;
-  onUpdaterChange: (status: UpdaterStatus) => void;
+  onUpdaterChange: Dispatch<SetStateAction<UpdaterStatus | null>>;
 }
 
 const AUDIT_PAGE_SIZE = 50;
@@ -37,6 +37,12 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const mountedRef = useRef(true);
   const pollTimerRef = useRef<number | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
+  const autoCheckSeqRef = useRef(0);
+
+  const installPhase = updater?.installState.phase ?? 'idle';
+  const isPhaseInFlight =
+    installPhase === 'downloading' || installPhase === 'verifying' || installPhase === 'installing';
+  const isUpdateActive = installingUpdate || isPhaseInFlight;
 
   const clearUpdatePolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -48,6 +54,37 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       pollAbortRef.current = null;
     }
   }, []);
+
+  const applyUpdaterSnapshot = useCallback(
+    (res: UpdaterStatus, reqSeq: number) => {
+      onUpdaterChange((prev) => {
+        if (prev && reqSeq < autoCheckSeqRef.current) {
+          return { ...res, autoCheckUpdates: prev.autoCheckUpdates };
+        }
+        return res;
+      });
+    },
+    [onUpdaterChange]
+  );
+
+  const startUpdatePolling = useCallback(() => {
+    if (pollTimerRef.current !== null) return;
+    pollTimerRef.current = window.setInterval(() => {
+      pollAbortRef.current?.abort();
+      const controller = new AbortController();
+      pollAbortRef.current = controller;
+      const reqSeq = autoCheckSeqRef.current;
+      apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted && mountedRef.current) {
+            applyUpdaterSnapshot(res, reqSeq);
+          }
+        })
+        .catch(() => {
+          // Expected briefly when server hands off to installer/restarts
+        });
+    }, 500);
+  }, [applyUpdaterSnapshot]);
 
   async function loadAudit(signal?: AbortSignal) {
     setLoading(true);
@@ -74,78 +111,82 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   useEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
+    const reqSeq = autoCheckSeqRef.current;
     void loadAudit(controller.signal);
-    if (!updater) {
-      apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
-        .then((res) => {
-          if (!controller.signal.aborted && mountedRef.current) onUpdaterChange(res);
-        })
-        .catch(() => {
-          // ignore
-        });
-    }
+    apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && mountedRef.current) {
+          applyUpdaterSnapshot(res, reqSeq);
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
     return () => {
       mountedRef.current = false;
       controller.abort();
       clearUpdatePolling();
     };
-  }, [clearUpdatePolling]);
+  }, [clearUpdatePolling, applyUpdaterSnapshot]);
+
+  // Automatically resume progress polling if SafetyView mounts/updates while an install is active
+  useEffect(() => {
+    if (isPhaseInFlight) {
+      startUpdatePolling();
+    } else if (!installingUpdate) {
+      clearUpdatePolling();
+    }
+  }, [isPhaseInFlight, installingUpdate, startUpdatePolling, clearUpdatePolling]);
 
   async function handleCheckUpdates() {
+    if (checkingUpdate || isUpdateActive || togglingAutoCheck) return;
     setCheckingUpdate(true);
     setBanner(null);
+    const reqSeq = autoCheckSeqRef.current;
     try {
       const res = await apiPost<UpdaterStatus>('/api/updater/check', {});
-      onUpdaterChange(res);
+      if (!mountedRef.current) return;
+      applyUpdaterSnapshot(res, reqSeq);
       if (res.updateAvailable && res.latestVersion) {
         setBanner({ kind: 'ok', text: `DGC_RigPulse v${res.latestVersion} is ready to install.` });
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Failed to check for updates.',
       });
     } finally {
-      setCheckingUpdate(false);
+      if (mountedRef.current) setCheckingUpdate(false);
     }
   }
 
   async function handleToggleAutoCheck() {
-    if (!updater) return;
+    if (!updater || checkingUpdate || isUpdateActive || togglingAutoCheck) return;
     setTogglingAutoCheck(true);
+    autoCheckSeqRef.current += 1;
     try {
       const nextValue = !updater.autoCheckUpdates;
       await apiPost('/api/updater/settings', { autoCheckUpdates: nextValue });
-      onUpdaterChange({ ...updater, autoCheckUpdates: nextValue });
+      if (!mountedRef.current) return;
+      onUpdaterChange((prev) => (prev ? { ...prev, autoCheckUpdates: nextValue } : prev));
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Failed to update preference.',
       });
     } finally {
-      setTogglingAutoCheck(false);
+      if (mountedRef.current) setTogglingAutoCheck(false);
     }
   }
 
   async function handleInstallUpdate() {
+    if (isUpdateActive) return;
     setInstallingUpdate(true);
     setBanner(null);
     clearUpdatePolling();
-
-    pollTimerRef.current = window.setInterval(() => {
-      pollAbortRef.current?.abort();
-      const controller = new AbortController();
-      pollAbortRef.current = controller;
-      apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
-        .then((res) => {
-          if (!controller.signal.aborted && mountedRef.current) {
-            onUpdaterChange(res);
-          }
-        })
-        .catch(() => {
-          // Expected briefly when server hands off to installer/restarts
-        });
-    }, 500);
+    startUpdatePolling();
 
     try {
       const res = await apiPost<{ ok: true; message?: string }>('/api/updater/install', {});
@@ -255,7 +296,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               Windows Update cache cleanup, driver backup export, and System Restore Points is
               unlocked.
             </p>
-          ) : (
+          ) : updater?.installMode === 'source' ? (
             <div className="mt-3 space-y-2.5 text-xs text-ink-secondary">
               <p>
                 User-level tweaks, cache cleaning, live telemetry, and Winget upgrades work right
@@ -269,6 +310,18 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               <pre className="overflow-x-auto rounded-xl border border-border bg-elevated p-3 font-mono text-[11px] text-ink">
                 npm.cmd start
               </pre>
+            </div>
+          ) : (
+            <div className="mt-3 space-y-2 text-xs leading-relaxed text-ink-secondary">
+              <p>
+                User-level tweaks, cache cleaning, live telemetry, and Winget upgrades work right
+                now. To unlock HKLM tweaks, machine-wide startup items, DISM/SFC system repairs,
+                driver export backups, and System Restore Points, close this window and relaunch{' '}
+                <code className="rounded bg-elevated px-1.5 py-0.5 font-mono text-ink">
+                  DGC_RigPulse.exe
+                </code>{' '}
+                as Administrator (accepting the Windows UAC prompt).
+              </p>
             </div>
           )}
         </article>
@@ -315,7 +368,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 App Version & Automatic Updates
               </h2>
               <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
-                v{updater?.currentVersion ?? '1.0.0'}
+                v{updater?.currentVersion ?? __APP_VERSION__}
               </span>
               {updater && (
                 <span className="rounded-md border border-border bg-elevated px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
@@ -349,7 +402,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 <input
                   type="checkbox"
                   checked={updater?.autoCheckUpdates ?? true}
-                  disabled={!updater || togglingAutoCheck}
+                  disabled={!updater || togglingAutoCheck || checkingUpdate || isUpdateActive}
                   onChange={() => void handleToggleAutoCheck()}
                   className="h-3.5 w-3.5 rounded border-border accent-emerald-accent"
                 />
@@ -366,7 +419,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={checkingUpdate || installingUpdate}
+              disabled={checkingUpdate || isUpdateActive || togglingAutoCheck}
               onClick={() => void handleCheckUpdates()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
             >
@@ -409,18 +462,18 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               {updater.canAutoInstall ? (
                 <button
                   type="button"
-                  disabled={installingUpdate}
+                  disabled={isUpdateActive}
                   onClick={() => void handleInstallUpdate()}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
                 >
                   <Download size={14} />
-                  {installingUpdate
+                  {isUpdateActive
                     ? 'Updating...'
                     : `Download & Install v${updater.latestVersion}`}
                 </button>
               ) : updater.installMode === 'source' ? (
                 <code className="rounded-lg border border-border bg-elevated px-2.5 py-1.5 font-mono text-[11px] text-ink">
-                  git pull &amp;&amp; npm.cmd run build:exe
+                  git pull; npm.cmd run build:exe
                 </code>
               ) : (
                 <a
@@ -441,10 +494,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               </pre>
             )}
 
-            {(installingUpdate ||
-              updater.installState.phase === 'downloading' ||
-              updater.installState.phase === 'verifying' ||
-              updater.installState.phase === 'installing') && (
+            {isUpdateActive && (
               <div className="mt-3 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-medium text-ink-secondary">
                   <span>{updater.installState.message || 'Preparing update...'}</span>
@@ -462,6 +512,15 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                     }}
                   />
                 </div>
+              </div>
+            )}
+
+            {updater.installState.phase === 'error' && updater.installState.error && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-3.5 py-2.5 text-xs font-medium text-coral-accent"
+              >
+                {updater.installState.error}
               </div>
             )}
           </div>

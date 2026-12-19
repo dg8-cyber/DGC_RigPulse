@@ -11,6 +11,42 @@ export function formatBytes(bytes: number | null | undefined, decimals = 1): str
   return `${val.toFixed(idx === 0 ? 0 : decimals)} ${units[idx]}`;
 }
 
+export function formatTransferRate(bytesPerSec: number | null | undefined): string {
+  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec)) {
+    return '—';
+  }
+  const safe = Math.max(0, bytesPerSec);
+  if (safe < 1024) return '0.0 MB/s';
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(0)} KB/s`;
+  if (safe < 1024 * 1024 * 1024) return `${(safe / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+}
+
+export function formatBitrate(bitsPerSec: number | null | undefined): string {
+  if (bitsPerSec === null || bitsPerSec === undefined || !Number.isFinite(bitsPerSec)) {
+    return '—';
+  }
+  const safe = Math.max(0, bitsPerSec);
+  if (safe < 1000) return '0.0 Mbps';
+  if (safe < 1_000_000) return `${(safe / 1000).toFixed(0)} Kbps`;
+  if (safe < 1_000_000_000) return `${(safe / 1_000_000).toFixed(1)} Mbps`;
+  return `${(safe / 1_000_000_000).toFixed(2)} Gbps`;
+}
+
+export function formatLinkSpeed(bitsPerSec: number | null | undefined): string {
+  if (bitsPerSec === null || bitsPerSec === undefined || !Number.isFinite(bitsPerSec) || bitsPerSec <= 0) {
+    return '—';
+  }
+  if (bitsPerSec >= 1_000_000_000) {
+    const gbps = bitsPerSec / 1_000_000_000;
+    return `${Number.isInteger(gbps) ? gbps.toFixed(0) : gbps.toFixed(1)} Gbps`;
+  }
+  if (bitsPerSec >= 1_000_000) {
+    return `${Math.round(bitsPerSec / 1_000_000)} Mbps`;
+  }
+  return `${Math.round(bitsPerSec / 1000)} Kbps`;
+}
+
 export function formatUptime(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—';
   const days = Math.floor(seconds / 86400);

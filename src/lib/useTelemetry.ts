@@ -10,6 +10,8 @@ export interface TelemetryStoreState {
   telemetry: TelemetrySnapshot | null;
   cpuHistory: number[];
   ramHistory: number[];
+  diskIoHistory: number[];
+  netIoHistory: number[];
   connected: boolean;
   connectionError: string | null;
   refreshing: boolean;
@@ -23,6 +25,8 @@ let state: TelemetryStoreState = {
   telemetry: null,
   cpuHistory: [],
   ramHistory: [],
+  diskIoHistory: [],
+  netIoHistory: [],
   connected: false,
   connectionError: null,
   refreshing: false,
@@ -102,6 +106,14 @@ async function openStream(generation: number) {
           telemetry: snap,
           cpuHistory: [...state.cpuHistory.slice(-(HISTORY_LIMIT - 1)), snap.cpu.totalPct],
           ramHistory: [...state.ramHistory.slice(-(HISTORY_LIMIT - 1)), snap.memory.usedPct],
+          diskIoHistory: [
+            ...state.diskIoHistory.slice(-(HISTORY_LIMIT - 1)),
+            snap.diskIo?.totalBytesPerSec ?? 0,
+          ],
+          netIoHistory: [
+            ...state.netIoHistory.slice(-(HISTORY_LIMIT - 1)),
+            snap.networkIo?.totalBitsPerSec ?? 0,
+          ],
           connected: true,
           connectionError: null,
         });
@@ -116,13 +128,29 @@ async function openStream(generation: number) {
       if (es.readyState === EventSource.CLOSED) {
         es.close();
         if (activeSource === es) activeSource = null;
-        resetSessionToken();
-        scheduleReconnect(generation);
+        // Only discard the cached/sessionStorage token if the server explicitly rejects it with HTTP 401
+        // (avoids wiping strict-auth launcher tokens on transient 502/503/network disconnects).
+        void fetch('/api/profile', {
+          headers: { 'X-RigPulse-Token': token },
+          cache: 'no-store',
+        })
+          .then((res) => {
+            if (generation !== connectGeneration || refCount <= 0) return;
+            if (res.status === 401) {
+              resetSessionToken();
+            }
+          })
+          .catch(() => {
+            // Network/server temporarily unreachable — preserve token for reconnect
+          })
+          .finally(() => {
+            if (generation !== connectGeneration || refCount <= 0) return;
+            scheduleReconnect(generation);
+          });
       }
     };
   } catch (err) {
     if (generation !== connectGeneration || refCount <= 0) return;
-    resetSessionToken();
     scheduleReconnect(generation, err instanceof Error ? err.message : 'Telemetry stream error.');
   }
 }

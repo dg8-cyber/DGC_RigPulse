@@ -6,7 +6,12 @@ import {
   runPowerShell,
   runPowerShellJson,
 } from './ps.mjs';
-import { appendAuditEntry, getAuditEntry, markAuditReverted } from './audit-store.mjs';
+import {
+  appendAuditEntry,
+  getAuditEntry,
+  markAuditReverted,
+  verifyAuditEntryIntegrity,
+} from './audit-store.mjs';
 
 const GUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GUID_SEARCH_REGEX = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -713,37 +718,53 @@ export async function toggleStartupItem(
 export async function getTweaksStatus() {
   const isAdmin = await checkIsAdmin();
   const osInfo = getWindowsOsInfo();
-  const checks = CURATED_TWEAKS.map((t) => {
-    const p = escapePsSingleQuoted(t.registryPath);
-    const v = escapePsSingleQuoted(t.valueName);
-    const id = escapePsSingleQuoted(t.id);
-    return `
+  const specsJson = escapePsSingleQuoted(
+    JSON.stringify(
+      CURATED_TWEAKS.map((t) => ({
+        id: t.id,
+        path: t.registryPath,
+        name: t.valueName,
+      }))
+    )
+  );
+
+  const script = `
+    $specs = ConvertFrom-Json -InputObject '${specsJson}'
+    $results = @(foreach ($s in $specs) {
       $val = $null
       $exists = $false
       $kind = $null
-      if (Test-Path -LiteralPath '${p}') {
+      if (Test-Path -LiteralPath $s.path) {
         try {
-          $regItem = Get-Item -LiteralPath '${p}' -ErrorAction Stop
-          if ($regItem.GetValueNames() -contains '${v}') {
+          $regItem = Get-Item -LiteralPath $s.path -ErrorAction Stop
+          if ($regItem.GetValueNames() -contains $s.name) {
             $exists = $true
-            $val = $regItem.GetValue('${v}', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-            $kind = $regItem.GetValueKind('${v}').ToString()
+            $val = $regItem.GetValue($s.name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $kind = $regItem.GetValueKind($s.name).ToString()
           }
         } catch {
-          $item = Get-ItemProperty -LiteralPath '${p}' -Name '${v}' -ErrorAction SilentlyContinue
+          $item = Get-ItemProperty -LiteralPath $s.path -Name $s.name -ErrorAction SilentlyContinue
           if ($null -ne $item) {
-            $val = $item.'${v}'
+            $val = $item.($s.name)
             $exists = $true
           }
         }
       }
-      [PSCustomObject]@{ id = '${id}'; exists = $exists; value = $val; kind = $kind }
-    `;
-  }).join('\n');
-
-  const script = `@(\n${checks}\n) | ConvertTo-Json -Depth 3 -Compress`;
+      [PSCustomObject]@{ id = $s.id; exists = $exists; value = $val; kind = $kind }
+    })
+    $results | ConvertTo-Json -Depth 3 -Compress
+  `;
   const res = await runPowerShellJson(script, { timeoutMs: 10000 });
-  const rawList = res.ok && res.data ? (Array.isArray(res.data) ? res.data : [res.data]) : [];
+  if (!res.ok) {
+    return {
+      ok: false,
+      isAdmin,
+      osInfo,
+      tweaks: [],
+      error: res.error || 'Failed to read Windows registry tweak states.',
+    };
+  }
+  const rawList = res.data ? (Array.isArray(res.data) ? res.data : [res.data]) : [];
   const byId = new Map(rawList.map((r) => [r.id, r]));
 
   const tweaks = CURATED_TWEAKS.map((t) => {
@@ -990,6 +1011,15 @@ export async function revertAuditAction(auditId) {
   }
   if (entry.status === 'reverted') {
     return { ok: false, error: 'This action has already been reverted.' };
+  }
+
+  // When running elevated, verify cryptographic HMAC integrity of rollback entries so a
+  // standard-user process editing user-writable audit-log.json cannot drive Admin rollbacks.
+  if (await checkIsAdmin()) {
+    const verified = await verifyAuditEntryIntegrity(entry);
+    if (!verified.ok) {
+      return { ok: false, error: verified.error };
+    }
   }
 
   let result;

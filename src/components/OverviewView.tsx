@@ -1,16 +1,24 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  ArrowUpDown,
   Cpu,
   HardDrive,
   MemoryStick,
   Monitor,
+  Network,
   OctagonX,
   RefreshCw,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiPost } from '../lib/api';
-import { formatBytes, formatUptime } from '../lib/format';
+import {
+  formatBitrate,
+  formatBytes,
+  formatLinkSpeed,
+  formatTransferRate,
+  formatUptime,
+} from '../lib/format';
 import { useTelemetry } from '../lib/useTelemetry';
 import type { NavSection, SystemProfile } from '../types/rigpulse';
 import { RadialGauge, Sparkline } from './Sparkline';
@@ -22,11 +30,23 @@ interface OverviewViewProps {
 
 const PRIORITIES = ['Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High'] as const;
 
+function formatVramUsage(usedMb: number, totalMb: number | null): string {
+  if (totalMb && totalMb >= 1024) {
+    const usedGb = (usedMb / 1024).toFixed(1);
+    const totalGbRaw = totalMb / 1024;
+    const totalGb = Number.isInteger(totalGbRaw) ? totalGbRaw.toFixed(0) : totalGbRaw.toFixed(1);
+    return `${usedGb} / ${totalGb} GB`;
+  }
+  return `${usedMb} MB${totalMb ? ` / ${totalMb} MB` : ''}`;
+}
+
 export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
   const {
     telemetry,
     cpuHistory,
     ramHistory,
+    diskIoHistory,
+    netIoHistory,
     connected,
     connectionError,
     refreshing,
@@ -43,6 +63,18 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
 
   const cpuTone = cpuPct >= 85 ? 'coral' : cpuPct >= 60 ? 'amber' : 'emerald';
   const ramTone = ramPct >= 88 ? 'coral' : ramPct >= 70 ? 'amber' : 'emerald';
+
+  const diskActivePct = telemetry?.diskIo?.activePct ?? 0;
+  const diskIoPeak = diskIoHistory.reduce((m, v) => (v > m ? v : m), 0);
+  const diskSparkMax = Math.max(10 * 1024 * 1024, Math.ceil(diskIoPeak * 1.15));
+  const diskTone = diskActivePct >= 85 ? 'coral' : diskActivePct >= 60 ? 'amber' : 'emerald';
+
+  const netTotalBps = telemetry?.networkIo?.totalBitsPerSec ?? 0;
+  const netLinkBps = telemetry?.networkIo?.linkSpeedBps ?? 0;
+  const netPeakBps = netIoHistory.reduce((m, v) => (v > m ? v : m), 0);
+  const netSparkMax = Math.max(10_000_000, Math.ceil(netPeakBps * 1.15));
+  const netSatRatio = netLinkBps > 0 ? netTotalBps / netLinkBps : 0;
+  const netTone = netSatRatio >= 0.85 ? 'coral' : netSatRatio >= 0.6 ? 'amber' : 'emerald';
 
   async function handleRefreshClick() {
     const res = await refreshSnapshot();
@@ -166,7 +198,7 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
                 </div>
               </div>
               <div>
-                <div className="text-on-anchor-muted">Installed RAM</div>
+                <div className="text-on-anchor-muted">Usable RAM</div>
                 <div className="font-mono text-sm font-semibold text-on-anchor numeric-table">
                   {formatBytes(profile?.totalRamBytes, 0)}
                 </div>
@@ -180,17 +212,17 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
       <section className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         {/* CPU Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                <Cpu size={14} strokeWidth={1.9} />
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Cpu size={14} strokeWidth={1.9} className="shrink-0" />
                 Processor Load
               </div>
               <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
                 {cpuPct}%
               </div>
             </div>
-            <span className="rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
+            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
               {profile?.cpuMaxMhz ? `${(profile.cpuMaxMhz / 1000).toFixed(2)} GHz` : '—'}
             </span>
           </div>
@@ -232,17 +264,17 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
 
         {/* Memory Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                <MemoryStick size={14} strokeWidth={1.9} />
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <MemoryStick size={14} strokeWidth={1.9} className="shrink-0" />
                 Memory Pressure
               </div>
               <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
                 {ramPct}%
               </div>
             </div>
-            <span className="rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
+            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
               {telemetry
                 ? `${formatBytes(telemetry.memory.usedBytes)} / ${formatBytes(telemetry.memory.totalBytes, 0)}`
                 : '—'}
@@ -271,10 +303,10 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
 
         {/* GPU Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                <Monitor size={14} strokeWidth={1.9} />
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Monitor size={14} strokeWidth={1.9} className="shrink-0" />
                 Graphics Adapter
               </div>
               <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
@@ -284,15 +316,15 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
               </div>
             </div>
             {telemetry?.gpu.tempC !== null && telemetry?.gpu.tempC !== undefined ? (
-              <span className="rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-semibold text-ink numeric-table">
+              <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-semibold text-ink numeric-table">
                 {telemetry.gpu.tempC}°C
               </span>
             ) : (
               <span
                 title="DGC_RigPulse avoids third-party Ring-0 kernel sensor drivers to stay zero-bloat and anti-cheat safe."
-                className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-muted"
+                className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-muted"
               >
-                No Ring-0 driver
+                No Ring-0
               </span>
             )}
           </div>
@@ -302,20 +334,102 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
           </div>
 
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
-            <div>
+            <div className="min-w-0">
               <div className="text-ink-muted">Dedicated VRAM</div>
-              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+              <div className="mt-0.5 truncate font-mono font-semibold text-ink numeric-table">
                 {telemetry?.gpu.vramUsedMb !== null && telemetry?.gpu.vramUsedMb !== undefined
-                  ? `${telemetry.gpu.vramUsedMb} MB${telemetry.gpu.vramTotalMb ? ` / ${telemetry.gpu.vramTotalMb} MB` : ''}`
+                  ? formatVramUsage(telemetry.gpu.vramUsedMb, telemetry.gpu.vramTotalMb)
                   : profile?.gpus?.[0]?.vramBytes
                     ? formatBytes(profile.gpus[0].vramBytes, 0)
                     : 'Shared'}
               </div>
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-ink-muted">Driver Version</div>
               <div className="mt-0.5 truncate font-mono font-semibold text-ink numeric-table">
                 {profile?.gpus?.[0]?.driverVersion || '—'}
+              </div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      {/* Live I/O Throughput Strip: Disk I/O + Network Throughput */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Disk I/O Throughput Card */}
+        <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <ArrowUpDown size={14} strokeWidth={1.9} className="shrink-0" />
+                Disk I/O Throughput
+              </div>
+              <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
+                {formatTransferRate(telemetry?.diskIo?.totalBytesPerSec ?? 0)}
+              </div>
+            </div>
+            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
+              {diskActivePct}% Active
+            </span>
+          </div>
+
+          <div className="mt-4">
+            <Sparkline values={diskIoHistory} max={diskSparkMax} tone={diskTone} />
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
+            <div>
+              <div className="text-ink-muted">Read Speed</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {formatTransferRate(telemetry?.diskIo?.readBytesPerSec ?? 0)}
+              </div>
+            </div>
+            <div>
+              <div className="text-ink-muted">Write Speed</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {formatTransferRate(telemetry?.diskIo?.writeBytesPerSec ?? 0)}
+              </div>
+            </div>
+          </div>
+        </article>
+
+        {/* Network Throughput Card */}
+        <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Network size={14} strokeWidth={1.9} className="shrink-0" />
+                Network Throughput
+              </div>
+              <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
+                {formatBitrate(netTotalBps)}
+              </div>
+            </div>
+            <span
+              title={telemetry?.networkIo?.activeAdapter || 'Active network interface'}
+              className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table"
+            >
+              {telemetry?.networkIo?.linkSpeedBps
+                ? `${formatLinkSpeed(telemetry.networkIo.linkSpeedBps)} Link`
+                : 'Idle'}
+            </span>
+          </div>
+
+          <div className="mt-4">
+            <Sparkline values={netIoHistory} max={netSparkMax} tone={netTone} />
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
+            <div>
+              <div className="text-ink-muted">Download (Rx)</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {formatBitrate(telemetry?.networkIo?.rxBitsPerSec ?? 0)}
+              </div>
+            </div>
+            <div>
+              <div className="text-ink-muted">Upload (Tx)</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {formatBitrate(telemetry?.networkIo?.txBitsPerSec ?? 0)}
               </div>
             </div>
           </div>

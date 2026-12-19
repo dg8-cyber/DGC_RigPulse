@@ -1,23 +1,97 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 const PS_EXE = 'powershell.exe';
+// Stay well under Windows CreateProcessW's 32,767-char command-line limit
+const MAX_ENCODED_COMMAND_CHARS = 24_000;
 const UTF8_PREAMBLE =
   '[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
   '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
   '$OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
   '$ProgressPreference = "SilentlyContinue"; ';
 
+function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      PS_EXE,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      finish({
+        ok: false,
+        stdout: stdout.trim(),
+        stderr: (stderr || 'PowerShell command timed out').trim(),
+        exitCode: 1,
+        timedOut: true,
+      });
+    }, timeoutMs);
+    timer.unref();
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length + chunk.length <= maxBuffer) stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length + chunk.length <= maxBuffer) stderr += chunk;
+    });
+    child.on('error', (err) => {
+      finish({
+        ok: false,
+        stdout: stdout.trim(),
+        stderr: (err?.message || 'PowerShell execution failed').trim(),
+        exitCode: 1,
+        timedOut,
+      });
+    });
+    child.on('close', (code) => {
+      const exitCode = typeof code === 'number' ? code : 1;
+      finish({
+        ok: exitCode === 0 && !timedOut,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        exitCode,
+        timedOut,
+      });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(`${fullScript}\n`, 'utf8');
+  });
+}
+
 /**
- * Safely run a PowerShell script via Base64 UTF-16LE EncodedCommand.
+ * Safely run a PowerShell script via Base64 UTF-16LE EncodedCommand (or stdin pipe if large).
  * Never passes untrusted input through cmd.exe shell parsing.
  */
 export async function runPowerShell(script, options = {}) {
   const { timeoutMs = 20000, maxBuffer = 10 * 1024 * 1024 } = options;
   const fullScript = UTF8_PREAMBLE + script;
   const encoded = Buffer.from(fullScript, 'utf16le').toString('base64');
+
+  if (encoded.length > MAX_ENCODED_COMMAND_CHARS) {
+    return runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer });
+  }
 
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -143,6 +217,10 @@ export async function checkIsAdmin() {
   }
 }
 
+// PowerShell 5.1 treats ASCII ' and Unicode curly single quotes U+2018..U+201B
+// identically as single-quoted string delimiters. Double all five characters.
+const PS_SINGLE_QUOTES_RE = /['\u2018\u2019\u201A\u201B]/g;
+
 export function escapePsSingleQuoted(value) {
-  return String(value).replace(/'/g, "''");
+  return String(value).replace(PS_SINGLE_QUOTES_RE, '$&$&');
 }

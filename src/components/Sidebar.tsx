@@ -126,7 +126,7 @@ export const Sidebar = memo(function Sidebar({
               className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary transition-colors hover:text-ink"
               title="Check for DGC_RigPulse updates"
             >
-              v{updater?.currentVersion ?? '1.0.0'}
+              v{updater?.currentVersion ?? __APP_VERSION__}
             </button>
           )}
         </div>

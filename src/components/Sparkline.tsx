@@ -40,6 +40,7 @@ export const Sparkline = memo(function Sparkline({
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
       className={cn('h-10 w-full overflow-visible', className)}
       shapeRendering="geometricPrecision"
       aria-hidden="true"
@@ -51,6 +52,7 @@ export const Sparkline = memo(function Sparkline({
         y2={height - 2}
         className="stroke-border"
         strokeWidth="1"
+        vectorEffect="non-scaling-stroke"
       />
       <polyline
         fill="none"
@@ -59,6 +61,7 @@ export const Sparkline = memo(function Sparkline({
         strokeWidth="2"
         strokeLinecap="round"
         strokeLinejoin="round"
+        vectorEffect="non-scaling-stroke"
       />
     </svg>
   );

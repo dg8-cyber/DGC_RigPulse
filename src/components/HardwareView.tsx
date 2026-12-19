@@ -11,6 +11,7 @@ import {
   Monitor,
   Network,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet } from '../lib/api';
@@ -21,6 +22,15 @@ function formatCacheKb(kb: number | null): string {
   if (!kb || kb <= 0) return '—';
   if (kb >= 1024) return `${(kb / 1024).toFixed(kb % 1024 === 0 ? 0 : 1)} MB`;
   return `${kb} KB`;
+}
+
+function formatPowerOnHours(hours: number | null): { primary: string; sub: string | null } {
+  if (hours === null || hours < 0) return { primary: '—', sub: null };
+  const primary = `${hours.toLocaleString()} h`;
+  if (hours < 24) return { primary, sub: '< 1 day' };
+  const days = Math.round(hours / 24);
+  if (days < 365) return { primary, sub: `${days.toLocaleString()} d` };
+  return { primary, sub: `${(hours / (24 * 365)).toFixed(1)} yr` };
 }
 
 function buildSpecSheet(hw: HardwareInventory): string {
@@ -34,7 +44,19 @@ function buildSpecSheet(hw: HardwareInventory): string {
   const memType = hw.memory.modules[0]?.typeLabel || 'RAM';
   const board = [hw.motherboard.manufacturer, hw.motherboard.product].filter(Boolean).join(' ');
   const storageLines = hw.storage
-    .map((d) => `- **Storage:** ${d.model} (${formatBytes(d.sizeBytes, 0)} ${d.busType} ${d.mediaType})`)
+    .map((d) => {
+      const smartBits: string[] = [];
+      if (d.smart?.status === 'available') {
+        if (d.smart.healthRemainingPct !== null) {
+          smartBits.push(`${d.smart.healthRemainingPct}% life`);
+        }
+        if (d.smart.temperatureC !== null) {
+          smartBits.push(`${d.smart.temperatureC}°C`);
+        }
+      }
+      const smartSuffix = smartBits.length > 0 ? `, ${smartBits.join(', ')}` : '';
+      return `- **Storage:** ${d.model} (${formatBytes(d.sizeBytes, 0)} ${d.busType} ${d.mediaType}${smartSuffix})`;
+    })
     .join('\n');
 
   const dimmSuffix =
@@ -117,8 +139,8 @@ export function HardwareView() {
             Hardware Specifications
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            Deep WMI/CIM and 64-bit display registry inventory covering silicon, VRAM, DIMM
-            timings, firmware security, physical drives, and network adapters.
+            Deep WMI/CIM and 64-bit display registry inventory covering silicon, VRAM, NVMe/SSD
+            SMART health, DIMM timings, firmware security, and network adapters.
           </p>
         </div>
 
@@ -266,18 +288,28 @@ export function HardwareView() {
                           Secure Boot {state.data.motherboard.secureBoot ? 'On' : 'Off'}
                         </span>
                       )}
-                    {state.data.motherboard.tpmPresent !== null &&
-                      state.data.motherboard.tpmPresent !== undefined && (
-                        <span
-                          className={cn(
-                            'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
-                            state.data.motherboard.tpmReady
-                              ? 'bg-emerald-accent text-white dark:text-anchor'
-                              : 'bg-elevated text-ink-secondary'
-                          )}
-                        >
-                          TPM {state.data.motherboard.tpmReady ? 'Ready' : 'Present'}
-                        </span>
+                    {state.data.motherboard.tpmPresent === true && (
+                      <span
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                          state.data.motherboard.tpmReady
+                            ? 'bg-emerald-accent text-white dark:text-anchor'
+                            : 'border border-border bg-card text-ink-secondary'
+                        )}
+                      >
+                        TPM {state.data.motherboard.tpmReady ? 'Ready' : 'Present'}
+                      </span>
+                    )}
+                    {state.data.motherboard.tpmPresent === false && (
+                      <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                        TPM Not Detected
+                      </span>
+                    )}
+                    {(state.data.motherboard.secureBoot === null ||
+                      state.data.motherboard.secureBoot === undefined) &&
+                      (state.data.motherboard.tpmPresent === null ||
+                        state.data.motherboard.tpmPresent === undefined) && (
+                        <span className="text-[11px] text-ink-muted">Unavailable</span>
                       )}
                   </div>
                 </div>
@@ -339,10 +371,215 @@ export function HardwareView() {
             </div>
           </section>
 
-          {/* Memory Modules + Physical Storage + Network */}
+          {/* Physical Storage & SMART Health */}
+          <section className="surface-card-crafted rounded-[20px] p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HardDrive size={16} className="text-ink-muted" />
+                <h2 className="font-display text-base font-bold text-ink">
+                  Physical Drives &amp; SMART Health ({state.data.storage.length})
+                </h2>
+              </div>
+              <span className="font-mono text-xs text-ink-muted numeric-table">
+                Windows StorageReliabilityCounter · Zero Ring-0
+              </span>
+            </div>
+
+            {state.data.storage.some((d) => d.smart?.status === 'requires-admin') && (
+              <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-amber-accent/30 bg-elevated px-3.5 py-2.5 text-xs text-ink-secondary">
+                <ShieldAlert size={15} className="shrink-0 text-amber-accent" />
+                <span>
+                  SMART temperature, wear, power-on hours, and error counters require Administrator
+                  mode. Launch via{' '}
+                  <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                    DGC_RigPulse.exe
+                  </code>{' '}
+                  to unlock live drive reliability telemetry.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+              {state.data.storage.map((d, idx) => {
+                const smart = d.smart;
+                const poh = formatPowerOnHours(smart?.powerOnHours ?? null);
+                const uncorrected = smart?.uncorrectedErrors ?? null;
+                const totalErrors =
+                  smart && (smart.readErrorsTotal !== null || smart.writeErrorsTotal !== null)
+                    ? (smart.readErrorsTotal ?? 0) + (smart.writeErrorsTotal ?? 0)
+                    : null;
+                const healthBadgeClass =
+                  d.healthStatus === 'Healthy'
+                    ? 'bg-emerald-accent text-white dark:text-anchor'
+                    : d.healthStatus === 'Unhealthy'
+                      ? 'bg-coral-accent text-white'
+                      : 'bg-amber-accent text-white dark:text-anchor';
+                const wearBarClass =
+                  smart?.wearStatus === 'critical'
+                    ? 'bg-coral-accent'
+                    : smart?.wearStatus === 'warning'
+                      ? 'bg-amber-accent'
+                      : 'bg-emerald-accent';
+                const tempColorClass =
+                  smart?.thermalStatus === 'hot'
+                    ? 'text-coral-accent'
+                    : smart?.thermalStatus === 'warm'
+                      ? 'text-amber-accent'
+                      : 'text-ink';
+                const tempSubLabel =
+                  smart?.thermalStatus === 'hot'
+                    ? 'Hot'
+                    : smart?.thermalStatus === 'warm'
+                      ? 'Warm'
+                      : smart?.temperatureC !== null && smart?.temperatureC !== undefined
+                        ? 'Normal'
+                        : null;
+
+                return (
+                  <div
+                    key={`${d.deviceId ?? d.model}-${idx}`}
+                    className="flex flex-col justify-between gap-3.5 rounded-2xl border border-border bg-elevated p-4 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-display text-sm font-bold text-ink">
+                            {d.model}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-ink-muted numeric-table">
+                            <strong className="text-ink">{formatBytes(d.sizeBytes, 0)}</strong>
+                            <span>{d.busType}</span>
+                            <span>{d.mediaType}</span>
+                            {d.firmwareVersion && <span>FW {d.firmwareVersion}</span>}
+                          </div>
+                        </div>
+                        <span
+                          className={cn(
+                            'shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            healthBadgeClass
+                          )}
+                        >
+                          {d.healthStatus}
+                        </span>
+                      </div>
+
+                      {smart?.status === 'available' && (
+                        <div className="mt-3.5 flex flex-col gap-3">
+                          {smart.healthRemainingPct !== null && smart.wearPct !== null && (
+                            <div>
+                              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-ink-muted">Drive Life Remaining</span>
+                                <span className="font-mono font-semibold text-ink numeric-table">
+                                  {smart.healthRemainingPct}%{' '}
+                                  <span className="font-normal text-ink-muted">
+                                    ({smart.wearPct}% wear)
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-sunken">
+                                <div
+                                  className={cn('h-full rounded-full transition-all', wearBarClass)}
+                                  style={{ width: `${smart.healthRemainingPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-3 gap-2">
+                            <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                              <div className="text-[10.5px] text-ink-muted">Temperature</div>
+                              <div
+                                className={cn(
+                                  'mt-0.5 font-mono text-sm font-bold numeric-table',
+                                  tempColorClass
+                                )}
+                              >
+                                {smart.temperatureC !== null ? `${smart.temperatureC} °C` : '—'}
+                              </div>
+                              {tempSubLabel && (
+                                <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                                  {tempSubLabel}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                              <div className="text-[10.5px] text-ink-muted">Power-On</div>
+                              <div className="mt-0.5 font-mono text-sm font-bold text-ink numeric-table">
+                                {poh.primary}
+                              </div>
+                              {poh.sub && (
+                                <div className="mt-0.5 font-mono text-[10px] text-ink-muted numeric-table">
+                                  {poh.sub}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                              <div className="text-[10.5px] text-ink-muted">Media Errors</div>
+                              <div
+                                className={cn(
+                                  'mt-0.5 font-mono text-sm font-bold numeric-table',
+                                  uncorrected !== null && uncorrected > 0
+                                    ? 'text-coral-accent'
+                                    : uncorrected === 0
+                                      ? 'text-emerald-accent'
+                                      : 'text-ink'
+                                )}
+                              >
+                                {uncorrected !== null
+                                  ? uncorrected.toLocaleString()
+                                  : totalErrors !== null
+                                    ? totalErrors.toLocaleString()
+                                    : '—'}
+                              </div>
+                              {(uncorrected !== null || totalErrors !== null) && (
+                                <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                                  {uncorrected !== null
+                                    ? uncorrected === 0
+                                      ? 'Clean'
+                                      : 'Uncorrected'
+                                    : 'Total R/W'}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {(smart.readLatencyMaxMs !== null || smart.writeLatencyMaxMs !== null) && (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10.5px] text-ink-muted numeric-table">
+                              <span>
+                                Peak Latency:
+                                {smart.readLatencyMaxMs !== null
+                                  ? ` Read ${smart.readLatencyMaxMs} ms`
+                                  : ''}
+                                {smart.readLatencyMaxMs !== null && smart.writeLatencyMaxMs !== null
+                                  ? ' ·'
+                                  : ''}
+                                {smart.writeLatencyMaxMs !== null
+                                  ? ` Write ${smart.writeLatencyMaxMs} ms`
+                                  : ''}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {smart?.status === 'unavailable' && (
+                        <div className="mt-3 rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-ink-muted">
+                          SMART reliability counters are not exposed by this drive controller.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Memory Modules + Physical Network Adapters */}
           <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
             {/* RAM DIMMs */}
-            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-4">
+            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-6">
               <div className="mb-4 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <MemoryStick size={16} className="text-ink-muted" />
@@ -369,50 +606,8 @@ export function HardwareView() {
                       </span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap justify-between gap-2 font-mono text-[11px] text-ink-muted">
-                      <span>{m.manufacturer || 'Unknown'}</span>
-                      <span>{m.partNumber || m.formFactorLabel}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </article>
-
-            {/* Physical Storage */}
-            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-4">
-              <div className="mb-4 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <HardDrive size={16} className="text-ink-muted" />
-                  <h2 className="font-display text-base font-bold text-ink">Physical Drives</h2>
-                </div>
-                <span className="font-mono text-xs text-ink-muted numeric-table">
-                  {state.data.storage.length} drive(s)
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-3">
-                {state.data.storage.map((d, idx) => (
-                  <div
-                    key={`${d.model}-${idx}`}
-                    className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-display font-bold text-ink">{d.model}</span>
-                      <span
-                        className={cn(
-                          'shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
-                          d.healthStatus === 'Healthy'
-                            ? 'bg-emerald-accent text-white dark:text-anchor'
-                            : 'bg-amber-accent text-white dark:text-anchor'
-                        )}
-                      >
-                        {d.healthStatus}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted numeric-table">
-                      <strong className="text-ink">{formatBytes(d.sizeBytes, 0)}</strong>
-                      <span>{d.busType}</span>
-                      <span>{d.mediaType}</span>
-                      {d.firmwareVersion && <span>FW {d.firmwareVersion}</span>}
+                      <span>{m.manufacturer || m.formFactorLabel}</span>
+                      {m.partNumber && <span>{m.partNumber}</span>}
                     </div>
                   </div>
                 ))}
@@ -420,7 +615,7 @@ export function HardwareView() {
             </article>
 
             {/* Physical Network Adapters */}
-            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-4">
+            <article className="surface-card-crafted rounded-[20px] p-5 xl:col-span-6">
               <div className="mb-4 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Network size={16} className="text-ink-muted" />

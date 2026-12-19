@@ -39,6 +39,27 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
 
   $memPerf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -Property StandbyCacheNormalPriorityBytes,StandbyCacheCoreBytes,CommittedBytes,CommitLimit -ErrorAction SilentlyContinue | Select-Object -First 1
 
+  $diskRaw = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -Property DiskReadBytesPersec,DiskWriteBytesPersec,PercentDiskTime,Timestamp_Sys100NS -ErrorAction SilentlyContinue | Select-Object -First 1
+  $netRaw = @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -Property Name,BytesReceivedPersec,BytesSentPersec,CurrentBandwidth,Timestamp_Sys100NS -ErrorAction SilentlyContinue |
+    ForEach-Object {
+      $bwVal = [int64]0
+      if ($null -ne $_.CurrentBandwidth) {
+        $bwDbl = [double]$_.CurrentBandwidth
+        if ($bwDbl -gt 0 -and $bwDbl -lt 9223372036854775807) {
+          $bwVal = [int64]$bwDbl
+        }
+      }
+      $rxVal = if ($null -ne $_.BytesReceivedPersec -and [double]$_.BytesReceivedPersec -lt 9223372036854775807) { [int64]$_.BytesReceivedPersec } else { [int64]0 }
+      $txVal = if ($null -ne $_.BytesSentPersec -and [double]$_.BytesSentPersec -lt 9223372036854775807) { [int64]$_.BytesSentPersec } else { [int64]0 }
+      [PSCustomObject]@{
+        name = ($_.Name -as [string])
+        rxBytes = $rxVal
+        txBytes = $txVal
+        linkSpeedBps = $bwVal
+        timestamp100ns = [int64]$_.Timestamp_Sys100NS
+      }
+    })
+
   $gpuUtil = $null
   $gpuVramMb = $null
   if ($IncludeGpuFallback) {
@@ -71,6 +92,15 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
       utilizationPct = $gpuUtil
       vramUsedMb = $gpuVramMb
     }
+    diskIoRaw = if ($diskRaw) {
+      [PSCustomObject]@{
+        readBytes = [int64]$diskRaw.DiskReadBytesPersec
+        writeBytes = [int64]$diskRaw.DiskWriteBytesPersec
+        activeTime100ns = [int64]$diskRaw.PercentDiskTime
+        timestamp100ns = [int64]$diskRaw.Timestamp_Sys100NS
+      }
+    } else { $null }
+    networkIoRaw = $netRaw
   }
 }
 
