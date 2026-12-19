@@ -59,12 +59,16 @@ namespace RigPulseLauncher
             try
             {
                 HealthInfo health = ProbeHealth();
-                // If a non-elevated RigPulse instance is holding port 4780, replace it with this Administrator instance
-                if (health != null && health.IsRigPulse && !health.IsAdmin && health.Pid > 0)
+                // Replace running RigPulse server if it is non-admin OR older than server/index.mjs (after an update)
+                if (health != null && health.IsRigPulse && health.Pid > 0)
                 {
-                    TryStopProcess(health.Pid);
-                    Thread.Sleep(400);
-                    health = ProbeHealth();
+                    bool staleServer = IsProcessOlderThanFile(health.Pid, serverScript);
+                    if (!health.IsAdmin || staleServer)
+                    {
+                        TryStopProcess(health.Pid);
+                        Thread.Sleep(400);
+                        health = ProbeHealth();
+                    }
                 }
 
                 if (health == null || !health.IsRigPulse)
@@ -238,6 +242,21 @@ namespace RigPulseLauncher
                 Thread.Sleep(150);
             }
             return false;
+        }
+
+        private static bool IsProcessOlderThanFile(int pid, string filePath)
+        {
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    return p.StartTime.ToUniversalTime() < File.GetLastWriteTimeUtc(filePath);
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static void TryStopProcess(int pid)
