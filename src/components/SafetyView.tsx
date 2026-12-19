@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
-import { formatBytes, formatRelativeDate } from '../lib/format';
+import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
 import type { AuditEntry, UpdaterStatus } from '../types/rigpulse';
 
 interface SafetyViewProps {
@@ -35,8 +35,21 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const [togglingAutoCheck, setTogglingAutoCheck] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const mountedRef = useRef(true);
+  const auditAbortRef = useRef<AbortController | null>(null);
+  const auditSeqRef = useRef(0);
+  const installPostRef = useRef(false);
+  const installTokenRef = useRef(0);
+  const errorSyncAbortRef = useRef<AbortController | null>(null);
+  const mountStatusAbortRef = useRef<AbortController | null>(null);
+  const updaterSeqRef = useRef(0);
+  const checkingUpdateRef = useRef(false);
+  const togglingAutoCheckRef = useRef(false);
+  const creatingRestoreRef = useRef(false);
+  const revertingRef = useRef(false);
   const pollTimerRef = useRef<number | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
+  const pollActiveRef = useRef(false);
+  const pollSessionRef = useRef(0);
   const autoCheckSeqRef = useRef(0);
 
   const installPhase = updater?.installState.phase ?? 'idle';
@@ -45,8 +58,10 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const isUpdateActive = installingUpdate || isPhaseInFlight;
 
   const clearUpdatePolling = useCallback(() => {
+    pollActiveRef.current = false;
+    pollSessionRef.current += 1;
     if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
+      window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
     if (pollAbortRef.current) {
@@ -68,54 +83,95 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   );
 
   const startUpdatePolling = useCallback(() => {
-    if (pollTimerRef.current !== null) return;
-    pollTimerRef.current = window.setInterval(() => {
-      pollAbortRef.current?.abort();
+    if (pollActiveRef.current) return;
+    pollActiveRef.current = true;
+    const session = ++pollSessionRef.current;
+
+    const scheduleNext = () => {
+      if (!pollActiveRef.current || pollSessionRef.current !== session || !mountedRef.current) {
+        return;
+      }
+      pollTimerRef.current = window.setTimeout(() => {
+        pollTimerRef.current = null;
+        void runPoll();
+      }, 500);
+    };
+
+    const runPoll = async () => {
+      if (!pollActiveRef.current || pollSessionRef.current !== session || !mountedRef.current) {
+        return;
+      }
       const controller = new AbortController();
       pollAbortRef.current = controller;
       const reqSeq = autoCheckSeqRef.current;
-      apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
-        .then((res) => {
-          if (!controller.signal.aborted && mountedRef.current) {
-            applyUpdaterSnapshot(res, reqSeq);
-          }
-        })
-        .catch(() => {
-          // Expected briefly when server hands off to installer/restarts
-        });
-    }, 500);
+      const statusSeq = updaterSeqRef.current;
+      try {
+        const res = await apiGet<UpdaterStatus>('/api/updater/status', controller.signal);
+        if (
+          !controller.signal.aborted &&
+          pollActiveRef.current &&
+          pollSessionRef.current === session &&
+          mountedRef.current &&
+          statusSeq === updaterSeqRef.current
+        ) {
+          applyUpdaterSnapshot(res, reqSeq);
+        }
+      } catch {
+        // Expected briefly when server hands off to installer/restarts
+      } finally {
+        if (pollAbortRef.current === controller) {
+          pollAbortRef.current = null;
+        }
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
   }, [applyUpdaterSnapshot]);
 
   async function loadAudit(signal?: AbortSignal) {
+    let effectiveSignal = signal;
+    if (!effectiveSignal) {
+      auditAbortRef.current?.abort();
+      const controller = new AbortController();
+      auditAbortRef.current = controller;
+      effectiveSignal = controller.signal;
+    }
+    const seq = ++auditSeqRef.current;
     setLoading(true);
     try {
       const res = await apiGet<{ ok: true; entries: AuditEntry[]; dataDir?: string }>(
         '/api/safety/audit',
-        signal
+        effectiveSignal
       );
-      if (signal?.aborted || !mountedRef.current) return;
+      if (effectiveSignal.aborted || !mountedRef.current || seq !== auditSeqRef.current) return;
       setEntries(res.entries);
-      setVisibleCount(AUDIT_PAGE_SIZE);
       if (res.dataDir) setDataDir(res.dataDir);
     } catch (err) {
-      if (signal?.aborted || !mountedRef.current) return;
+      if (effectiveSignal.aborted || !mountedRef.current || seq !== auditSeqRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Failed to load rollback log.',
       });
     } finally {
-      if (!signal?.aborted && mountedRef.current) setLoading(false);
+      if (!effectiveSignal.aborted && mountedRef.current && seq === auditSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
+    mountStatusAbortRef.current = controller;
+    const auditController = new AbortController();
+    auditAbortRef.current = auditController;
     const reqSeq = autoCheckSeqRef.current;
-    void loadAudit(controller.signal);
+    const statusSeq = ++updaterSeqRef.current;
+    void loadAudit(auditController.signal);
     apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted && mountedRef.current) {
+        if (!controller.signal.aborted && mountedRef.current && statusSeq === updaterSeqRef.current) {
           applyUpdaterSnapshot(res, reqSeq);
         }
       })
@@ -125,6 +181,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     return () => {
       mountedRef.current = false;
       controller.abort();
+      mountStatusAbortRef.current?.abort();
+      auditAbortRef.current?.abort();
+      errorSyncAbortRef.current?.abort();
       clearUpdatePolling();
     };
   }, [clearUpdatePolling, applyUpdaterSnapshot]);
@@ -139,13 +198,29 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   }, [isPhaseInFlight, installingUpdate, startUpdatePolling, clearUpdatePolling]);
 
   async function handleCheckUpdates() {
-    if (checkingUpdate || isUpdateActive || togglingAutoCheck) return;
+    if (
+      checkingUpdate ||
+      checkingUpdateRef.current ||
+      isUpdateActive ||
+      installPostRef.current ||
+      togglingAutoCheck ||
+      togglingAutoCheckRef.current
+    ) {
+      return;
+    }
+    mountStatusAbortRef.current?.abort();
+    mountStatusAbortRef.current = null;
+    errorSyncAbortRef.current?.abort();
+    errorSyncAbortRef.current = null;
+    installTokenRef.current += 1;
+    checkingUpdateRef.current = true;
     setCheckingUpdate(true);
     setBanner(null);
     const reqSeq = autoCheckSeqRef.current;
+    const statusSeq = ++updaterSeqRef.current;
     try {
       const res = await apiPost<UpdaterStatus>('/api/updater/check', {});
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || statusSeq !== updaterSeqRef.current) return;
       applyUpdaterSnapshot(res, reqSeq);
       if (res.updateAvailable && res.latestVersion) {
         setBanner({ kind: 'ok', text: `DGC_RigPulse v${res.latestVersion} is ready to install.` });
@@ -157,12 +232,24 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         text: err instanceof Error ? err.message : 'Failed to check for updates.',
       });
     } finally {
+      checkingUpdateRef.current = false;
       if (mountedRef.current) setCheckingUpdate(false);
     }
   }
 
   async function handleToggleAutoCheck() {
-    if (!updater || checkingUpdate || isUpdateActive || togglingAutoCheck) return;
+    if (
+      !updater ||
+      checkingUpdate ||
+      checkingUpdateRef.current ||
+      isUpdateActive ||
+      installPostRef.current ||
+      togglingAutoCheck ||
+      togglingAutoCheckRef.current
+    ) {
+      return;
+    }
+    togglingAutoCheckRef.current = true;
     setTogglingAutoCheck(true);
     autoCheckSeqRef.current += 1;
     try {
@@ -177,12 +264,29 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         text: err instanceof Error ? err.message : 'Failed to update preference.',
       });
     } finally {
+      togglingAutoCheckRef.current = false;
       if (mountedRef.current) setTogglingAutoCheck(false);
     }
   }
 
   async function handleInstallUpdate() {
-    if (isUpdateActive) return;
+    if (
+      isUpdateActive ||
+      installPostRef.current ||
+      checkingUpdate ||
+      checkingUpdateRef.current ||
+      togglingAutoCheck ||
+      togglingAutoCheckRef.current
+    ) {
+      return;
+    }
+    mountStatusAbortRef.current?.abort();
+    mountStatusAbortRef.current = null;
+    errorSyncAbortRef.current?.abort();
+    errorSyncAbortRef.current = null;
+    updaterSeqRef.current += 1;
+    installPostRef.current = true;
+    const token = ++installTokenRef.current;
     setInstallingUpdate(true);
     setBanner(null);
     clearUpdatePolling();
@@ -199,50 +303,106 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       });
     } catch (err) {
       if (!mountedRef.current) return;
+      const errMsg = err instanceof Error ? err.message : 'Update installation failed.';
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Update installation failed.',
+        text: errMsg,
       });
+      // Sync final updater status with token + abort + sequence fencing so delayed responses cannot overwrite a retry
+      const reqSeq = autoCheckSeqRef.current;
+      const statusSeq = ++updaterSeqRef.current;
+      const syncController = new AbortController();
+      errorSyncAbortRef.current = syncController;
+      apiGet<UpdaterStatus>('/api/updater/status', syncController.signal)
+        .then((uRes) => {
+          if (
+            installTokenRef.current !== token ||
+            statusSeq !== updaterSeqRef.current ||
+            syncController.signal.aborted ||
+            !mountedRef.current
+          ) {
+            return;
+          }
+          applyUpdaterSnapshot(uRes, reqSeq);
+        })
+        .catch(() => {
+          if (
+            installTokenRef.current !== token ||
+            statusSeq !== updaterSeqRef.current ||
+            syncController.signal.aborted ||
+            !mountedRef.current
+          ) {
+            return;
+          }
+          onUpdaterChange((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  installState: {
+                    ...prev.installState,
+                    phase: 'error',
+                    error: errMsg,
+                  },
+                }
+              : prev
+          );
+        });
     } finally {
-      clearUpdatePolling();
-      if (mountedRef.current) setInstallingUpdate(false);
+      if (installTokenRef.current === token) {
+        installPostRef.current = false;
+        clearUpdatePolling();
+        if (mountedRef.current) setInstallingUpdate(false);
+      }
     }
   }
 
   async function handleCreateRestorePoint(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingRestore || creatingRestoreRef.current) return;
+    creatingRestoreRef.current = true;
+    const submittedDesc = restoreDesc.trim() || 'DGC_RigPulse Safety Checkpoint';
     setCreatingRestore(true);
     setBanner(null);
     try {
-      await apiPost('/api/safety/restore-point', { description: restoreDesc.trim() });
-      setBanner({ kind: 'ok', text: `Created Windows System Restore Point "${restoreDesc.trim()}".` });
+      await apiPost('/api/safety/restore-point', { description: submittedDesc });
+      if (!mountedRef.current) return;
+      setBanner({ kind: 'ok', text: `Created Windows System Restore Point "${submittedDesc}".` });
       await loadAudit();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Could not create restore point.',
       });
     } finally {
-      setCreatingRestore(false);
+      creatingRestoreRef.current = false;
+      if (mountedRef.current) setCreatingRestore(false);
     }
   }
 
   async function handleRevert(entry: AuditEntry) {
+    if (revertingId !== null || revertingRef.current) return;
+    revertingRef.current = true;
     setRevertingId(entry.id);
     setBanner(null);
     try {
       await apiPost('/api/safety/revert', { id: entry.id });
+      if (!mountedRef.current) return;
       setBanner({ kind: 'ok', text: `Reverted: ${entry.summary}` });
       await loadAudit();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Rollback failed.',
       });
     } finally {
-      setRevertingId(null);
+      revertingRef.current = false;
+      if (mountedRef.current) setRevertingId(null);
     }
   }
+
+  const safeReleaseUrl = safeHttpsUrl(updater?.releaseUrl);
 
   return (
     <div className="flex flex-col gap-6">
@@ -338,7 +498,10 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             before major driver or system tuning changes.
           </p>
 
-          <form onSubmit={(e) => void handleCreateRestorePoint(e)} className="mt-4 flex gap-2">
+          <form
+            onSubmit={(e) => void handleCreateRestorePoint(e)}
+            className="mt-4 flex flex-col gap-2.5 2xl:flex-row 2xl:items-center 2xl:gap-2"
+          >
             <input
               type="text"
               value={restoreDesc}
@@ -350,7 +513,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             <button
               type="submit"
               disabled={!isAdmin || creatingRestore || !restoreDesc.trim()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+              className="inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor 2xl:self-auto"
             >
               {!isAdmin && <Lock size={13} />}
               {creatingRestore ? 'Creating...' : 'Create Checkpoint'}
@@ -426,9 +589,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               <RefreshCw size={13} className={cn(checkingUpdate && 'animate-spin')} />
               {checkingUpdate ? 'Checking...' : 'Check for Updates'}
             </button>
-            {updater?.releaseUrl && (
+            {safeReleaseUrl && (
               <a
-                href={updater.releaseUrl}
+                href={safeReleaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
@@ -462,7 +625,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               {updater.canAutoInstall ? (
                 <button
                   type="button"
-                  disabled={isUpdateActive}
+                  disabled={isUpdateActive || checkingUpdate || togglingAutoCheck}
                   onClick={() => void handleInstallUpdate()}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
                 >
@@ -475,9 +638,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 <code className="rounded-lg border border-border bg-elevated px-2.5 py-1.5 font-mono text-[11px] text-ink">
                   git pull; npm.cmd run build:exe
                 </code>
-              ) : (
+              ) : safeReleaseUrl ? (
                 <a
-                  href={updater.releaseUrl}
+                  href={safeReleaseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
@@ -485,7 +648,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                   Download on GitHub
                   <ExternalLink size={13} />
                 </a>
-              )}
+              ) : null}
             </div>
 
             {updater.releaseNotes && (
@@ -540,7 +703,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             type="button"
             disabled={loading}
             onClick={() => void loadAudit()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-medium text-ink-secondary hover:text-ink"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-medium text-ink-secondary hover:text-ink disabled:opacity-50"
           >
             <RefreshCw size={12} className={cn(loading && 'animate-spin')} />
             Refresh
@@ -587,7 +750,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                       {canRevert ? (
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={revertingId !== null}
                           onClick={() => void handleRevert(entry)}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
                         >

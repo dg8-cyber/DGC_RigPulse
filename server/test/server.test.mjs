@@ -22,21 +22,40 @@ import {
 import { parseWingetUpgradeOutput, buildOfficialVendorLinks } from '../lib/drivers.mjs';
 import {
   computeAuditRecordHmac,
+  ensureProtectedAdminDir,
   recordProtectedRevertedId,
   resolveDataDir,
   verifyAuditEntryIntegrity,
 } from '../lib/audit-store.mjs';
-import { verifyNoReparseAncestors } from '../lib/cleaner.mjs';
+import {
+  resolveSafeLocalAppData,
+  resolveSafeSystemRoot,
+  resolveSafeUserTemp,
+  stripWindowsExtendedPrefix,
+  verifyNoReparseAncestors,
+} from '../lib/cleaner.mjs';
 import { cleanSmbiosValue, normalizeStorageSmart } from '../lib/hardware.mjs';
-import { escapePsSingleQuoted, runPowerShell, runPowerShellJson } from '../lib/ps.mjs';
+import {
+  checkIsAdmin,
+  decodeWindowsOemBuffer,
+  escapePsSingleQuoted,
+  execFileWithTreeTimeout,
+  getWindowsOemCodePage,
+  runExe,
+  runPowerShell,
+  runPowerShellJson,
+} from '../lib/ps.mjs';
 import {
   computeDiskIoRate,
   computeNetworkIoRate,
+  isShortDuplicateNetworkPoll,
   isVirtualNetworkAdapter,
   refreshHeavyMetrics,
+  scoreGpuPriority,
   stopTelemetryWorker,
 } from '../lib/telemetry.mjs';
 import {
+  checkForUpdates,
   compareSemver,
   isTrustedReleaseAssetUrl,
   parseSemver,
@@ -531,6 +550,7 @@ describe('DGC_RigPulse local API security & routes', () => {
 
     const selected = selectReleaseAssets(
       {
+        tag_name: 'v1.1.0',
         assets: [
           {
             name: 'DGC_RigPulse-v1.1.0-win-x64-Setup.exe',
@@ -840,6 +860,8 @@ describe('DGC_RigPulse local API security & routes', () => {
       assert.equal(sessRes.status, 403);
 
       const htmlRes = await fetch(`http://127.0.0.1:${strictPort}/`);
+      assert.equal(htmlRes.status, 200);
+      assert.ok(htmlRes.headers.get('content-security-policy'), 'Expected CSP header on SPA HTML');
       const htmlText = await htmlRes.text();
       assert.equal(htmlText.includes(strictToken), false);
 
@@ -914,5 +936,1180 @@ describe('DGC_RigPulse local API security & routes', () => {
     const largeRes = await runPowerShell(`${padding}'LARGE_OK'`, { timeoutMs: 8000 });
     assert.equal(largeRes.ok, true, `Large PS script failed: ${largeRes.stderr}`);
     assert.equal(largeRes.stdout, 'LARGE_OK');
+  });
+
+  it('v1.0.3 regressions: PS stdin UTF-8/multiline/maxBuffer, JSON fail-closed, ADS block, SSE 403, updater & telemetry hardening', async () => {
+    // 1. PS stdin preserves UTF-8 + multi-line if blocks and fails closed on maxBuffer overflow
+    const padding = '# ' + 'x'.repeat(11_000) + '\n';
+    const utf8Multi = await runPowerShell(
+      `${padding}if ($true) {\n\n  Write-Output "caf\u00e9-\u65e5\u672c\u8a9e"\n}\nWrite-Output "AFTER"`,
+      { timeoutMs: 8000 }
+    );
+    assert.equal(utf8Multi.ok, true);
+    assert.equal(utf8Multi.stdout.replace(/\r\n/g, '\n'), 'caf\u00e9-\u65e5\u672c\u8a9e\nAFTER');
+
+    const overflow = await runPowerShell(`${padding}Write-Output ("A" * 500)`, {
+      timeoutMs: 8000,
+      maxBuffer: 100,
+    });
+    assert.equal(overflow.ok, false);
+    assert.match(overflow.stderr, /maxBuffer/i);
+
+    // 2. runPowerShellJson fails closed on non-zero exit and rejects [42] warning suffixes
+    const exitOne = await runPowerShellJson('Write-Output "ERROR [1]"; exit 1', { timeoutMs: 8000 });
+    assert.equal(exitOne.ok, false);
+    const warnNum = await runPowerShellJson('Write-Output "WARNING: retry [42]"', { timeoutMs: 8000 });
+    assert.equal(warnNum.ok, false);
+
+    // 3. Static NTFS ADS block, cross-origin SSE 403, and 413 Connection: close
+    assert.equal(resolveSafeDistPath('C:/dist', '/index.html::$DATA').ok, false);
+    const sseBadOrigin = await rawHttpRequest({
+      port: boundPort,
+      reqPath: `/api/telemetry/stream?token=${encodeURIComponent(sessionToken)}`,
+      headers: {
+        Host: `127.0.0.1:${boundPort}`,
+        Origin: 'https://evil.example',
+      },
+    });
+    assert.equal(sseBadOrigin.status, 403);
+
+    const oversized = await rawHttpRequest({
+      port: boundPort,
+      method: 'POST',
+      reqPath: '/api/safety/restore-point',
+      headers: {
+        Host: `127.0.0.1:${boundPort}`,
+        'X-RigPulse-Token': sessionToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ description: 'x'.repeat(300 * 1024) }),
+    });
+    assert.equal(oversized.status, 413);
+    assert.equal(oversized.headers.connection, 'close');
+
+    // 4. Updater strict SemVer 2.0.0, SHA256SUMS conflict/traversal, URL host/port/userinfo & tag match
+    assert.equal(parseSemver('01.02.03'), null);
+    assert.equal(parseSemver('1.0.0-..a'), null);
+    assert.equal(parseSemver('1.0.0-01'), null);
+    assert.equal(compareSemver('99999999999999999999.0.0', '99999999999999999998.0.0'), 1);
+    assert.throws(
+      () => parseSha256Sums(`${'a'.repeat(64)}  f.exe\n${'b'.repeat(64)}  f.exe`),
+      /Conflicting duplicate/
+    );
+    assert.equal(parseSha256Sums(`${'a'.repeat(64)}  ../other/f.exe`).size, 0);
+    assert.equal(
+      isTrustedReleaseAssetUrl(
+        'https://github.com:8443/dg8-cyber/DGC_RigPulse/releases/download/v1.0.3/a.exe',
+        'dg8-cyber/DGC_RigPulse'
+      ),
+      false
+    );
+    assert.equal(
+      isTrustedReleaseAssetUrl(
+        'https://u:p@github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.0.3/a.exe',
+        'dg8-cyber/DGC_RigPulse'
+      ),
+      false
+    );
+    assert.equal(
+      isTrustedReleaseAssetUrl('https://objects.githubusercontent.com/evil/a.exe', 'dg8-cyber/DGC_RigPulse'),
+      false
+    );
+    assert.equal(
+      isTrustedReleaseAssetUrl('https://objects.githubusercontent.com/ok/a.exe', 'dg8-cyber/DGC_RigPulse', {
+        allowCdn: true,
+      }),
+      true
+    );
+    const mismatch = selectReleaseAssets(
+      {
+        tag_name: 'v2.0.0',
+        assets: [
+          {
+            name: 'DGC_RigPulse-v0.9.0-win-x64-Setup.exe',
+            browser_download_url:
+              'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v0.9.0/DGC_RigPulse-v0.9.0-win-x64-Setup.exe',
+          },
+        ],
+      },
+      'dg8-cyber/DGC_RigPulse'
+    );
+    assert.equal(mismatch.setupAsset, null);
+
+    // 5. Telemetry, SMART, diagnostics & drivers edge-case regressions
+    const diskRate = computeDiskIoRate(
+      { readBytes: 0, writeBytes: 0, activeTime100ns: 0, timestamp100ns: 0 },
+      { readBytes: 'bad', writeBytes: 2048, activeTime100ns: 0, timestamp100ns: 10_000_000 }
+    );
+    assert.equal(diskRate.readBytesPerSec, 0);
+    assert.equal(diskRate.writeBytesPerSec, 2048);
+    assert.equal(isVirtualNetworkAdapter('WireGuard Tunnel'), true);
+    assert.equal(isVirtualNetworkAdapter('docker_nat'), true);
+    assert.ok(
+      scoreGpuPriority({ name: 'AMD Radeon(TM) Graphics', vramBytes: 512 * 1024 * 1024 }) >
+        scoreGpuPriority({ name: 'Microsoft Basic Display Adapter', vramBytes: 0 })
+    );
+    const badSmart = normalizeStorageSmart(
+      { wear: '   ', temperature: false, powerOnHours: [] },
+      { isAdmin: false, error: 'Access denied' }
+    );
+    assert.equal(badSmart.status, 'requires-admin');
+    assert.equal(badSmart.wearPct, null);
+
+    assert.equal(
+      parseIntegrityResult('dism-check', 'The component store is not repairable.', '', 0).health,
+      'corrupted'
+    );
+    assert.equal(
+      parseIntegrityResult('dism-check', 'No component store corruption detected.', '', 1).health,
+      'error'
+    );
+    assert.equal(summarizePingSamples([10, 12, 11, 10, 9], 4).lossPct, 0);
+    const cjkUtf16 = Buffer.from('\u4e2d'.repeat(210) + ' Windows Resource Protection', 'utf16le');
+    assert.ok(decodeWindowsBuffer(cjkUtf16).includes('Windows Resource Protection'));
+    assert.equal(
+      buildOfficialVendorLinks([{ deviceName: 'RAMDrive Virtual Disk', manufacturer: 'IntelliCorp' }]).length,
+      0
+    );
+  });
+
+  it('v1.0.3 HIGH audit fixes: cleaner env guards, ZH UTF-16LE decoding, and audit-store owner-before-lock', async () => {
+    // 1. stripWindowsExtendedPrefix blocks forward-slash device/extended/UNC & NT object manager paths
+    assert.equal(stripWindowsExtendedPrefix('//./C:/Windows/System32'), null);
+    assert.equal(stripWindowsExtendedPrefix('//?/UNC/server/share'), null);
+    assert.equal(stripWindowsExtendedPrefix('/??/C:/Windows'), null);
+    assert.equal(stripWindowsExtendedPrefix('??\\C:\\Windows'), null);
+    assert.equal(stripWindowsExtendedPrefix('\\\\server\\share\\temp'), null);
+    assert.equal(stripWindowsExtendedPrefix('\\\\?\\C:relative'), null);
+    assert.equal(stripWindowsExtendedPrefix('//?/C:/CustomTemp'), 'C:\\CustomTemp');
+
+    // 2. Cleaner env resolvers enforce strict drive-absolute paths & sensitive subtree guards
+    const fakeHome = 'C:\\Users\\TestUser';
+    const baseEnv = {
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      ProgramData: 'C:\\ProgramData',
+    };
+    assert.equal(resolveSafeSystemRoot({ ...baseEnv, SystemRoot: 'C:\\Windows' }, fakeHome), 'C:\\Windows');
+    assert.equal(resolveSafeSystemRoot({ ...baseEnv, SystemRoot: '//./C:/Windows' }, fakeHome), 'C:\\Windows');
+    assert.equal(resolveSafeSystemRoot({ ...baseEnv, SystemRoot: 'C:\\Program Files' }, fakeHome), 'C:\\Windows');
+    assert.equal(resolveSafeSystemRoot({ ...baseEnv, SystemRoot: 'relwin' }, fakeHome), 'C:\\Windows');
+    assert.equal(resolveSafeSystemRoot({ ...baseEnv, SystemRoot: `${fakeHome}\\FakeWin` }, fakeHome), 'C:\\Windows');
+
+    const defaultLocal = path.join(fakeHome, 'AppData', 'Local');
+    assert.equal(
+      resolveSafeLocalAppData({ ...baseEnv, LOCALAPPDATA: defaultLocal }, 'C:\\Windows', fakeHome),
+      defaultLocal
+    );
+    assert.equal(
+      resolveSafeLocalAppData({ ...baseEnv, LOCALAPPDATA: `${fakeHome}\\.ssh` }, 'C:\\Windows', fakeHome),
+      defaultLocal
+    );
+    assert.equal(
+      resolveSafeLocalAppData({ ...baseEnv, LOCALAPPDATA: `${fakeHome}\\Documents` }, 'C:\\Windows', fakeHome),
+      defaultLocal
+    );
+    assert.equal(
+      resolveSafeLocalAppData({ ...baseEnv, LOCALAPPDATA: `${fakeHome}\\AppData` }, 'C:\\Windows', fakeHome),
+      defaultLocal
+    );
+    assert.equal(
+      resolveSafeLocalAppData({ ...baseEnv, LOCALAPPDATA: 'C:\\Program Files' }, 'C:\\Windows', fakeHome),
+      defaultLocal
+    );
+    assert.equal(
+      resolveSafeLocalAppData({ ...baseEnv, LOCALAPPDATA: 'localrel' }, 'C:\\Windows', fakeHome),
+      defaultLocal
+    );
+
+    const redirectedLocal = 'D:\\AppData\\Local';
+    const defaultTemp = path.join(redirectedLocal, 'Temp');
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...baseEnv, TEMP: '//./C:/Windows/System32' },
+        { systemRoot: 'C:\\Windows', localAppData: redirectedLocal, homeDir: fakeHome }
+      ),
+      defaultTemp
+    );
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...baseEnv, TEMP: 'reltemp' },
+        { systemRoot: 'C:\\Windows', localAppData: redirectedLocal, homeDir: fakeHome }
+      ),
+      defaultTemp
+    );
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...baseEnv, TEMP: `${fakeHome}\\AppData` },
+        { systemRoot: 'C:\\Windows', localAppData: redirectedLocal, homeDir: fakeHome }
+      ),
+      defaultTemp
+    );
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...baseEnv, TEMP: 'D:\\ScratchTemp' },
+        { systemRoot: 'C:\\Windows', localAppData: redirectedLocal, homeDir: fakeHome }
+      ),
+      'D:\\ScratchTemp'
+    );
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...baseEnv, TEMP: 'C:\\Windows\\Temp' },
+        { systemRoot: 'C:\\Windows', localAppData: redirectedLocal, homeDir: fakeHome }
+      ),
+      'C:\\Windows\\Temp'
+    );
+
+    // 3. decodeWindowsBuffer handles Simplified Chinese BOM-less UTF-16LE sfc.exe output without UTF-8 false positives
+    const zhSfcFull =
+      '开始系统扫描。此过程将需要一些时间。\r\n开始系统扫描的验证阶段。\r\n验证 100% 已完成。\r\nWindows 资源保护未找到任何完整性冲突。\r\n';
+    assert.equal(decodeWindowsBuffer(Buffer.from(zhSfcFull, 'utf16le')), zhSfcFull);
+
+    const zhSfcShort = '开始系统扫描。此过程将需要一些时间。\r\n';
+    assert.equal(decodeWindowsBuffer(Buffer.from(zhSfcShort, 'utf16le')), zhSfcShort);
+
+    const jaSfc = 'システム スキャンを開始しています。これにはしばらく時間がかかります。\r\n検証 100% が完了しました。\r\n';
+    assert.equal(decodeWindowsBuffer(Buffer.from(jaSfc, 'utf16le')), jaSfc);
+
+    const koSfc = '시스템 검색을 시작합니다. 이 프로세스를 수행하는 데 시간이 걸립니다.\r\n검증 100% 완료.\r\n';
+    assert.equal(decodeWindowsBuffer(Buffer.from(koSfc, 'utf16le')), koSfc);
+
+    // UTF-8 with 4 stray NUL bytes must NOT be misdecoded as UTF-16LE
+    const utf8WithStrayNuls = Buffer.from('a'.repeat(101) + '\0' + 'b'.repeat(101) + '\0' + 'c'.repeat(101) + '\0' + 'd'.repeat(101) + '\0' + 'end', 'utf8');
+    const decodedUtf8 = decodeWindowsBuffer(utf8WithStrayNuls);
+    assert.ok(decodedUtf8.includes('aaaaaaaaaa') && decodedUtf8.includes('end'));
+
+    // Non-UTF-8 CP1252 text with zero NULs must NOT be misdecoded as CJK UTF-16LE
+    const cp1252Buf = Buffer.from([0x50, 0x72, 0xfc, 0x66, 0x75, 0x6e, 0x67, 0x20, 0x6f, 0x6b, 0x0d, 0x0a]);
+    assert.ok(decodeWindowsBuffer(cp1252Buf).startsWith('Pr'));
+
+    // 4. audit-store rejects pre-planted non-admin reverted-ids.json & reparse points BEFORE calling icacls
+    if (process.platform === 'win32' && !(await checkIsAdmin())) {
+      const fsPromises = await import('node:fs/promises');
+      const osMod = await import('node:os');
+      const prevAdminDir = process.env.DGC_RIGPULSE_ADMIN_DIR;
+      const prevProgramData = process.env.ProgramData;
+      const tmpProgData = await fsPromises.mkdtemp(path.join(osMod.tmpdir(), 'rigpulse-progdata-'));
+      try {
+        const plantedSecure = path.join(tmpProgData, 'DGC_RigPulse', 'secure');
+        await fsPromises.mkdir(plantedSecure, { recursive: true });
+        await fsPromises.writeFile(path.join(plantedSecure, 'reverted-ids.json'), '[]\n', 'utf8');
+        process.env.DGC_RIGPULSE_ADMIN_DIR = '   '; // whitespace must NOT disable owner checks
+        process.env.ProgramData = tmpProgData;
+        await assert.rejects(
+          () => recordProtectedRevertedId('aud_test_owner_check'),
+          /Refusing untrusted/i
+        );
+        await assert.rejects(
+          () => ensureProtectedAdminDir('updates'),
+          /Refusing untrusted/i
+        );
+      } finally {
+        if (prevAdminDir === undefined) delete process.env.DGC_RIGPULSE_ADMIN_DIR;
+        else process.env.DGC_RIGPULSE_ADMIN_DIR = prevAdminDir;
+        if (prevProgramData === undefined) delete process.env.ProgramData;
+        else process.env.ProgramData = prevProgramData;
+        await fsPromises.rm(tmpProgData, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  });
+
+  it('v1.0.3 MEDIUM audit fixes: 413 large/chunked, ps JSON fallback, net duplicate poll, 8.3 short names, winget headers', async () => {
+    await ready;
+
+    // [M2] 1.5 MB Content-Length and 1 MB chunked payloads return clean 413 + Connection: close without ECONNRESET
+    const largePayload = JSON.stringify({ description: 'a'.repeat(1536 * 1024) });
+    const resLarge = await rawHttpRequest({
+      port: boundPort,
+      method: 'POST',
+      reqPath: '/api/safety/restore-point',
+      headers: {
+        Host: `127.0.0.1:${boundPort}`,
+        'X-RigPulse-Token': sessionToken,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(largePayload),
+      },
+      body: largePayload,
+    });
+    assert.equal(resLarge.status, 413);
+    assert.equal(resLarge.headers.connection, 'close');
+
+    const chunkedRes = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: boundPort,
+          method: 'POST',
+          path: '/api/safety/restore-point',
+          headers: {
+            Host: `127.0.0.1:${boundPort}`,
+            'X-RigPulse-Token': sessionToken,
+            'Content-Type': 'application/json',
+            'Transfer-Encoding': 'chunked',
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks).toString('utf8'),
+            })
+          );
+        }
+      );
+      req.on('error', reject);
+      const chunk = Buffer.alloc(64 * 1024, 0x78);
+      for (let i = 0; i < 16; i += 1) {
+        req.write(chunk);
+      }
+      req.end();
+    });
+    assert.equal(chunkedRes.status, 413);
+    assert.equal(chunkedRes.headers.connection, 'close');
+
+    // [M3] runPowerShellJson ignores mid-line warning tokens, accepts string arrays after warnings, and avoids O(n^2)
+    const warnArr = await runPowerShellJson('Write-Output "WARNING: empty []"', { timeoutMs: 8000 });
+    assert.equal(warnArr.ok, false);
+    const warnObj = await runPowerShellJson('Write-Output \'WARNING: ctx {"a":1}\'', { timeoutMs: 8000 });
+    assert.equal(warnObj.ok, false);
+    const strArr = await runPowerShellJson('Write-Output "WARNING: notice"; Write-Output \'["alpha","beta"]\'', {
+      timeoutMs: 8000,
+    });
+    assert.equal(strArr.ok, true);
+    assert.deepEqual(strArr.data, ['alpha', 'beta']);
+
+    // [M7] isShortDuplicateNetworkPoll matches by adapter name rather than index 0
+    const t0 = 10_000_000_000;
+    const t1 = t0 + 20_000_000; // +2.0s
+    assert.equal(
+      isShortDuplicateNetworkPoll(
+        [
+          { name: 'Loopback Pseudo-Interface 1', rxBytes: 0, txBytes: 0, timestamp100ns: t0 },
+          { name: 'Ethernet', rxBytes: 1000, txBytes: 500, timestamp100ns: t0 },
+        ],
+        [
+          { name: 'Loopback Pseudo-Interface 1', rxBytes: 0, txBytes: 0, timestamp100ns: t0 },
+          { name: 'Ethernet', rxBytes: 2_001_000, txBytes: 500, timestamp100ns: t1 },
+        ]
+      ),
+      false
+    );
+    assert.equal(
+      isShortDuplicateNetworkPoll(
+        [{ name: 'Ethernet', rxBytes: 1000, txBytes: 500, timestamp100ns: t0 }],
+        [{ name: 'Ethernet', rxBytes: 1000, txBytes: 500, timestamp100ns: t0 + 100_000 }]
+      ),
+      true
+    );
+
+    // [M11] Windows 8.3 short names (e.g. PROGRA~1, DOCUME~1) cannot bypass cleaner env guards
+    const fakeHome = 'C:\\Users\\TestUser';
+    const baseEnv = {
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      ProgramData: 'C:\\ProgramData',
+    };
+    const fallbackTemp = path.join(fakeHome, 'AppData', 'Local', 'Temp');
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...baseEnv, TEMP: 'C:\\PROGRA~1\\MyApp' },
+        { systemRoot: 'C:\\Windows', localAppData: path.join(fakeHome, 'AppData', 'Local'), homeDir: fakeHome }
+      ),
+      fallbackTemp
+    );
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...baseEnv, TEMP: `${fakeHome}\\DOCUME~1` },
+        { systemRoot: 'C:\\Windows', localAppData: path.join(fakeHome, 'AppData', 'Local'), homeDir: fakeHome }
+      ),
+      fallbackTemp
+    );
+
+    // [M15] 0-item first table + pinned/unknown 2nd table must NOT emit a fake header row
+    const twoTableSample = [
+      'Name       Id       Version  Available Source',
+      '----------------------------------------------',
+      'The following packages have an upgrade available, but require explicit targeting for upgrade:',
+      'Name       Id       Version  Available Source',
+      '----------------------------------------------',
+      'PinnedApp  Foo.Bar  1.0.0    2.0.0     winget',
+    ].join('\n');
+    assert.deepEqual(parseWingetUpgradeOutput(twoTableSample), []);
+
+    // [M16] 4-column localized header with multi-word column name (5 whitespace tokens) keeps exact column alignment
+    const ptHeaderSample = [
+      'Nome do                   Id              Versão   Disponível',
+      '-------------------------------------------------------------',
+      '7-Zip                     7zip.7zip       24.07    24.09',
+    ].join('\n');
+    const ptItems = parseWingetUpgradeOutput(ptHeaderSample);
+    assert.equal(ptItems.length, 1);
+    assert.equal(ptItems[0].name, '7-Zip');
+    assert.equal(ptItems[0].id, '7zip.7zip');
+    assert.equal(ptItems[0].currentVersion, '24.07');
+    assert.equal(ptItems[0].availableVersion, '24.09');
+  });
+
+  it('v1.0.3 LOW audit fixes: updater tags/URLs, ps scope/BOM, cleaner \\??\\, telemetry GPU/NIC, drivers/diagnostics/HTTP', async () => {
+    await ready;
+
+    // 1. SemVer BigInt edge cases + selectReleaseAssets strict tag / exact filename / + build metadata
+    assert.equal(compareSemver('99999999999999999999.0.1', '99999999999999999999.0.0'), 1);
+    const missingTagStrict = selectReleaseAssets(
+      {
+        assets: [
+          {
+            name: 'DGC_RigPulse-v1.1.0-win-x64-Setup.exe',
+            size: 1000,
+            browser_download_url:
+              'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0/DGC_RigPulse-v1.1.0-win-x64-Setup.exe',
+          },
+        ],
+      },
+      'dg8-cyber/DGC_RigPulse',
+      { requireTag: true }
+    );
+    assert.equal(missingTagStrict.setupAsset, null);
+
+    const buildMetaSelected = selectReleaseAssets(
+      {
+        tag_name: 'v1.1.0+build.7',
+        assets: [
+          {
+            name: 'DGC_RigPulse-v1.1.0+build.7-win-x64-Setup.exe',
+            size: 1000,
+            browser_download_url:
+              'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0%2Bbuild.7/DGC_RigPulse-v1.1.0%2Bbuild.7-win-x64-Setup.exe',
+          },
+          {
+            name: 'DGC_RigPulse-v1.1.0+build.7-win-x64-portable.zip',
+            size: 1000,
+            browser_download_url:
+              'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0+build.7/wrong-name.zip',
+          },
+        ],
+      },
+      'dg8-cyber/DGC_RigPulse',
+      { requireTag: true }
+    );
+    assert.equal(buildMetaSelected.setupAsset?.name, 'DGC_RigPulse-v1.1.0+build.7-win-x64-Setup.exe');
+    assert.equal(buildMetaSelected.portableAsset, null, 'Mismatched URL basename must be rejected');
+
+    // 2. PowerShell stdin bootstrap does not leak $__sr/$__code and strips leading BOM
+    const psClean = await runPowerShell('\uFEFF"$((Get-Variable __sr -EA SilentlyContinue) -ne $null)|$((Get-Variable __code -EA SilentlyContinue) -ne $null)"', {
+      timeoutMs: 8000,
+    });
+    assert.equal(psClean.ok, true);
+    assert.equal(psClean.stdout.trim(), 'False|False');
+
+    // 3. Cleaner rejects NT object namespace \??\ prefix
+    assert.equal(stripWindowsExtendedPrefix('\\??\\C:\\Windows'), null);
+    assert.equal(stripWindowsExtendedPrefix('/??/C:/Windows'), null);
+
+    // 4. Telemetry GPU priority & virtual/VPN NIC detection
+    assert.ok(
+      scoreGpuPriority({ name: 'Intel(R) Arc(TM) A770 Graphics' }) >
+        scoreGpuPriority({ name: 'Intel(R) HD Graphics 630' })
+    );
+    assert.ok(
+      scoreGpuPriority({ name: 'NVIDIA GeForce RTX 4080' }) >
+        scoreGpuPriority({ name: 'AMD Radeon 780M Graphics' })
+    );
+    assert.ok(
+      scoreGpuPriority({ name: 'NVIDIA GeForce RTX 4080' }) >
+        scoreGpuPriority({ name: 'AMD Radeon(TM) Vega 8 Graphics' })
+    );
+    assert.equal(isVirtualNetworkAdapter('Wintun Userspace Tunnel'), true);
+    assert.equal(isVirtualNetworkAdapter('ProtonVPN_Tunnel'), true);
+    assert.equal(isVirtualNetworkAdapter('NordLynx'), true);
+    assert.equal(isVirtualNetworkAdapter('Cloudflare WARP'), true);
+    assert.equal(isVirtualNetworkAdapter('Ethernet 2'), false);
+
+    // 5. Hardware SMART toNonNegativeInt(-0) and flushLatencyMaxMs / startStopCycleCount
+    const smartExtra = normalizeStorageSmart(
+      { flushLatencyMax: 4, startStopCycleCount: 12, readErrorsTotal: -0 },
+      { isAdmin: true }
+    );
+    assert.equal(smartExtra.status, 'available');
+    assert.equal(Object.is(smartExtra.readErrorsTotal, -0), false);
+
+    // 6. Drivers Visual C++ runtime classification regex & monotonic English header order
+    const vcTable = [
+      'Name                        Id               Version  Available Source',
+      '----------------------------------------------------------------------',
+      'Microsoft Visual C++ 2022   Custom.VC.Pack   14.38    14.40     winget',
+    ].join('\n');
+    const vcParsed = parseWingetUpgradeOutput(vcTable);
+    assert.equal(vcParsed.length, 1);
+    assert.equal(vcParsed[0].kind, 'runtime');
+
+    const scrambledHeader = [
+      'Id         Name     Version  Available Source',
+      '----------------------------------------------',
+      '7zip.7zip  7-Zip    24.07    24.09     winget',
+    ].join('\n');
+    assert.deepEqual(parseWingetUpgradeOutput(scrambledHeader), []);
+
+    // 7. Diagnostics dism-restore unrecognized output -> 'unknown' & summarizePingSamples sentCount <= 0
+    const unknownDism = parseIntegrityResult('dism-restore', 'Localized unknown status line', '', 0);
+    assert.equal(unknownDism.health, 'unknown');
+    const pingSummary = summarizePingSamples([12, 14], 0);
+    assert.equal(pingSummary.sent, 2);
+    assert.equal(pingSummary.received, 2);
+    assert.equal(pingSummary.lossPct, 0);
+
+    // 8. HTTP: /api/x:y returns 404 (not static ADS 400), while static ..foo.js is allowed and ADS %3a stays blocked
+    const apiColon = await fetch(`${baseUrl}/api/x:y`, {
+      headers: { 'X-RigPulse-Token': sessionToken },
+    });
+    assert.equal(apiColon.status, 404);
+    assert.equal(resolveSafeDistPath('C:\\fake-dist', '/..foo.js').ok, true);
+    assert.equal(resolveSafeDistPath('C:\\fake-dist', '/index.html%3a$DATA').ok, false);
+  });
+
+  it('v1.0.3 Round 3 audit fixes: exe timeout grace, updater raw URLs, ps JSON priority, cleaner SystemRoot, diagnostics/drivers/telemetry', async () => {
+    // 1. runExe enforces bounded grace on detached grandchild holding inherited stdout and reports ok: false, timedOut: true
+    const tStart = Date.now();
+    const childCode =
+      "const { spawn } = require('node:child_process'); " +
+      "const c = spawn(process.execPath, ['-e', 'setTimeout(() => console.log(\"done\"), 2500)'], { detached: true, stdio: 'inherit' }); " +
+      "c.unref(); setTimeout(() => process.exit(0), 100);";
+    const timedExe = await runExe(process.execPath, ['-e', childCode], { timeoutMs: 350 });
+    const elapsed = Date.now() - tStart;
+    assert.equal(timedExe.ok, false);
+    assert.equal(timedExe.timedOut, true);
+    assert.ok(elapsed < 1800, `Expected bounded timeout grace, took ${elapsed}ms`);
+
+    // 2. isTrustedReleaseAssetUrl rejects https: / https:/ URLs omitting :// and whitespace-padded URLs
+    assert.equal(
+      isTrustedReleaseAssetUrl(
+        'https:github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.0.3/x/../../v1.0.2/a.exe',
+        'dg8-cyber/DGC_RigPulse'
+      ),
+      false
+    );
+    assert.equal(
+      isTrustedReleaseAssetUrl(
+        'https:/github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.0.3/x/../../v1.0.2/a.exe',
+        'dg8-cyber/DGC_RigPulse'
+      ),
+      false
+    );
+
+    // 3. runPowerShellJson prefers col-0 JSON over trailing indented []/{} and ignores 20 trailing [INFO] lines
+    const indentedShadow = await runPowerShellJson(
+      'Write-Output \'{"ok":true,"real":1}\'; Write-Output "  []"',
+      { timeoutMs: 8000 }
+    );
+    assert.equal(indentedShadow.ok, true);
+    assert.deepEqual(indentedShadow.data, { ok: true, real: 1 });
+
+    const infoFlood = await runPowerShellJson(
+      'Write-Output \'{"ok":true,"n":42}\'; 1..20 | ForEach-Object { Write-Output "[INFO] warn $_" }',
+      { timeoutMs: 8000 }
+    );
+    assert.equal(infoFlood.ok, true);
+    assert.deepEqual(infoFlood.data, { ok: true, n: 42 });
+
+    // 4. Cleaner guards C:\Windows even if env.SystemRoot is redirected to another directory
+    const fakeHome = 'C:\\Users\\TestUser';
+    const altEnv = {
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      ProgramData: 'C:\\ProgramData',
+      SystemRoot: 'D:\\AltWin',
+    };
+    const altSysRoot = resolveSafeSystemRoot(altEnv, fakeHome);
+    assert.equal(
+      resolveSafeLocalAppData({ ...altEnv, LOCALAPPDATA: 'C:\\Windows\\System32' }, altSysRoot, fakeHome),
+      path.join(fakeHome, 'AppData', 'Local')
+    );
+    assert.equal(
+      resolveSafeUserTemp(
+        { ...altEnv, TEMP: 'C:\\Windows\\System32' },
+        { systemRoot: altSysRoot, localAppData: path.join(fakeHome, 'AppData', 'Local'), homeDir: fakeHome }
+      ),
+      path.join(fakeHome, 'AppData', 'Local', 'Temp')
+    );
+
+    // 5. decodeWindowsBuffer preserves CP1252 + stray NUL, decodes pure-CJK BOM-less UTF-16LE, and strips NUL on BOM UTF-16LE
+    const esCp1252Nul = decodeWindowsBuffer(Buffer.from('Operaci\xf3n completada!\x00', 'latin1'));
+    assert.ok(esCp1252Nul.includes('completada!'), `Expected Spanish text, got: ${esCp1252Nul}`);
+    assert.equal(decodeWindowsBuffer(Buffer.from('操作成功完成。', 'utf16le')), '操作成功完成。');
+    assert.equal(decodeWindowsBuffer(Buffer.from('操作は正常に完了しました。', 'utf16le')), '操作は正常に完了しました。');
+    assert.equal(decodeWindowsBuffer(Buffer.from('작업을완료했습니다', 'utf16le')), '작업을완료했습니다');
+    const bomUtf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Hello\u0000World', 'utf16le')]);
+    assert.equal(decodeWindowsBuffer(bomUtf16), 'HelloWorld');
+
+    // 6. Drivers parser rejects non-source trailing token (x64) and word-substring 'Identity' as 'Id'
+    const de4Col = [
+      'Name          Id          Version   Verfügbare Version',
+      '-------------------------------------------------------',
+      'MyApp         Acme.App    1.0       2.0        (x64)',
+    ].join('\n');
+    const deParsed = parseWingetUpgradeOutput(de4Col);
+    assert.equal(deParsed.length, 1);
+    assert.equal(deParsed[0].source, 'winget');
+
+    const identityPrefixHeader = [
+      'Name Identity  Id        Version  Available Source',
+      '---------------------------------------------------',
+      'MyApp          Acme.App  1.0      2.0       winget',
+    ].join('\n');
+    const idPrefixParsed = parseWingetUpgradeOutput(identityPrefixHeader);
+    assert.equal(idPrefixParsed.length, 1);
+    assert.equal(idPrefixParsed[0].id, 'Acme.App');
+
+    // 7. Telemetry GPU scoring, expanded VIRTUAL_NIC_RE, null timestamp100ns guard, and new-adapter duplicate check
+    assert.ok(
+      scoreGpuPriority({ name: 'Intel(R) Arc(TM) A770 Graphics' }) >
+        scoreGpuPriority({ name: 'Intel(R) Arc(TM) Graphics' })
+    );
+    assert.ok(
+      scoreGpuPriority({ name: 'AMD Radeon PRO W7900', vramBytes: 48 * 1024 ** 3 }) >
+        scoreGpuPriority({ name: 'AMD Radeon(TM) RX Vega 8 Graphics' })
+    );
+    assert.ok(scoreGpuPriority({ name: 'AMD Radeon Vega Frontier Edition' }) >= 0);
+    assert.equal(scoreGpuPriority({ name: 'Generic GPU', vramBytes: -2147483648 }), 0);
+
+    assert.equal(isVirtualNetworkAdapter('tun0'), true);
+    assert.equal(isVirtualNetworkAdapter('ExpressVPN TUN Driver'), true);
+    assert.equal(isVirtualNetworkAdapter('Mullvad Tunnel'), true);
+    assert.equal(isVirtualNetworkAdapter('Intel(R) Ethernet Controller I225-V'), false);
+
+    const nullTsDisk = computeDiskIoRate(
+      { readBytes: 0, writeBytes: 0, percentDiskTime: 0, timestamp100ns: null },
+      { readBytes: 1000, writeBytes: 500, percentDiskTime: 5000000, timestamp100ns: 10_000_000 }
+    );
+    assert.equal(nullTsDisk.readBytesPerSec, 0);
+    assert.equal(nullTsDisk.writeBytesPerSec, 0);
+
+    const t0 = 10_000_000_000;
+    assert.equal(
+      isShortDuplicateNetworkPoll(
+        [{ name: 'Ethernet', rxBytes: 100, txBytes: 50, timestamp100ns: t0 }],
+        [
+          { name: 'Ethernet', rxBytes: 100, txBytes: 50, timestamp100ns: t0 + 100_000 },
+          { name: 'Wi-Fi', rxBytes: 500, txBytes: 250, timestamp100ns: t0 + 100_000 },
+        ]
+      ),
+      false
+    );
+  });
+
+  it('v1.0.3 Round 4 audit fixes: process-tree timeout kill, non-primitive priority, updater redirect/semver, CJK winget, Cyrillic UTF-16LE, cleaner ancestors, SMART tempMax', async () => {
+    const fsPromises = await import('node:fs/promises');
+    const osMod = await import('node:os');
+
+    // 1. runExe terminates detached grandchild on timeout via taskkill /T before child.kill()
+    const pidFile = path.join(osMod.tmpdir(), `rigpulse-r4-gc-${process.pid}-${Date.now()}.pid`);
+    try {
+      const spawnerCode =
+        `const fs = require('node:fs'); const { spawn } = require('node:child_process'); ` +
+        `const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: 'ignore' }); ` +
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); ` +
+        `setTimeout(() => {}, 15000);`;
+      const timed = await runExe(process.execPath, ['-e', spawnerCode], { timeoutMs: 450 });
+      assert.equal(timed.ok, false);
+      assert.equal(timed.timedOut, true);
+      const rawPid = await fsPromises.readFile(pidFile, 'utf8');
+      const gcPid = Number(rawPid.trim());
+      assert.ok(Number.isInteger(gcPid) && gcPid > 0);
+      await new Promise((r) => setTimeout(r, 250));
+      let gcAlive = true;
+      try {
+        process.kill(gcPid, 0);
+      } catch {
+        gcAlive = false;
+      }
+      if (gcAlive) {
+        try { process.kill(gcPid); } catch {}
+      }
+      assert.equal(gcAlive, false, 'Expected detached grandchild to be killed by taskkill /T');
+    } finally {
+      await fsPromises.unlink(pidFile).catch(() => {});
+    }
+
+    // 2. POST /api/processes/priority with non-primitive priority object returns 400 (not 500)
+    const badPrio = await fetch(`${baseUrl}/api/processes/priority`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RigPulse-Token': sessionToken },
+      body: JSON.stringify({ pid: 999999, priority: { toString: 1 } }),
+    });
+    assert.equal(badPrio.status, 400);
+
+    // 3. runPowerShellJson prefers earlier col-0 JSON over trailing non-empty indented JSON
+    const col0Win = await runPowerShellJson(
+      'Write-Output \'{"ok":true,"real":1}\'; Write-Output \'  {"shadow":true}\'',
+      { timeoutMs: 8000 }
+    );
+    assert.equal(col0Win.ok, true);
+    assert.deepEqual(col0Win.data, { ok: true, real: 1 });
+
+    // 4. checkForUpdates rejects api.github.com redirects to another repository
+    const redirected = await checkForUpdates({
+      force: true,
+      fetchImpl: async () => ({
+        status: 302,
+        ok: false,
+        headers: new Headers({
+          location: 'https://api.github.com/repos/attacker/evil/releases/latest',
+        }),
+        body: null,
+      }),
+    });
+    assert.equal(redirected.updateAvailable, false);
+    assert.notEqual(redirected.state, 'update-available');
+
+    // 5. selectReleaseAssets rejects mismatched SemVer +build metadata
+    const buildRelease = {
+      tag_name: 'v1.1.0+build.1',
+      assets: [
+        {
+          name: 'DGC_RigPulse-v1.1.0+build.2-win-x64-Setup.exe',
+          browser_download_url:
+            'https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.1.0+build.1/DGC_RigPulse-v1.1.0+build.2-win-x64-Setup.exe',
+          size: 1024,
+        },
+      ],
+    };
+    assert.equal(selectReleaseAssets(buildRelease, 'dg8-cyber/DGC_RigPulse').setupAsset, null);
+
+    // 6. parseWingetUpgradeOutput handles CJK headers and CJK package names via display-width slicing
+    const jaTable = [
+      '名前                          ID                 バージョン 利用可能  ソース',
+      '----------------------------------------------------------------------------',
+      'Git                           Git.Git            2.45.0     2.46.0    winget',
+      '微信                          Tencent.WeChat     3.9.0      3.9.10    winget',
+    ].join('\n');
+    const jaParsed = parseWingetUpgradeOutput(jaTable);
+    assert.equal(jaParsed.length, 2);
+    assert.equal(jaParsed[0].id, 'Git.Git');
+    assert.equal(jaParsed[0].availableVersion, '2.46.0');
+    assert.equal(jaParsed[0].source, 'winget');
+    assert.equal(jaParsed[1].id, 'Tencent.WeChat');
+    assert.equal(jaParsed[1].availableVersion, '3.9.10');
+    assert.equal(jaParsed[1].source, 'winget');
+
+    // 7. decodeWindowsBuffer decodes BOM-less UTF-16LE Cyrillic, Greek, Hebrew, Arabic
+    for (const sample of [
+      'Начато сканирование системы. Этот процесс займет некоторое время.',
+      'Έναρξη σάρωσης συστήματος. Αυτή η διαδικασία θα διαρκέσει λίγο.',
+      'بدء فحص النظام. ستستغرق هذه العملية بعض الوقت.',
+    ]) {
+      const buf = Buffer.from(sample, 'utf16le');
+      assert.equal(decodeWindowsBuffer(buf), sample);
+    }
+
+    // 8. parseIntegrityResult recognizes restore-specific ES/PT/FR/DE DISM /RestoreHealth phrases
+    for (const msg of [
+      'La operación de restauración finalizó correctamente.',
+      'A operação de restauração foi concluída com êxito.',
+      "L'opération de restauration a réussi.",
+      'Der Wiederherstellungsvorgang wurde erfolgreich abgeschlossen.',
+    ]) {
+      assert.equal(parseIntegrityResult('dism-restore', msg, '', 0).health, 'repaired');
+    }
+
+    // 9. normalizeStorageSmart marks temperatureMaxC-only payloads as available
+    const smartTempMax = normalizeStorageSmart(
+      { temperatureMax: 80 },
+      { isAdmin: true }
+    );
+    assert.equal(smartTempMax.status, 'available');
+    assert.equal(smartTempMax.temperatureMaxC, 80);
+
+    // 10. Cleaner rejects Win32 trailing-dot aliases & junctions planted ABOVE rootDir
+    const fakeHome = 'C:\\Users\\TestUser';
+    assert.notEqual(
+      resolveSafeSystemRoot({ SystemRoot: 'C:\\Windows.' }, fakeHome).toLowerCase(),
+      'c:\\windows.'
+    );
+    assert.notEqual(
+      resolveSafeUserTemp({ TEMP: 'C:\\Program Files.' }, 'C:\\Windows', fakeHome).toLowerCase(),
+      'c:\\program files.'
+    );
+
+    const tmpBase = await fsPromises.mkdtemp(path.join(osMod.tmpdir(), 'rigpulse-r4-anc-'));
+    try {
+      const outside = path.join(tmpBase, 'outside');
+      const junc = path.join(tmpBase, 'junc');
+      const nestedSub = path.join(junc, 'sub');
+      await fsPromises.mkdir(path.join(outside, 'sub'), { recursive: true });
+      await fsPromises.symlink(outside, junc, 'junction');
+      const safe = await verifyNoReparseAncestors(nestedSub, nestedSub);
+      assert.equal(safe, false, 'Expected junction above rootDir to be rejected');
+    } finally {
+      await fsPromises.rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+    }
+
+    // 11. stopTelemetryWorker cancels in-flight refreshHeavyMetrics cleanly
+    const refreshPromise = refreshHeavyMetrics();
+    stopTelemetryWorker();
+    await refreshPromise;
+    stopTelemetryWorker();
+  });
+
+  it('Round 5 regressions: ko-KR winget split, QWORD precision, Recycle Bin regex, Format-IsoDate, updater autoCheck gate, audit init race & admin-signed revert guard', async () => {
+    const fsPromises = await import('node:fs/promises');
+    const osMod = await import('node:os');
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+
+    // 1. Korean (ko-KR) winget upgrade multi-word "사용 가능" header with single-space gap before "원본"
+    const koTableA = [
+      '이름                          ID                   버전       사용 가능 원본',
+      '----------------------------------------------------------------------------',
+      'Git                           Git.Git              2.45.0     2.46.0    winget',
+      'Windows 계산기                9WZDNCRFHVN5         11.2401    11.2405   msstore',
+    ].join('\n');
+    const koParsedA = parseWingetUpgradeOutput(koTableA);
+    assert.equal(koParsedA.length, 2);
+    assert.equal(koParsedA[0].id, 'Git.Git');
+    assert.equal(koParsedA[0].availableVersion, '2.46.0');
+    assert.equal(koParsedA[0].source, 'winget');
+    assert.equal(koParsedA[1].id, '9WZDNCRFHVN5');
+    assert.equal(koParsedA[1].availableVersion, '11.2405');
+    assert.equal(koParsedA[1].source, 'msstore');
+
+    // Korean (ko-KR) winget upgrade with single-space gap between "버전" and "사용 가능"
+    const koTableB = [
+      '이름                          ID                   버전 사용 가능   원본',
+      '------------------------------------------------------------------------',
+      'Git                           Git.Git              1.0  2.0         winget',
+      'App                           9WZDNCRFHVN5         1.0  2.1         msstore',
+    ].join('\n');
+    const koParsedB = parseWingetUpgradeOutput(koTableB);
+    assert.equal(koParsedB.length, 2);
+    assert.equal(koParsedB[0].availableVersion, '2.0');
+    assert.equal(koParsedB[0].source, 'winget');
+    assert.equal(koParsedB[1].availableVersion, '2.1');
+    assert.equal(koParsedB[1].source, 'msstore');
+
+    // 2. PowerShell 64-bit QWord lossless string serialization & Int64.MinValue / UInt64.MaxValue parsing
+    const qwordRes = await runPowerShellJson(
+      `
+      $vals = @(
+        [int64]9007199254740993,
+        [int64]::Parse('-9223372036854775808'),
+        ([BitConverter]::ToInt64([BitConverter]::GetBytes([uint64]::Parse('18446744073709551615')), 0))
+      )
+      [PSCustomObject]@{
+        v0 = [string]$vals[0]
+        v1 = [string]$vals[1]
+        v2 = [string]([BitConverter]::ToUInt64([BitConverter]::GetBytes($vals[2]), 0))
+      } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 8000 }
+    );
+    assert.equal(qwordRes.ok, true);
+    assert.equal(qwordRes.data.v0, '9007199254740993');
+    assert.equal(qwordRes.data.v1, '-9223372036854775808');
+    assert.equal(qwordRes.data.v2, '18446744073709551615');
+
+    // 3. Recycle Bin error filter properly escapes \\s and rejects Access is denied / not empty alongside 0x80070002
+    const cleanerSrc = await fsPromises.readFile(path.resolve('server/lib/cleaner.mjs'), 'utf8');
+    assert.ok(
+      cleanerSrc.includes("not\\\\s+empty|access\\\\s+is\\\\s+denied"),
+      'Expected double-escaped \\\\s in cleaner.mjs Recycle Bin regex'
+    );
+    const rbRegexRes = await runPowerShellJson(
+      `
+      $m1 = 'Cannot find the path (0x80070002): Access is denied'
+      $m2 = 'The directory is not empty (0x80070002)'
+      $m3 = 'Cannot find the path because it does not exist'
+      [PSCustomObject]@{
+        r1 = (($m1 -notmatch 'not\\s+empty|access\\s+is\\s+denied') -and ($m1 -match 'cannot find the path|is empty|no items|0x80070002'))
+        r2 = (($m2 -notmatch 'not\\s+empty|access\\s+is\\s+denied') -and ($m2 -match 'cannot find the path|is empty|no items|0x80070002'))
+        r3 = (($m3 -notmatch 'not\\s+empty|access\\s+is\\s+denied') -and ($m3 -match 'cannot find the path|is empty|no items|0x80070002'))
+      } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 8000 }
+    );
+    assert.equal(rbRegexRes.ok, true);
+    assert.equal(rbRegexRes.data.r1, false);
+    assert.equal(rbRegexRes.data.r2, false);
+    assert.equal(rbRegexRes.data.r3, true);
+
+    // 4. Format-IsoDate never serializes unexpected non-DateTime strings as {}
+    const dateRes = await runPowerShellJson(
+      `
+      function Format-IsoDate($v) {
+        if ($v -is [datetime]) {
+          return $v.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        }
+        if ($null -ne $v) {
+          try {
+            return ([datetime]$v).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+          } catch {}
+        }
+        return $null
+      }
+      [PSCustomObject]@{
+        good = (Format-IsoDate ([datetime]'2026-05-10'))
+        bad = (Format-IsoDate 'not-a-date')
+        empty = (Format-IsoDate $null)
+      } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 8000 }
+    );
+    assert.equal(dateRes.ok, true);
+    assert.equal(dateRes.data.good, '2026-05-10');
+    assert.equal(dateRes.data.bad, null);
+    assert.equal(dateRes.data.empty, null);
+
+    // 5. Isolated subprocess checks:
+    //    (a) audit-store concurrent first-launch readAuditEntries + appendAuditEntry never drops records
+    //    (b) non-admin revert of Admin-signed entry fails upfront before touching OS
+    //    (c) updater autoCheckUpdates=false does NOT hit GitHub after 15-minute cache TTL expiry
+    const tmpDir = await fsPromises.mkdtemp(path.join(osMod.tmpdir(), 'rigpulse-r5-iso-'));
+    try {
+      const probeScript = `
+        import assert from 'node:assert/strict';
+        import fs from 'node:fs/promises';
+        import path from 'node:path';
+        import { readAuditEntries, appendAuditEntry } from './server/lib/audit-store.mjs';
+        import { revertAuditAction } from './server/lib/optimizer.mjs';
+        import { checkForUpdates, updateUpdaterSettings } from './server/lib/updater.mjs';
+        import { checkIsAdmin } from './server/lib/ps.mjs';
+
+        // (a) Concurrent first-launch read + append race
+        const [r1, rec, r2] = await Promise.all([
+          readAuditEntries(),
+          appendAuditEntry({ category: 'optimizer', action: 'apply-tweak', target: 'RaceTest', summary: 'ok', reversible: true }),
+          readAuditEntries(),
+        ]);
+        assert.ok(Array.isArray(r1) && Array.isArray(r2));
+        const after = await readAuditEntries();
+        assert.ok(after.some((e) => e.id === rec.id), 'Audit entry lost during first-launch read/write race');
+
+        // (b) Non-admin upfront rejection of Admin-signed audit entry
+        const isAdmin = await checkIsAdmin();
+        if (!isAdmin) {
+          const auditPath = path.join(process.env.DGC_RIGPULSE_DATA_DIR, 'audit-log.json');
+          const list = JSON.parse(await fs.readFile(auditPath, 'utf8'));
+          list.unshift({
+            id: 'aud_admin_signed_test',
+            timestamp: new Date().toISOString(),
+            category: 'optimizer',
+            action: 'set-power-plan',
+            target: 'Power Plan',
+            summary: 'Admin-applied power plan',
+            before: { guid: '381b4222-f694-41f0-9685-ff5bb260df2e' },
+            after: { guid: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' },
+            reversible: true,
+            revertedAt: null,
+            status: 'applied',
+            integrity: 'a'.repeat(64),
+          });
+          await fs.writeFile(auditPath, JSON.stringify(list, null, 2));
+          const rev = await revertAuditAction('aud_admin_signed_test');
+          assert.equal(rev.ok, false);
+          assert.match(rev.error, /Administrator/i);
+        }
+
+        // (c) Updater autoCheckUpdates=false stays disabled after cache expiry (zero network calls)
+        let fetchCount = 0;
+        const fakeFetch = async () => {
+          fetchCount += 1;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              tag_name: 'v1.0.2',
+              name: 'v1.0.2',
+              html_url: 'https://github.com/dg8-cyber/DGC_RigPulse/releases/tag/v1.0.2',
+              published_at: '2026-12-19T00:00:00Z',
+              body: 'notes',
+              assets: [],
+            }),
+          };
+        };
+        await updateUpdaterSettings({ autoCheckUpdates: false });
+        const manual = await checkForUpdates({ force: true, fetchImpl: fakeFetch });
+        assert.equal(manual.ok, true);
+        assert.equal(fetchCount, 1);
+        const origNow = Date.now;
+        Date.now = () => origNow() + 20 * 60 * 1000;
+        try {
+          const afterExpiry = await checkForUpdates({ force: false, fetchImpl: fakeFetch });
+          assert.equal(afterExpiry.ok, true);
+          assert.equal(afterExpiry.state, 'disabled');
+          assert.equal(fetchCount, 1, 'autoCheckUpdates=false contacted GitHub after cache expiry');
+        } finally {
+          Date.now = origNow;
+        }
+        console.log('R5_ISOLATED_OK');
+      `;
+      const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', probeScript], {
+        cwd: path.resolve('.'),
+        env: { ...process.env, DGC_RIGPULSE_DATA_DIR: tmpDir },
+        timeout: 20_000,
+      });
+      assert.ok(stdout.includes('R5_ISOLATED_OK'), `Unexpected probe output: ${stdout}`);
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('Final cross-cutting regressions: OEM codepage decoding, buffer tree-timeout, Winget status & 409 lock, and process startTime', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+
+    // 1. OEM codepage detection & decoding for CP850 (fr/es/pt), CP866 (ru), CP936 (zh)
+    const detectedCp = await getWindowsOemCodePage();
+    assert.ok(Number.isInteger(detectedCp) && detectedCp > 0);
+
+    // Spanish CP850 powercfg output ("Rendimiento máximo")
+    const esPowerCfgBytes = Buffer.from([
+      ...Buffer.from('GUID de combinaci', 'ascii'),
+      0xa2, // ó in CP850
+      ...Buffer.from('n de energ', 'ascii'),
+      0xa1, // í in CP850
+      ...Buffer.from('a: 4b9c1a11-2233-4455-6677-8899aabbccdd  (Rendimiento m', 'ascii'),
+      0xa0, // á in CP850
+      ...Buffer.from('ximo)', 'ascii'),
+    ]);
+    const esDecoded = decodeWindowsOemBuffer(esPowerCfgBytes, 850);
+    const esPlans = parsePowerCfgList(esDecoded);
+    assert.equal(esPlans.length, 1);
+    assert.equal(esPlans[0].name, 'Rendimiento máximo');
+
+    // French CP850 DISM restore output ("L'opération de restauration a réussi.")
+    const frDismBytes = Buffer.from([
+      ...Buffer.from("L'op", 'ascii'),
+      0x82, // é in CP850
+      ...Buffer.from('ration de restauration a r', 'ascii'),
+      0x82, // é in CP850
+      ...Buffer.from('ussi.', 'ascii'),
+    ]);
+    const frDecoded = decodeWindowsBuffer(frDismBytes, { oemCodePage: 850 });
+    assert.equal(frDecoded, "L'opération de restauration a réussi.");
+    assert.equal(parseIntegrityResult('dism-restore', frDecoded, '', 0).health, 'repaired');
+
+    // Russian CP866 DISM restore output ("Операция успешно завершена.")
+    const ruDismBytes = Buffer.from([
+      0x8e, 0xaf, 0xa5, 0xe0, 0xa0, 0xe6, 0xa8, 0xef, 0x20, 0xe3, 0xe1, 0xaf, 0xa5, 0xe8, 0xad, 0xae,
+      0x20, 0xa7, 0xa0, 0xa2, 0xa5, 0xe0, 0xe8, 0xa5, 0xad, 0xa0, 0x2e,
+    ]);
+    const ruDecoded = decodeWindowsBuffer(ruDismBytes, { oemCodePage: 866 });
+    assert.equal(ruDecoded, 'Операция успешно завершена.');
+    assert.equal(parseIntegrityResult('dism-restore', ruDecoded, '', 0).health, 'repaired');
+
+    // Simplified Chinese GBK (CP936) DISM restore output ("还原操作已成功完成。")
+    const zhDismBytes = Buffer.from([
+      0xbb, 0xb9, 0xd4, 0xad, 0xb2, 0xd9, 0xd7, 0xf7, 0xd2, 0xd1, 0xb3, 0xc9, 0xb9, 0xa6, 0xcd, 0xea,
+      0xb3, 0xc9, 0xa1, 0xa3,
+    ]);
+    const zhDecoded = decodeWindowsBuffer(zhDismBytes, { oemCodePage: 936 });
+    assert.equal(zhDecoded, '还原操作已成功完成。');
+    assert.equal(parseIntegrityResult('dism-restore', zhDecoded, '', 0).health, 'repaired');
+
+    // 2. execFileWithTreeTimeout supports encoding: 'buffer'
+    const bufRes = await execFileWithTreeTimeout(
+      process.execPath,
+      ['-e', "process.stdout.write(Buffer.from([0x4f, 0x4b]))"],
+      { timeoutMs: 5000, maxBuffer: 64 * 1024, encoding: 'buffer' }
+    );
+    assert.ok(Buffer.isBuffer(bufRes.stdout));
+    assert.equal(bufRes.stdout.toString('ascii'), 'OK');
+
+    // 3. GET /api/drivers/winget/status enforces auth and returns runningJob: null
+    await ready;
+    const unauthStatus = await fetch(`${baseUrl}/api/drivers/winget/status`);
+    assert.equal(unauthStatus.status, 401);
+    const sessRes = await fetch(`${baseUrl}/api/session`, {
+      headers: { Origin: baseUrl, 'Sec-Fetch-Site': 'same-origin' },
+    });
+    const { token: testSessionToken } = await sessRes.json();
+    const authStatus = await fetch(`${baseUrl}/api/drivers/winget/status`, {
+      headers: { 'X-RigPulse-Token': testSessionToken },
+    });
+    assert.equal(authStatus.status, 200);
+    const authStatusJson = await authStatus.json();
+    assert.equal(authStatusJson.ok, true);
+    assert.equal(authStatusJson.runningJob, null);
+
+    // 4. Concurrent Winget mutations are rejected with HTTP 409 via activeWingetJob lock
+    const lockProbe = `
+      import assert from 'node:assert/strict';
+      import { registerHooks } from 'node:module';
+      let maxConcurrent = 0;
+      let active = 0;
+      registerHooks({
+        load(url, context, nextLoad) {
+          if (url.endsWith('/server/lib/ps.mjs')) {
+            return {
+              format: 'module',
+              shortCircuit: true,
+              source: \`
+                export async function runExe() {
+                  globalThis.__active = (globalThis.__active || 0) + 1;
+                  globalThis.__max = Math.max(globalThis.__max || 0, globalThis.__active);
+                  await new Promise((r) => setTimeout(r, 80));
+                  globalThis.__active -= 1;
+                  return { ok: true, stdout: 'Done', stderr: '', exitCode: 0 };
+                }
+                export async function runPowerShellJson() { return { ok: true, data: [] }; }
+                export async function checkIsAdmin() { return false; }
+                export async function checkIsAdminStrict() { return false; }
+              \`,
+            };
+          }
+          if (url.endsWith('/server/lib/audit-store.mjs')) {
+            return {
+              format: 'module',
+              shortCircuit: true,
+              source: \`
+                export async function appendAuditEntry() {}
+                export async function ensureProtectedAdminDir() { return ''; }
+                export async function assertNotReparsePoint() {}
+              \`,
+            };
+          }
+          return nextLoad(url, context);
+        },
+      });
+      const { runWingetUpgrade, runWingetInstall, runWingetUninstall, getActiveWingetJob } = await import('./server/lib/drivers.mjs');
+      const [r1, r2, r3] = await Promise.all([
+        runWingetUpgrade('Vendor.AppA'),
+        runWingetInstall('Vendor.AppB'),
+        runWingetUninstall('Vendor.AppC'),
+      ]);
+      assert.equal(r1.ok, true);
+      assert.equal(r2.ok, false);
+      assert.equal(r2.status, 409);
+      assert.equal(r3.ok, false);
+      assert.equal(r3.status, 409);
+      assert.equal(globalThis.__max, 1);
+      assert.equal(getActiveWingetJob(), null);
+      console.log('WINGET_LOCK_OK');
+    `;
+    const { stdout: lockOut } = await execFileAsync(process.execPath, ['--input-type=module', '-e', lockProbe], {
+      cwd: path.resolve('.'),
+      timeout: 15_000,
+    });
+    assert.ok(lockOut.includes('WINGET_LOCK_OK'), `Unexpected lock probe output: ${lockOut}`);
+
+    // 5. Live telemetry worker emits ISO startTime (or null for inaccessible processes) and forceFresh works
+    const heavy = await refreshHeavyMetrics({ forceFresh: true });
+    assert.ok(Array.isArray(heavy.processes) && heavy.processes.length > 0);
+    for (const proc of heavy.processes) {
+      assert.ok(
+        proc.startTime === null || (typeof proc.startTime === 'string' && !Number.isNaN(Date.parse(proc.startTime))),
+        `Unexpected process startTime shape: ${JSON.stringify(proc.startTime)}`
+      );
+    }
+    assert.ok(
+      heavy.processes.some((p) => typeof p.startTime === 'string'),
+      'Expected at least one user-accessible process to include a UTC ISO startTime'
+    );
+    stopTelemetryWorker();
   });
 });

@@ -1,18 +1,47 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { promisify } from 'node:util';
 import { checkIsAdmin, runPowerShell, runPowerShellJson } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 
+const realpathNative = promisify(fsSync.realpath.native);
+
 const HOME = os.homedir();
-const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
-const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-const WIN_TEMP = path.join(SYSTEM_ROOT, 'Temp');
 const TEMP_MIN_AGE_MS = 60 * 60 * 1000;
 const FS_CONCURRENCY = 32;
 
+export function stripWindowsExtendedPrefix(p) {
+  const raw = String(p || '').trim();
+  if (!raw) return null;
+  // Normalize forward slashes first so //./, //?/, //?/UNC/, and /??/ cannot bypass checks
+  const s = raw.replace(/\//g, '\\');
+  if (/^\\\\\?\\UNC\\/i.test(s)) return null; // reject UNC device paths
+  if (/^\\\\\.\\/i.test(s)) return null; // reject Win32 device namespace
+  if (/^(?:\\\\|\\)?\?\?(?:\\|$)/.test(s)) return null; // reject NT object manager paths (\??\, \\??\, ??\)
+  if (/^\\\\\?\\[a-zA-Z]:\\/.test(s)) return s.slice(4); // unwrap \\?\X:\... only with drive root backslash
+  if (/^\\\\\?\\/.test(s)) return null; // reject Volume GUID or drive-relative \\?\X:foo paths
+  if (/^\\\\/.test(s)) return null; // reject plain UNC paths (\\server\share)
+  return s;
+}
+
+function isStrictAbsolutePath(p) {
+  if (!p || !path.isAbsolute(p)) return false;
+  if (process.platform === 'win32') {
+    return /^[a-zA-Z]:\\/.test(p);
+  }
+  return true;
+}
+
 function normalizePathForCompare(p) {
-  return path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+  const stripped = stripWindowsExtendedPrefix(p) ?? String(p || '');
+  return path.resolve(stripped).replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function isDriveRoot(resolvedPath) {
+  const parsed = path.parse(resolvedPath);
+  return normalizePathForCompare(resolvedPath) === normalizePathForCompare(parsed.root);
 }
 
 function isSameOrAncestorPath(candidate, protectedPath) {
@@ -23,24 +52,255 @@ function isSameOrAncestorPath(candidate, protectedPath) {
   return protNorm.startsWith(candNorm + path.sep.toLowerCase()) || protNorm.startsWith(candNorm + '/');
 }
 
-function resolveSafeUserTemp() {
-  const fallback = path.join(LOCAL_APPDATA, 'Temp');
-  const raw = process.env.TEMP;
-  if (!raw || !raw.trim()) return fallback;
-  let resolved;
+function isSameOrDescendantPath(candidate, baseDir) {
+  if (!baseDir) return false;
+  return isSameOrAncestorPath(baseDir, candidate);
+}
+
+const SHORT_NAME_SEGMENT_RE = /~[0-9]+(?:\.[^.\\/]*)?$/i;
+
+function hasWin32TrailingDotOrSpaceSegment(resolvedPath) {
+  if (process.platform !== 'win32') return false;
+  const parsedRoot = path.parse(resolvedPath).root;
+  const remainder = resolvedPath.slice(parsedRoot.length);
+  if (!remainder) return false;
+  return remainder
+    .split(/[\\/]+/)
+    .filter(Boolean)
+    .some((seg) => /[. ]$/.test(seg));
+}
+
+function canonicalizePathForCheck(resolvedPath) {
+  if (hasWin32TrailingDotOrSpaceSegment(resolvedPath)) {
+    return null;
+  }
+  let cur = resolvedPath;
+  const tail = [];
+  let resolvedBase = null;
+  while (true) {
+    try {
+      resolvedBase = fsSync.realpathSync.native(cur);
+      break;
+    } catch (err) {
+      const code = err?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        if (process.platform === 'win32') {
+          const remaining = [...cur.split(/[\\/]+/).filter(Boolean), ...tail];
+          if (remaining.some((seg) => SHORT_NAME_SEGMENT_RE.test(seg))) {
+            return null;
+          }
+        }
+        return resolvedPath;
+      }
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) {
+        break;
+      }
+      tail.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+  if (process.platform === 'win32') {
+    const unresolvedSegments =
+      resolvedBase === null ? [...cur.split(/[\\/]+/).filter(Boolean), ...tail] : tail;
+    if (unresolvedSegments.some((seg) => SHORT_NAME_SEGMENT_RE.test(seg))) {
+      return null;
+    }
+  }
+  if (resolvedBase === null) {
+    return resolvedPath;
+  }
+  return tail.length > 0 ? path.join(resolvedBase, ...tail) : resolvedBase;
+}
+
+function getCandidateForms(resolvedPath) {
+  const canonical = canonicalizePathForCheck(resolvedPath);
+  if (!canonical) return null;
+  if (normalizePathForCompare(canonical) === normalizePathForCompare(resolvedPath)) {
+    return [resolvedPath];
+  }
+  return [resolvedPath, canonical];
+}
+
+function getSharedBlockedSubtrees(env = process.env, homeDir = HOME) {
+  const candidates = [
+    'C:\\Program Files',
+    'C:\\Program Files (x86)',
+    'C:\\ProgramData',
+    env?.ProgramFiles,
+    env?.['ProgramFiles(x86)'],
+    env?.ProgramData,
+    path.join(homeDir, 'Documents'),
+    path.join(homeDir, 'Desktop'),
+    path.join(homeDir, 'Downloads'),
+    path.join(homeDir, 'Pictures'),
+    path.join(homeDir, 'OneDrive'),
+    path.join(homeDir, '.ssh'),
+    path.join(homeDir, 'AppData', 'Roaming'),
+  ];
+  const result = [];
+  for (const raw of candidates) {
+    const stripped = stripWindowsExtendedPrefix(raw);
+    if (!stripped || !isStrictAbsolutePath(stripped)) continue;
+    try {
+      const resolved = path.resolve(stripped);
+      if (!isDriveRoot(resolved)) {
+        result.push(resolved);
+        const canonical = canonicalizePathForCheck(resolved);
+        if (
+          canonical &&
+          !isDriveRoot(canonical) &&
+          normalizePathForCompare(canonical) !== normalizePathForCompare(resolved)
+        ) {
+          result.push(canonical);
+        }
+      }
+    } catch {
+      // ignore invalid env candidates
+    }
+  }
+  return result;
+}
+
+function isInBlockedSubtree(resolvedPath, blockedSubtrees, allowExactPaths = []) {
+  const targetNorm = normalizePathForCompare(resolvedPath);
+  for (const allowed of allowExactPaths) {
+    if (allowed && targetNorm === normalizePathForCompare(allowed)) {
+      return false;
+    }
+  }
+  for (const blocked of blockedSubtrees) {
+    if (isSameOrDescendantPath(resolvedPath, blocked)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function expandProtectedPaths(paths) {
+  const out = [];
+  for (const p of paths) {
+    if (!p) continue;
+    out.push(p);
+    const canonical = canonicalizePathForCheck(p);
+    if (canonical && normalizePathForCompare(canonical) !== normalizePathForCompare(p)) {
+      out.push(canonical);
+    }
+  }
+  return out;
+}
+
+export function resolveSafeSystemRoot(env = process.env, homeDir = HOME) {
+  const fallback = 'C:\\Windows';
+  const stripped = stripWindowsExtendedPrefix(env?.SystemRoot);
+  if (!stripped || !isStrictAbsolutePath(stripped)) return fallback;
   try {
-    resolved = path.resolve(raw.trim());
+    const resolved = path.resolve(stripped);
+    const forms = getCandidateForms(resolved);
+    if (!forms) return fallback;
+    const homeForms = expandProtectedPaths([homeDir]);
+    const blockedSubtrees = getSharedBlockedSubtrees(env, homeDir);
+    if (
+      forms.some(
+        (cand) =>
+          isDriveRoot(cand) ||
+          homeForms.some((h) => isSameOrAncestorPath(cand, h) || isSameOrDescendantPath(cand, h)) ||
+          isInBlockedSubtree(cand, blockedSubtrees)
+      )
+    ) {
+      return fallback;
+    }
+    return resolved;
   } catch {
     return fallback;
   }
-  const parsed = path.parse(resolved);
-  if (normalizePathForCompare(resolved) === normalizePathForCompare(parsed.root)) {
-    return fallback;
-  }
-  for (const guarded of [HOME, SYSTEM_ROOT, LOCAL_APPDATA]) {
-    if (isSameOrAncestorPath(resolved, guarded)) {
+}
+
+const SYSTEM_ROOT = resolveSafeSystemRoot();
+const WIN_TEMP = path.join(SYSTEM_ROOT, 'Temp');
+
+export function resolveSafeLocalAppData(env = process.env, systemRoot = SYSTEM_ROOT, homeDir = HOME) {
+  const fallback = path.join(homeDir, 'AppData', 'Local');
+  const stripped = stripWindowsExtendedPrefix(env?.LOCALAPPDATA);
+  if (!stripped || !isStrictAbsolutePath(stripped)) return fallback;
+  try {
+    const resolved = path.resolve(stripped);
+    const forms = getCandidateForms(resolved);
+    if (!forms) return fallback;
+    const homeForms = expandProtectedPaths([homeDir]);
+    const appDataForms = expandProtectedPaths([path.join(homeDir, 'AppData')]);
+    const systemRootForms = expandProtectedPaths(['C:\\Windows', systemRoot]);
+    const blockedSubtrees = getSharedBlockedSubtrees(env, homeDir);
+    if (
+      forms.some(
+        (cand) =>
+          isDriveRoot(cand) ||
+          homeForms.some((h) => isSameOrAncestorPath(cand, h)) ||
+          appDataForms.some((a) => isSameOrAncestorPath(cand, a)) ||
+          systemRootForms.some(
+            (sr) => isSameOrAncestorPath(cand, sr) || isSameOrDescendantPath(cand, sr)
+          ) ||
+          isInBlockedSubtree(cand, blockedSubtrees)
+      )
+    ) {
       return fallback;
     }
+    return resolved;
+  } catch {
+    return fallback;
+  }
+}
+
+const LOCAL_APPDATA = resolveSafeLocalAppData();
+
+export function resolveSafeUserTemp(
+  env = process.env,
+  { systemRoot = SYSTEM_ROOT, localAppData = LOCAL_APPDATA, homeDir = HOME } = {}
+) {
+  const fallback = path.join(localAppData, 'Temp');
+  const stripped = stripWindowsExtendedPrefix(env?.TEMP);
+  if (!stripped || !isStrictAbsolutePath(stripped)) return fallback;
+  let resolved;
+  try {
+    resolved = path.resolve(stripped);
+  } catch {
+    return fallback;
+  }
+  const forms = getCandidateForms(resolved);
+  if (!forms) return fallback;
+  if (forms.some((cand) => isDriveRoot(cand))) {
+    return fallback;
+  }
+  const guarded = expandProtectedPaths([
+    homeDir,
+    'C:\\Windows',
+    systemRoot,
+    localAppData,
+    path.join(homeDir, 'AppData'),
+    path.join(homeDir, 'AppData', 'Local'),
+  ]);
+  for (const cand of forms) {
+    for (const g of guarded) {
+      if (isSameOrAncestorPath(cand, g)) {
+        return fallback;
+      }
+    }
+  }
+  const winTemp = path.join(systemRoot, 'Temp');
+  const systemRootCanonical = canonicalizePathForCheck(systemRoot);
+  const allowWinTemp = [winTemp];
+  if (
+    systemRootCanonical &&
+    normalizePathForCompare(systemRootCanonical) !== normalizePathForCompare(systemRoot)
+  ) {
+    allowWinTemp.push(path.join(systemRootCanonical, 'Temp'));
+  }
+  const blockedSubtrees = [
+    ...expandProtectedPaths(['C:\\Windows', systemRoot]),
+    ...getSharedBlockedSubtrees(env, homeDir),
+  ];
+  if (forms.some((cand) => isInBlockedSubtree(cand, blockedSubtrees, allowWinTemp))) {
+    return fallback;
   }
   return resolved;
 }
@@ -48,6 +308,55 @@ function resolveSafeUserTemp() {
 const USER_TEMP = resolveSafeUserTemp();
 const USER_TEMP_PATHS =
   normalizePathForCompare(USER_TEMP) === normalizePathForCompare(WIN_TEMP) ? [] : [USER_TEMP];
+
+function captureBaseRootRealPath(baseRoot) {
+  try {
+    const st = fsSync.lstatSync(baseRoot);
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    return fsSync.realpathSync.native(baseRoot);
+  } catch {
+    return null;
+  }
+}
+
+const BASE_ROOT_ENTRIES = {
+  userTemp: {
+    rootDir: USER_TEMP,
+    startupRealPath: captureBaseRootRealPath(USER_TEMP),
+    validateLivePath: (livePath) =>
+      normalizePathForCompare(resolveSafeUserTemp({ TEMP: livePath, TMP: livePath })) ===
+      normalizePathForCompare(livePath),
+  },
+  systemRoot: {
+    rootDir: SYSTEM_ROOT,
+    startupRealPath: captureBaseRootRealPath(SYSTEM_ROOT),
+    validateLivePath: (livePath) =>
+      normalizePathForCompare(resolveSafeSystemRoot({ SystemRoot: livePath })) ===
+      normalizePathForCompare(livePath),
+  },
+  localAppData: {
+    rootDir: LOCAL_APPDATA,
+    startupRealPath: captureBaseRootRealPath(LOCAL_APPDATA),
+    validateLivePath: (livePath) =>
+      normalizePathForCompare(resolveSafeLocalAppData({ LOCALAPPDATA: livePath })) ===
+      normalizePathForCompare(livePath),
+  },
+};
+
+const CLEANER_TARGET_BASE_ROOTS = new Map([
+  ['user-temp', BASE_ROOT_ENTRIES.userTemp],
+  ['win-temp', BASE_ROOT_ENTRIES.systemRoot],
+  ['wu-cache', BASE_ROOT_ENTRIES.systemRoot],
+  ['crash-dumps', BASE_ROOT_ENTRIES.localAppData],
+  ['dx-shader', BASE_ROOT_ENTRIES.localAppData],
+  ['nv-shader', BASE_ROOT_ENTRIES.localAppData],
+  ['amd-shader', BASE_ROOT_ENTRIES.localAppData],
+  ['npm-cache', BASE_ROOT_ENTRIES.localAppData],
+  ['pnpm-cache', BASE_ROOT_ENTRIES.localAppData],
+  ['pip-cache', BASE_ROOT_ENTRIES.localAppData],
+  ['uv-cache', BASE_ROOT_ENTRIES.localAppData],
+  ['nuget-cache', BASE_ROOT_ENTRIES.localAppData],
+]);
 
 export const CLEANER_TARGETS = [
   {
@@ -222,6 +531,11 @@ async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0 } = 
       if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
+        if (inspected >= maxEntries) {
+          truncated = true;
+          break;
+        }
+        inspected += 1;
         stack.push(fullPath);
       } else if (entry.isFile()) {
         if (inspected >= maxEntries) {
@@ -236,6 +550,9 @@ async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0 } = 
     await runWithConcurrency(filePaths, FS_CONCURRENCY, async (fullPath) => {
       try {
         const st = await fs.lstat(fullPath);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          return;
+        }
         if (minAgeMs > 0 && now - st.mtimeMs < minAgeMs) {
           return;
         }
@@ -273,9 +590,15 @@ async function measureRecycleBin() {
     { timeoutMs: 8000 }
   );
   if (res.ok && res.data) {
-    return { exists: true, bytes: Number(res.data.bytes) || 0, files: Number(res.data.files) || 0, truncated: false };
+    return {
+      ok: true,
+      exists: true,
+      bytes: Number(res.data.bytes) || 0,
+      files: Number(res.data.files) || 0,
+      truncated: false,
+    };
   }
-  return { exists: true, bytes: 0, files: 0, truncated: false };
+  return { ok: false, exists: true, bytes: 0, files: 0, truncated: false };
 }
 
 export async function scanCleanerTargets() {
@@ -295,7 +618,25 @@ export async function scanCleanerTargets() {
       let anyExists = false;
       let anyTruncated = false;
 
+      const baseEntry = CLEANER_TARGET_BASE_ROOTS.get(target.id);
       for (const p of target.paths) {
+        if (!baseEntry) continue;
+        try {
+          const baseStat = await fs.lstat(baseEntry.rootDir);
+          if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) continue;
+          const baseReal = await realpathNative(baseEntry.rootDir);
+          if (baseEntry.startupRealPath) {
+            if (normalizePathForCompare(baseReal) !== normalizePathForCompare(baseEntry.startupRealPath)) {
+              continue;
+            }
+          } else if (typeof baseEntry.validateLivePath === 'function' && !baseEntry.validateLivePath(baseReal)) {
+            continue;
+          }
+          const safe = await verifyNoReparseAncestors(p, baseEntry.rootDir, baseReal);
+          if (!safe) continue;
+        } catch {
+          continue;
+        }
         const st = await measureDirectory(p, { minAgeMs });
         if (st.exists) anyExists = true;
         totalBytes += st.bytes;
@@ -333,20 +674,35 @@ export async function verifyNoReparseAncestors(targetPath, rootDir, rootRealPath
     return false;
   }
 
+  // Walk every ancestor above resolvedRoot up to the drive/filesystem root so a junction
+  // planted above rootDir cannot redirect reads or deletions.
+  const fsRoot = path.parse(resolvedRoot).root;
+  const rootRemainder = resolvedRoot.slice(fsRoot.length);
+  const rootAncestors = rootRemainder ? rootRemainder.split(path.sep).filter(Boolean) : [];
+  let ancestorPath = fsRoot;
+  for (let i = 0; i < rootAncestors.length - 1; i += 1) {
+    ancestorPath = path.join(ancestorPath, rootAncestors[i]);
+    const ancStat = await fs.lstat(ancestorPath);
+    if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) return false;
+  }
+
   let current = resolvedRoot;
   const rootStat = await fs.lstat(current);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
 
+  let lastStat = rootStat;
   const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
   for (const seg of segments) {
     current = path.join(current, seg);
     const st = await fs.lstat(current);
     if (st.isSymbolicLink()) return false;
+    lastStat = st;
   }
 
   if (rootRealPath) {
-    const checkDir = rel === '' ? resolvedTarget : path.dirname(resolvedTarget);
-    const dirReal = await fs.realpath(checkDir);
+    const checkDir =
+      rel === '' || lastStat.isDirectory() ? resolvedTarget : path.dirname(resolvedTarget);
+    const dirReal = await realpathNative(checkDir);
     if (!isSameOrAncestorPath(rootRealPath, dirReal)) {
       return false;
     }
@@ -362,47 +718,173 @@ async function cleanDirectoryContents(
     now = Date.now(),
     rootDir = dirPath,
     rootRealPath = null,
-    strictReparseCheck = false,
+    startupRootRealPath = null,
+    validateLivePath = null,
+    strictReparseCheck = true,
   } = {}
 ) {
   let bytesFreed = 0;
   let filesDeleted = 0;
   let skipped = 0;
+  let accessDeniedCount = 0;
   let effectiveRootReal = rootRealPath;
 
-  try {
-    const rootStat = await fs.lstat(dirPath);
-    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-      return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
-    }
-    if (isRoot && strictReparseCheck && !effectiveRootReal) {
-      effectiveRootReal = await fs.realpath(dirPath);
-    }
-  } catch (err) {
-    if (err?.code === 'ENOENT') {
-      return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
-    }
-    if (isRoot) {
+  if (isRoot && strictReparseCheck) {
+    try {
+      const baseStat = await fs.lstat(rootDir);
+      if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+        return {
+          bytesFreed,
+          filesDeleted,
+          skipped: skipped + 1,
+          accessDenied: false,
+          accessDeniedCount,
+          error: `Refused to clean path with invalid or symlink/junction base root: ${rootDir}`,
+        };
+      }
+      if (!effectiveRootReal) {
+        effectiveRootReal = await realpathNative(rootDir);
+      }
+      if (startupRootRealPath) {
+        if (normalizePathForCompare(effectiveRootReal) !== normalizePathForCompare(startupRootRealPath)) {
+          return {
+            bytesFreed,
+            filesDeleted,
+            skipped: skipped + 1,
+            accessDenied: false,
+            accessDeniedCount,
+            error: `Refused to clean path because base root canonical target changed: ${rootDir}`,
+          };
+        }
+      } else if (typeof validateLivePath === 'function' && !validateLivePath(effectiveRootReal)) {
+        return {
+          bytesFreed,
+          filesDeleted,
+          skipped: skipped + 1,
+          accessDenied: false,
+          accessDeniedCount,
+          error: `Refused to clean path because base root failed safety policy: ${rootDir}`,
+        };
+      }
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
+      }
       const accessDenied = isAccessError(err);
       return {
         bytesFreed,
         filesDeleted,
         skipped,
         accessDenied,
+        accessDeniedCount: accessDenied ? 1 : 0,
+        error: accessDenied
+          ? `Access denied: ${rootDir}`
+          : err?.message || `Failed to inspect base root ${rootDir}`,
+      };
+    }
+
+    try {
+      const safeTargetChain = await verifyNoReparseAncestors(dirPath, rootDir, effectiveRootReal);
+      if (!safeTargetChain) {
+        return {
+          bytesFreed,
+          filesDeleted,
+          skipped: skipped + 1,
+          accessDenied: false,
+          accessDeniedCount,
+          error: `Refused to clean path with symlink/junction ancestor: ${dirPath}`,
+        };
+      }
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
+      }
+      const accessDenied = isAccessError(err);
+      if (accessDenied) accessDeniedCount += 1;
+      return {
+        bytesFreed,
+        filesDeleted,
+        skipped: skipped + 1,
+        accessDenied,
+        accessDeniedCount,
+        error: accessDenied
+          ? `Access denied verifying reparse safety for ${dirPath}`
+          : `Failed to verify reparse safety for ${dirPath}`,
+      };
+    }
+  }
+
+  try {
+    const rootStat = await fs.lstat(dirPath);
+    if (rootStat.isSymbolicLink()) {
+      return {
+        bytesFreed,
+        filesDeleted,
+        skipped: skipped + 1,
+        accessDenied: false,
+        accessDeniedCount,
+        error: isRoot ? `Refused to clean symbolic link / junction: ${dirPath}` : null,
+      };
+    }
+    if (!rootStat.isDirectory()) {
+      return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
+    }
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
+    }
+    const accessDenied = isAccessError(err);
+    if (isRoot) {
+      return {
+        bytesFreed,
+        filesDeleted,
+        skipped,
+        accessDenied,
+        accessDeniedCount: accessDenied ? 1 : 0,
         error: accessDenied ? `Access denied: ${dirPath}` : err?.message || `Failed to inspect ${dirPath}`,
       };
     }
-    return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
+    return {
+      bytesFreed,
+      filesDeleted,
+      skipped: skipped + 1,
+      accessDenied: false,
+      accessDeniedCount: accessDenied ? 1 : 0,
+      error: null,
+    };
   }
 
-  if (strictReparseCheck) {
+  if (strictReparseCheck && !isRoot) {
     try {
       const safeDir = await verifyNoReparseAncestors(dirPath, rootDir, effectiveRootReal);
       if (!safeDir) {
-        return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
+        return {
+          bytesFreed,
+          filesDeleted,
+          skipped: skipped + 1,
+          accessDenied: false,
+          accessDeniedCount,
+          error: isRoot ? `Refused to clean path with symlink/junction ancestor: ${dirPath}` : null,
+        };
       }
-    } catch {
-      return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
+      }
+      const accessDenied = isAccessError(err);
+      if (accessDenied) accessDeniedCount += 1;
+      return {
+        bytesFreed,
+        filesDeleted,
+        skipped: skipped + 1,
+        accessDenied: isRoot ? accessDenied : false,
+        accessDeniedCount,
+        error: isRoot
+          ? accessDenied
+            ? `Access denied verifying reparse safety for ${dirPath}`
+            : `Failed to verify reparse safety for ${dirPath}`
+          : null,
+      };
     }
   }
 
@@ -411,19 +893,27 @@ async function cleanDirectoryContents(
     entries = await fs.readdir(dirPath, { withFileTypes: true });
   } catch (err) {
     if (err?.code === 'ENOENT') {
-      return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
+      return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
     }
+    const accessDenied = isAccessError(err);
     if (isRoot) {
-      const accessDenied = isAccessError(err);
       return {
         bytesFreed,
         filesDeleted,
         skipped,
         accessDenied,
+        accessDeniedCount: accessDenied ? 1 : 0,
         error: accessDenied ? `Access denied: ${dirPath}` : err?.message || `Failed to read ${dirPath}`,
       };
     }
-    return { bytesFreed, filesDeleted, skipped: skipped + 1, accessDenied: false, error: null };
+    return {
+      bytesFreed,
+      filesDeleted,
+      skipped: skipped + 1,
+      accessDenied: false,
+      accessDeniedCount: accessDenied ? 1 : 0,
+      error: null,
+    };
   }
 
   const filePaths = [];
@@ -431,6 +921,17 @@ async function cleanDirectoryContents(
     if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
+      let preDirOldEnough = true;
+      if (minAgeMs > 0) {
+        try {
+          const preDirStat = await fs.lstat(fullPath);
+          if (preDirStat.isSymbolicLink()) continue;
+          preDirOldEnough = now - preDirStat.mtimeMs >= minAgeMs;
+        } catch (err) {
+          if (err?.code === 'ENOENT') continue;
+          preDirOldEnough = false;
+        }
+      }
       const sub = await cleanDirectoryContents(fullPath, {
         minAgeMs,
         isRoot: false,
@@ -442,13 +943,22 @@ async function cleanDirectoryContents(
       bytesFreed += sub.bytesFreed;
       filesDeleted += sub.filesDeleted;
       skipped += sub.skipped;
+      accessDeniedCount += sub.accessDeniedCount || 0;
       try {
         if (strictReparseCheck) {
           const safeRm = await verifyNoReparseAncestors(fullPath, rootDir, effectiveRootReal);
           if (!safeRm) continue;
         }
+        if (minAgeMs > 0 && !preDirOldEnough) {
+          continue;
+        }
+        const dirStat = await fs.lstat(fullPath);
+        if (dirStat.isSymbolicLink()) {
+          continue;
+        }
         await fs.rmdir(fullPath);
-      } catch {
+      } catch (err) {
+        if (isAccessError(err)) accessDeniedCount += 1;
         // non-empty or locked
       }
     } else if (entry.isFile()) {
@@ -456,16 +966,43 @@ async function cleanDirectoryContents(
     }
   }
 
-  const concurrency = strictReparseCheck ? 1 : FS_CONCURRENCY;
+  if (filePaths.length > 0 && strictReparseCheck) {
+    try {
+      const safeBatchDir = await verifyNoReparseAncestors(dirPath, rootDir, effectiveRootReal);
+      if (!safeBatchDir) {
+        return {
+          bytesFreed,
+          filesDeleted,
+          skipped: skipped + filePaths.length,
+          accessDenied: false,
+          accessDeniedCount,
+          error: isRoot ? `Refused to clean path with symlink/junction ancestor: ${dirPath}` : null,
+        };
+      }
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
+      }
+      const accessDenied = isAccessError(err);
+      if (accessDenied) accessDeniedCount += 1;
+      return {
+        bytesFreed,
+        filesDeleted,
+        skipped: skipped + filePaths.length,
+        accessDenied: isRoot ? accessDenied : false,
+        accessDeniedCount,
+        error: isRoot
+          ? accessDenied
+            ? `Access denied verifying reparse safety for ${dirPath}`
+            : `Failed to verify reparse safety for ${dirPath}`
+          : null,
+      };
+    }
+  }
+
+  const concurrency = strictReparseCheck ? Math.min(8, FS_CONCURRENCY) : FS_CONCURRENCY;
   await runWithConcurrency(filePaths, concurrency, async (fullPath) => {
     try {
-      if (strictReparseCheck) {
-        const safeFile = await verifyNoReparseAncestors(fullPath, rootDir, effectiveRootReal);
-        if (!safeFile) {
-          skipped += 1;
-          return;
-        }
-      }
       const st = await fs.lstat(fullPath);
       if (st.isSymbolicLink() || !st.isFile()) {
         skipped += 1;
@@ -475,16 +1012,26 @@ async function cleanDirectoryContents(
         skipped += 1;
         return;
       }
+      if (strictReparseCheck) {
+        const safeFile = await verifyNoReparseAncestors(fullPath, rootDir, effectiveRootReal);
+        if (!safeFile) {
+          skipped += 1;
+          return;
+        }
+      }
       await fs.unlink(fullPath);
       bytesFreed += st.size;
       filesDeleted += 1;
-    } catch {
+    } catch (err) {
+      if (isAccessError(err)) accessDeniedCount += 1;
       skipped += 1;
     }
   });
 
-  return { bytesFreed, filesDeleted, skipped, accessDenied: false, error: null };
+  return { bytesFreed, filesDeleted, skipped, accessDenied: false, accessDeniedCount, error: null };
 }
+
+let cleanInFlight = false;
 
 export async function cleanSelectedTargets(targetIds) {
   const idSet = new Set(Array.isArray(targetIds) ? targetIds : []);
@@ -493,6 +1040,11 @@ export async function cleanSelectedTargets(targetIds) {
   if (selected.length === 0) {
     return { ok: false, error: 'No valid cleaner targets selected.' };
   }
+  if (cleanInFlight) {
+    return { ok: false, error: 'A cleanup operation is already in progress.' };
+  }
+  cleanInFlight = true;
+  try {
 
   const isAdmin = await checkIsAdmin();
   const visitedPaths = new Set();
@@ -500,6 +1052,7 @@ export async function cleanSelectedTargets(targetIds) {
   let totalBytesFreed = 0;
   let totalFilesDeleted = 0;
   let totalSkipped = 0;
+  let totalAccessDenied = 0;
 
   for (const target of selected) {
     if (target.requiresAdmin && !isAdmin) {
@@ -511,6 +1064,7 @@ export async function cleanSelectedTargets(targetIds) {
         bytesFreed: 0,
         filesDeleted: 0,
         skipped: 0,
+        accessDeniedCount: 0,
       });
       continue;
     }
@@ -523,8 +1077,10 @@ export async function cleanSelectedTargets(targetIds) {
           Clear-RecycleBin -Force -ErrorAction Stop
           'OK'
         } catch {
-          $msg = $_.Exception.Message
-          if ($msg -match 'cannot find the path|empty|no items') {
+          $msg = [string]$_.Exception.Message
+          $isItemNotFound = $_.Exception -is [System.Management.Automation.ItemNotFoundException]
+          $isWin32Empty = ($_.Exception -is [System.ComponentModel.Win32Exception]) -and ($_.Exception.NativeErrorCode -in @(2, 3, 18, 203))
+          if ($isItemNotFound -or $isWin32Empty -or (($msg -notmatch 'not\\s+empty|access\\s+is\\s+denied') -and ($msg -match 'cannot find the path|is empty|no items|0x80070002'))) {
             'EMPTY'
           } else {
             throw
@@ -534,20 +1090,35 @@ export async function cleanSelectedTargets(targetIds) {
         { timeoutMs: 15000 }
       );
       const after = await measureRecycleBin();
-      const freed = Math.max(0, before.bytes - after.bytes);
-      const deleted = Math.max(0, before.files - after.files);
-      const binOk = res.ok || (before.files === 0 && res.stdout === 'EMPTY');
+      // PowerShell 5.1 Clear-RecycleBin can throw Win32Exception (PS #6743) even after emptying
+      // all items; accept 'EMPTY' when either the bin was already empty or is verified empty after.
+      const binOk =
+        (res.ok && res.stdout === 'OK') ||
+        (res.ok &&
+          res.stdout === 'EMPTY' &&
+          ((before.ok && before.files === 0) || (after.ok && after.files === 0)));
+      const canMeasureDelta = binOk && before.ok && after.ok;
+      const freed = canMeasureDelta ? Math.max(0, before.bytes - after.bytes) : 0;
+      const deleted = canMeasureDelta ? Math.max(0, before.files - after.files) : 0;
+      const remaining = after.ok ? after.files : null;
+      const reportedRemaining = after.ok ? after.files : 0;
+      const recycleWarning = !after.ok
+        ? 'Post-cleanup Recycle Bin verification query failed; remaining item count is unknown.'
+        : null;
       totalBytesFreed += freed;
       totalFilesDeleted += deleted;
-      totalSkipped += after.files;
+      totalSkipped += reportedRemaining;
       outcomes.push({
         id: target.id,
         name: target.name,
         ok: binOk,
         error: binOk ? null : res.stderr || 'Failed to clear Windows Recycle Bin.',
+        ...(recycleWarning ? { warning: recycleWarning } : {}),
+        remaining,
         bytesFreed: freed,
         filesDeleted: deleted,
-        skipped: after.files,
+        skipped: reportedRemaining,
+        accessDeniedCount: 0,
       });
       continue;
     }
@@ -557,29 +1128,39 @@ export async function cleanSelectedTargets(targetIds) {
     let filesDeleted = 0;
     let skipped = 0;
     let accessDenied = false;
+    let accessDeniedCount = 0;
     let firstError = null;
 
-    for (const p of target.paths) {
-      const norm = normalizePathForCompare(p);
-      if (visitedPaths.has(norm)) continue;
-      visitedPaths.add(norm);
+    const baseEntry = CLEANER_TARGET_BASE_ROOTS.get(target.id);
+    if (!baseEntry) {
+      firstError = `Missing trusted base root for cleaner target: ${target.id}`;
+    } else {
+      for (const p of target.paths) {
+        const norm = normalizePathForCompare(p);
+        if (visitedPaths.has(norm)) continue;
+        visitedPaths.add(norm);
 
-      const res = await cleanDirectoryContents(p, {
-        minAgeMs,
-        isRoot: true,
-        rootDir: p,
-        strictReparseCheck: Boolean(target.requiresAdmin),
-      });
-      bytesFreed += res.bytesFreed;
-      filesDeleted += res.filesDeleted;
-      skipped += res.skipped;
-      if (res.accessDenied) accessDenied = true;
-      if (res.error && !firstError) firstError = res.error;
+        const res = await cleanDirectoryContents(p, {
+          minAgeMs,
+          isRoot: true,
+          rootDir: baseEntry.rootDir,
+          startupRootRealPath: baseEntry.startupRealPath,
+          validateLivePath: baseEntry.validateLivePath,
+          strictReparseCheck: true,
+        });
+        bytesFreed += res.bytesFreed;
+        filesDeleted += res.filesDeleted;
+        skipped += res.skipped;
+        accessDeniedCount += res.accessDeniedCount || 0;
+        if (res.accessDenied) accessDenied = true;
+        if (res.error && !firstError) firstError = res.error;
+      }
     }
 
     totalBytesFreed += bytesFreed;
     totalFilesDeleted += filesDeleted;
     totalSkipped += skipped;
+    totalAccessDenied += accessDeniedCount;
     const targetOk = !accessDenied && !firstError;
     outcomes.push({
       id: target.id,
@@ -589,6 +1170,7 @@ export async function cleanSelectedTargets(targetIds) {
       bytesFreed,
       filesDeleted,
       skipped,
+      accessDeniedCount,
     });
   }
 
@@ -597,7 +1179,13 @@ export async function cleanSelectedTargets(targetIds) {
     action: 'clean-caches',
     target: selected.map((s) => s.name).join(', '),
     summary: `Cleaned ${selected.length} target(s): freed ${(totalBytesFreed / (1024 * 1024)).toFixed(1)} MB (${totalFilesDeleted} files, ${totalSkipped} locked/skipped)`,
-    after: { totalBytesFreed, totalFilesDeleted, totalSkipped, targets: selected.map((s) => s.id) },
+    after: {
+      totalBytesFreed,
+      totalFilesDeleted,
+      totalSkipped,
+      totalAccessDenied,
+      targets: selected.map((s) => s.id),
+    },
     status: outcomes.some((o) => o.ok) ? 'applied' : 'failed',
     reversible: false,
   });
@@ -611,6 +1199,10 @@ export async function cleanSelectedTargets(targetIds) {
     totalBytesFreed,
     totalFilesDeleted,
     totalSkipped,
+    totalAccessDenied,
     outcomes,
   };
+  } finally {
+    cleanInFlight = false;
+  }
 }

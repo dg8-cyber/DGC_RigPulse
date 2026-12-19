@@ -35,6 +35,7 @@ import {
 } from './lib/diagnostics.mjs';
 import {
   backupThirdPartyDrivers,
+  getActiveWingetJob,
   getDriverInventory,
   runWingetInstall,
   runWingetUninstall,
@@ -55,7 +56,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.resolve(__dirname, '../dist');
 const HOST = '127.0.0.1';
-const PORT = Number(process.env.RIGPULSE_PORT || 4780);
+const rawPort = Number(process.env.RIGPULSE_PORT || 4780);
+const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 4780;
+const MAX_SSE_CLIENTS = 32;
+const MAX_SSE_BUFFERED_BYTES = 256 * 1024;
 const IMMUTABLE_ASSET_EXTS = new Set(['.js', '.css', '.woff2', '.woff']);
 
 const MIME_TYPES = {
@@ -86,6 +90,27 @@ class HttpError extends Error {
   }
 }
 
+function isRealPathInside(realRoot, realTarget) {
+  if (realTarget === realRoot) return true;
+  const realRel = path.relative(realRoot, realTarget);
+  return (
+    realTarget.startsWith(realRoot + path.sep) &&
+    !realRel.split(/[\\/]/).includes('..') &&
+    !path.isAbsolute(realRel)
+  );
+}
+
+function truncateUtf16Safe(value, maxCodeUnits) {
+  const str = String(value || '');
+  if (str.length <= maxCodeUnits) return str;
+  let end = maxCodeUnits;
+  const last = str.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
 export function resolveSafeDistPath(distDir, reqPath) {
   let decoded;
   try {
@@ -93,7 +118,7 @@ export function resolveSafeDistPath(distDir, reqPath) {
   } catch {
     return { ok: false, status: 400, error: 'Malformed URL path.' };
   }
-  if (decoded.includes('\0')) {
+  if (decoded.includes('\0') || decoded.includes(':')) {
     return { ok: false, status: 400, error: 'Invalid path.' };
   }
   const normalizedRoot = path.resolve(distDir);
@@ -103,7 +128,7 @@ export function resolveSafeDistPath(distDir, reqPath) {
   const isInside =
     fullPath === normalizedRoot ||
     (fullPath.startsWith(normalizedRoot + path.sep) &&
-      !relative.startsWith('..') &&
+      !relative.split(/[\\/]/).includes('..') &&
       !path.isAbsolute(relative));
   if (!isInside) {
     return { ok: false, status: 403, error: 'Forbidden path.' };
@@ -111,27 +136,143 @@ export function resolveSafeDistPath(distDir, reqPath) {
   return { ok: true, fullPath };
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     ...BASE_SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(body);
 }
 
+const MAX_JSON_BODY_BYTES = 256 * 1024;
+const MAX_REJECT_DRAIN_BYTES = 8 * 1024 * 1024;
+const REJECT_DRAIN_TIMEOUT_MS = 1000;
+
+function sendPayloadTooLarge(req, res, message) {
+  req.pause();
+  req.on('error', () => {});
+  const body = JSON.stringify({ ok: false, error: message });
+  let drainedBytes = 0;
+  let drainedDone = Boolean(req.readableEnded || req.complete);
+  let sent = false;
+  let timer = null;
+
+  const sendResponse = () => {
+    if (sent) return;
+    sent = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    req.removeListener('data', onDrain);
+    req.removeListener('end', onEnd);
+    req.removeListener('close', onClose);
+    if (res.headersSent || res.writableEnded || res.destroyed) return;
+    res.writeHead(413, {
+      ...BASE_SECURITY_HEADERS,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Length': Buffer.byteLength(body),
+      Connection: 'close',
+    });
+    res.end(body);
+    if (!drainedDone) {
+      res.once('finish', () => {
+        const socket = req.socket;
+        if (!socket || socket.destroyed) return;
+        const closeTimer = setTimeout(() => {
+          if (!socket.destroyed) socket.destroy();
+        }, 50);
+        closeTimer.unref?.();
+      });
+    }
+  };
+
+  const onDrain = (chunk) => {
+    drainedBytes += chunk.length;
+    if (drainedBytes > MAX_REJECT_DRAIN_BYTES) {
+      sendResponse();
+    }
+  };
+  const onEnd = () => {
+    drainedDone = true;
+    sendResponse();
+  };
+  const onClose = () => {
+    sendResponse();
+  };
+
+  // Bounded discard-only drain before sending 413 + Connection: close prevents Windows
+  // loopback from issuing TCP RST while >= 1 MB / chunked request bytes remain unread.
+  if (drainedDone) {
+    sendResponse();
+    return;
+  }
+  timer = setTimeout(sendResponse, REJECT_DRAIN_TIMEOUT_MS);
+  timer.unref?.();
+  req.on('data', onDrain);
+  req.once('end', onEnd);
+  req.once('close', onClose);
+  req.resume();
+}
+
 async function readJsonBody(req) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > 256 * 1024) {
+  const contentLengthHeader = req.headers['content-length'];
+  if (contentLengthHeader !== undefined) {
+    const values = Array.isArray(contentLengthHeader) ? contentLengthHeader : [contentLengthHeader];
+    if (values.some((v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > MAX_JSON_BODY_BYTES;
+    })) {
+      req.pause();
       throw new HttpError(413, 'Request payload too large.');
     }
-    chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  const raw = await new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+    };
+
+    const onData = (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > MAX_JSON_BODY_BYTES) {
+        settled = true;
+        cleanup();
+        req.pause();
+        reject(new HttpError(413, 'Request payload too large.'));
+        return;
+      }
+      chunks.push(chunk);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks).toString('utf8').trim());
+    };
+
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+  });
   if (!raw) return {};
   let parsed;
   try {
@@ -163,6 +304,7 @@ export function createRigPulseServer(options = {}) {
     bootstrapNonces.set(envNonce.toLowerCase(), Date.now() + BOOTSTRAP_NONCE_TTL_MS);
   }
   const sseClients = new Set();
+  const backpressuredClients = new WeakSet();
   let fastTimer = null;
   let heavyTimer = null;
 
@@ -179,6 +321,7 @@ export function createRigPulseServer(options = {}) {
     idleShutdownTimer = setTimeout(() => {
       if (sseClients.size === 0) {
         server.close(() => process.exit(0));
+        server.closeIdleConnections?.();
         setTimeout(() => process.exit(0), 500).unref();
       }
     }, delayMs);
@@ -195,9 +338,49 @@ export function createRigPulseServer(options = {}) {
   function removeSseClient(client) {
     if (!sseClients.has(client)) return;
     sseClients.delete(client);
+    backpressuredClients.delete(client);
     if (autoExit && hadClient && sseClients.size === 0) {
       // Grace period allows F5 refresh without shutting down the server
       scheduleIdleShutdown(6000);
+    }
+  }
+
+  function disconnectSseClient(client) {
+    removeSseClient(client);
+    try {
+      client.destroy();
+    } catch {
+      // ignore
+    }
+  }
+
+  function writeSseFrame(client, frame) {
+    if (client.destroyed || client.writableEnded) {
+      removeSseClient(client);
+      return;
+    }
+    const bufferedBytes = client.writableLength + (client.socket?.writableLength || 0);
+    if (bufferedBytes > MAX_SSE_BUFFERED_BYTES) {
+      disconnectSseClient(client);
+      return;
+    }
+    try {
+      const flushed = client.write(frame);
+      if (!flushed) {
+        const postWriteBuffered = client.writableLength + (client.socket?.writableLength || 0);
+        if (postWriteBuffered > MAX_SSE_BUFFERED_BYTES || backpressuredClients.has(client)) {
+          disconnectSseClient(client);
+          return;
+        }
+        backpressuredClients.add(client);
+        client.once('drain', () => {
+          backpressuredClients.delete(client);
+        });
+      } else {
+        backpressuredClients.delete(client);
+      }
+    } catch {
+      disconnectSseClient(client);
     }
   }
 
@@ -222,15 +405,7 @@ export function createRigPulseServer(options = {}) {
       const snapshot = buildLiveTelemetrySnapshot();
       const frame = `event: telemetry\ndata: ${JSON.stringify(snapshot)}\n\n`;
       for (const client of Array.from(sseClients)) {
-        if (client.destroyed || client.writableEnded) {
-          removeSseClient(client);
-          continue;
-        }
-        try {
-          client.write(frame);
-        } catch {
-          removeSseClient(client);
-        }
+        writeSseFrame(client, frame);
       }
     }, 1500);
 
@@ -302,14 +477,22 @@ export function createRigPulseServer(options = {}) {
     const { fullPath } = resolved;
 
     try {
-      const stat = await fs.stat(fullPath);
+      const [realDistDir, realFullPath] = await Promise.all([
+        fs.realpath(DIST_DIR),
+        fs.realpath(fullPath),
+      ]);
+      if (!isRealPathInside(realDistDir, realFullPath)) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden path.' });
+        return;
+      }
+      const stat = await fs.stat(realFullPath);
       if (!stat.isFile()) {
         throw new Error('Not a file');
       }
-      const ext = path.extname(fullPath).toLowerCase();
+      const ext = path.extname(realFullPath).toLowerCase();
       if (ext === '.html') {
-        let html = await fs.readFile(fullPath, 'utf8');
-        html = html.replace('__RIGPULSE_TOKEN__', strictAuth ? '' : sessionToken);
+        let html = await fs.readFile(realFullPath, 'utf8');
+        html = html.replace('__RIGPULSE_TOKEN__', () => (strictAuth ? '' : sessionToken));
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'Content-Security-Policy': HTML_CSP,
@@ -319,7 +502,7 @@ export function createRigPulseServer(options = {}) {
         res.end(html);
         return;
       }
-      const buf = await fs.readFile(fullPath);
+      const buf = await fs.readFile(realFullPath);
       res.writeHead(200, {
         ...BASE_SECURITY_HEADERS,
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
@@ -328,10 +511,23 @@ export function createRigPulseServer(options = {}) {
       res.end(buf);
       return;
     } catch {
-      // Fallback to SPA index.html if dist exists
+      // Fallback to SPA index.html if dist exists (verify realpath stays inside distDir)
       try {
-        let html = await fs.readFile(path.join(DIST_DIR, 'index.html'), 'utf8');
-        html = html.replace('__RIGPULSE_TOKEN__', strictAuth ? '' : sessionToken);
+        const fallbackPath = path.join(DIST_DIR, 'index.html');
+        const [realDistDir, realFallbackPath] = await Promise.all([
+          fs.realpath(DIST_DIR),
+          fs.realpath(fallbackPath),
+        ]);
+        if (!isRealPathInside(realDistDir, realFallbackPath)) {
+          sendJson(res, 403, { ok: false, error: 'Forbidden path.' });
+          return;
+        }
+        const fallbackStat = await fs.stat(realFallbackPath);
+        if (!fallbackStat.isFile()) {
+          throw new Error('SPA index.html is not a file');
+        }
+        let html = await fs.readFile(realFallbackPath, 'utf8');
+        html = html.replace('__RIGPULSE_TOKEN__', () => (strictAuth ? '' : sessionToken));
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'Content-Security-Policy': HTML_CSP,
@@ -384,6 +580,9 @@ export function createRigPulseServer(options = {}) {
           });
         }
         bootstrapNonces.delete(nonce);
+        if (autoExit && sseClients.size === 0) {
+          scheduleIdleShutdown(15000);
+        }
         return sendJson(res, 200, { ok: true, token: sessionToken });
       }
 
@@ -400,6 +599,9 @@ export function createRigPulseServer(options = {}) {
         }
         const freshNonce = crypto.randomBytes(32).toString('hex');
         bootstrapNonces.set(freshNonce, now + BOOTSTRAP_NONCE_TTL_MS);
+        if (autoExit && sseClients.size === 0) {
+          scheduleIdleShutdown(15000);
+        }
         return sendJson(res, 200, { ok: true, nonce: freshNonce });
       }
 
@@ -419,9 +621,6 @@ export function createRigPulseServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/health') {
-        if (autoExit && sseClients.size === 0 && hadClient) {
-          scheduleIdleShutdown(15000);
-        }
         const isAdmin = await checkIsAdmin();
         return sendJson(res, 200, {
           ok: true,
@@ -436,8 +635,15 @@ export function createRigPulseServer(options = {}) {
 
       // SSE Telemetry Stream (token via query param since EventSource cannot set headers)
       if (method === 'GET' && pathname === '/api/telemetry/stream') {
-        if (!isLocalOrigin(req) || !isValidSessionToken(url.searchParams.get('token'))) {
+        const fetchSite = req.headers['sec-fetch-site'];
+        if (!isLocalOrigin(req) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+          return sendJson(res, 403, { ok: false, error: 'Cross-origin telemetry stream rejected.' });
+        }
+        if (!isValidSessionToken(url.searchParams.get('token'))) {
           return sendJson(res, 401, { ok: false, error: 'Unauthorized telemetry stream.' });
+        }
+        if (sseClients.size >= MAX_SSE_CLIENTS) {
+          return sendJson(res, 429, { ok: false, error: 'Too many active telemetry streams.' });
         }
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
@@ -458,9 +664,9 @@ export function createRigPulseServer(options = {}) {
         // Send immediate snapshot
         try {
           const initial = buildLiveTelemetrySnapshot();
-          res.write(`event: telemetry\ndata: ${JSON.stringify(initial)}\n\n`);
+          writeSseFrame(res, `event: telemetry\ndata: ${JSON.stringify(initial)}\n\n`);
         } catch {
-          removeSseClient(res);
+          disconnectSseClient(res);
         }
         return;
       }
@@ -482,19 +688,25 @@ export function createRigPulseServer(options = {}) {
         }
 
         if (method === 'GET' && pathname === '/api/telemetry/snapshot') {
-          await refreshHeavyMetrics();
+          await refreshHeavyMetrics({ forceFresh: true });
           return sendJson(res, 200, { ok: true, snapshot: buildLiveTelemetrySnapshot() });
         }
 
         if (method === 'POST' && pathname === '/api/processes/priority') {
           const body = await readJsonBody(req);
-          const result = await setProcessPriority(body.pid, body.priority);
+          const result = await setProcessPriority(body.pid, body.priority, {
+            expectedName: body.expectedName,
+            expectedStartTime: body.expectedStartTime,
+          });
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
         if (method === 'POST' && pathname === '/api/processes/terminate') {
           const body = await readJsonBody(req);
-          const result = await endProcessSafely(body.pid);
+          const result = await endProcessSafely(body.pid, {
+            expectedName: body.expectedName,
+            expectedStartTime: body.expectedStartTime,
+          });
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
@@ -594,6 +806,10 @@ export function createRigPulseServer(options = {}) {
           return sendJson(res, result.ok ? 200 : 500, result);
         }
 
+        if (method === 'GET' && pathname === '/api/drivers/winget/status') {
+          return sendJson(res, 200, { ok: true, runningJob: getActiveWingetJob() });
+        }
+
         if (method === 'GET' && pathname === '/api/drivers/winget') {
           const result = await scanWingetUpgrades();
           return sendJson(res, result.ok ? 200 : 500, result);
@@ -602,19 +818,19 @@ export function createRigPulseServer(options = {}) {
         if (method === 'POST' && pathname === '/api/drivers/winget/upgrade') {
           const body = await readJsonBody(req);
           const result = await runWingetUpgrade(body.packageId);
-          return sendJson(res, result.ok ? 200 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         if (method === 'POST' && pathname === '/api/drivers/winget/install') {
           const body = await readJsonBody(req);
           const result = await runWingetInstall(body.packageId);
-          return sendJson(res, result.ok ? 200 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         if (method === 'POST' && pathname === '/api/drivers/winget/uninstall') {
           const body = await readJsonBody(req);
           const result = await runWingetUninstall(body.packageId);
-          return sendJson(res, result.ok ? 200 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         // Safety & Rollback
@@ -625,7 +841,11 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'POST' && pathname === '/api/safety/restore-point') {
           const body = await readJsonBody(req);
-          const result = await createRestorePoint(body.description || 'DGC_RigPulse Safety Checkpoint');
+          if (body.description !== undefined && typeof body.description !== 'string') {
+            return sendJson(res, 400, { ok: false, error: 'Restore point description must be a string.' });
+          }
+          const desc = truncateUtf16Safe((body.description || '').trim(), 128) || 'DGC_RigPulse Safety Checkpoint';
+          const result = await createRestorePoint(desc);
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
@@ -659,6 +879,7 @@ export function createRigPulseServer(options = {}) {
           const result = await downloadAndInstallUpdate({
             onShutdownRequested: () => {
               server.close(() => process.exit(0));
+              server.closeIdleConnections?.();
               setTimeout(() => process.exit(0), 500).unref();
             },
           });
@@ -680,7 +901,11 @@ export function createRigPulseServer(options = {}) {
         return;
       }
       if (err instanceof HttpError) {
-        sendJson(res, err.status, { ok: false, error: err.message });
+        if (err.status === 413) {
+          sendPayloadTooLarge(req, res, err.message);
+        } else {
+          sendJson(res, err.status, { ok: false, error: err.message });
+        }
       } else {
         sendJson(res, 500, { ok: false, error: 'Internal server error.' });
       }
@@ -691,6 +916,7 @@ export function createRigPulseServer(options = {}) {
   server.requestTimeout = 20 * 60 * 1000;
 
   server.on('close', () => {
+    cancelIdleShutdown();
     if (fastTimer) clearInterval(fastTimer);
     if (heavyTimer) clearInterval(heavyTimer);
     stopTelemetryWorker();

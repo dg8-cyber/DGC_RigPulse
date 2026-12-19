@@ -2,16 +2,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkIsAdmin, runExe, runPowerShellJson, runPowerShell } from './ps.mjs';
+import { checkIsAdmin, PS_EXE, runExe, runPowerShellJson } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TELEMETRY_WORKER_SCRIPT = path.join(__dirname, 'telemetry-worker.ps1');
 const JSON_PREFIX = '@@RIGPULSE_JSON@@';
 const ERR_PREFIX = '@@RIGPULSE_ERR@@';
+const MAX_WORKER_STDOUT_BYTES = 4 * 1024 * 1024;
+const MAX_WORKER_STDERR_CHARS = 2048;
 
 const PROTECTED_PROCESS_NAMES = new Set([
   'system',
+  'secure system',
   'registry',
   'idle',
   'smss',
@@ -19,13 +22,18 @@ const PROTECTED_PROCESS_NAMES = new Set([
   'wininit',
   'services',
   'lsass',
+  'lsm',
   'winlogon',
+  'logonui',
   'svchost',
   'dwm',
   'explorer',
   'fontdrvhost',
   'memory compression',
   'ntoskrnl',
+  'audiodg',
+  'sihost',
+  'taskhostw',
 ]);
 
 const ALLOWED_PRIORITIES = new Set([
@@ -44,8 +52,10 @@ let lastCpuUsage = {
 let cachedStaticProfile = null;
 let staticProfileInFlight = null;
 let nvidiaSmiAvailable = null;
+let nvidiaSmiCooldownUntil = 0;
 let cachedHeavy = {
   updatedAt: null,
+  gpuUpdatedAt: null,
   processes: [],
   disks: [],
   gpu: {
@@ -83,11 +93,34 @@ let cachedHeavy = {
 let prevDiskIoRaw = null;
 let prevNetworkIoRaw = null;
 let heavyInFlight = false;
+let heavyInFlightPromise = null;
+let pendingFreshHeavyPromise = null;
 let workerProc = null;
-let workerStdoutBuf = '';
 let workerPending = null;
+let workerGeneration = 0;
+let workerConsecutiveFailures = 0;
+let workerNextAllowedSpawnAt = 0;
 
-export function stopTelemetryWorker() {
+function parseWorkerErrorPayload(rawPayload) {
+  const trimmed = String(rawPayload || '').trim();
+  if (!trimmed) return 'Telemetry worker reported an unknown error.';
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+  } catch {
+    // not JSON, return raw string
+  }
+  return trimmed;
+}
+
+export function stopTelemetryWorker({ resetBackoff = true } = {}) {
+  workerGeneration += 1;
+  if (resetBackoff) {
+    workerConsecutiveFailures = 0;
+    workerNextAllowedSpawnAt = 0;
+  }
   if (workerPending) {
     clearTimeout(workerPending.timer);
     const pending = workerPending;
@@ -95,15 +128,17 @@ export function stopTelemetryWorker() {
     pending.resolve({ ok: false, data: null, error: 'Telemetry worker stopped.' });
   }
   if (workerProc) {
+    const procToKill = workerProc;
+    workerProc = null;
+    if (typeof procToKill._dispose === 'function') {
+      procToKill._dispose();
+    }
     try {
-      workerProc.stdin.write('EXIT\n');
-      workerProc.stdin.end();
+      procToKill.stdin.write('EXIT\n');
+      procToKill.stdin.end();
     } catch {
       // ignore
     }
-    const procToKill = workerProc;
-    workerProc = null;
-    workerStdoutBuf = '';
     setTimeout(() => {
       try {
         if (!procToKill.killed) procToKill.kill();
@@ -114,14 +149,37 @@ export function stopTelemetryWorker() {
   }
 }
 
+function recordWorkerFailure() {
+  workerConsecutiveFailures = Math.min(10, workerConsecutiveFailures + 1);
+  const delayMs = Math.min(30_000, 1000 * 2 ** (workerConsecutiveFailures - 1));
+  workerNextAllowedSpawnAt = Date.now() + delayMs;
+}
+
 function ensureTelemetryWorker() {
   if (workerProc && !workerProc.killed && workerProc.exitCode === null) {
     return workerProc;
   }
+  const now = Date.now();
+  if (workerNextAllowedSpawnAt > now) {
+    throw new Error(
+      `Telemetry worker restarting after backoff (${Math.ceil((workerNextAllowedSpawnAt - now) / 1000)}s remaining).`
+    );
+  }
 
-  workerStdoutBuf = '';
+  let stdoutBuf = '';
+  let stderrTail = '';
+  let disposed = false;
+  let settled = false;
+  let failureRecorded = false;
+
+  const markFailureOnce = () => {
+    if (failureRecorded) return;
+    failureRecorded = true;
+    recordWorkerFailure();
+  };
+
   const child = spawn(
-    'powershell.exe',
+    PS_EXE,
     [
       '-NoProfile',
       '-NonInteractive',
@@ -132,26 +190,63 @@ function ensureTelemetryWorker() {
     ],
     {
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     }
   );
 
+  child._dispose = () => {
+    disposed = true;
+    stdoutBuf = '';
+  };
+
   child.stdin.on('error', () => {});
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', (chunk) => {
+    if (disposed || settled) return;
+    stderrTail = (stderrTail + chunk).slice(-MAX_WORKER_STDERR_CHARS);
+  });
+
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
-    workerStdoutBuf += chunk;
+    if (disposed || settled) return;
+    if (Buffer.byteLength(stdoutBuf, 'utf8') + Buffer.byteLength(chunk, 'utf8') > MAX_WORKER_STDOUT_BYTES) {
+      stdoutBuf = '';
+      settled = true;
+      markFailureOnce();
+      if (workerPending && workerPending.child === child) {
+        const pending = workerPending;
+        workerPending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ ok: false, data: null, error: 'Telemetry worker stdout buffer limit exceeded.' });
+      }
+      stopTelemetryWorker({ resetBackoff: false });
+      return;
+    }
+
+    stdoutBuf += chunk;
     let nlIdx;
-    while ((nlIdx = workerStdoutBuf.indexOf('\n')) !== -1) {
-      const line = workerStdoutBuf.slice(0, nlIdx).replace(/\r$/, '');
-      workerStdoutBuf = workerStdoutBuf.slice(nlIdx + 1);
-      if (!workerPending) continue;
+    while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
+      const line = stdoutBuf.slice(0, nlIdx).replace(/\r$/, '');
+      stdoutBuf = stdoutBuf.slice(nlIdx + 1);
+      if (!workerPending || workerPending.child !== child) continue;
 
       if (line.startsWith(JSON_PREFIX)) {
         const pending = workerPending;
         workerPending = null;
         clearTimeout(pending.timer);
         try {
-          pending.resolve({ ok: true, data: JSON.parse(line.slice(JSON_PREFIX.length)), error: null });
+          const parsed = JSON.parse(line.slice(JSON_PREFIX.length));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            pending.resolve({
+              ok: false,
+              data: null,
+              error: 'Telemetry JSON payload must be an object.',
+            });
+          } else {
+            workerConsecutiveFailures = 0;
+            workerNextAllowedSpawnAt = 0;
+            pending.resolve({ ok: true, data: parsed, error: null });
+          }
         } catch (err) {
           pending.resolve({ ok: false, data: null, error: `Telemetry JSON parse error: ${err.message}` });
         }
@@ -159,7 +254,11 @@ function ensureTelemetryWorker() {
         const pending = workerPending;
         workerPending = null;
         clearTimeout(pending.timer);
-        pending.resolve({ ok: false, data: null, error: line.slice(ERR_PREFIX.length) });
+        pending.resolve({
+          ok: false,
+          data: null,
+          error: parseWorkerErrorPayload(line.slice(ERR_PREFIX.length)),
+        });
       }
     }
   });
@@ -167,22 +266,42 @@ function ensureTelemetryWorker() {
   child.on('exit', () => {
     if (workerProc === child) {
       workerProc = null;
-      workerStdoutBuf = '';
     }
-    if (workerPending) {
+    if (!disposed && !settled) {
+      markFailureOnce();
+    }
+  });
+
+  child.on('close', (code) => {
+    if (disposed || settled) return;
+    settled = true;
+    if (workerProc === child) {
+      workerProc = null;
+    }
+    stdoutBuf = '';
+    markFailureOnce();
+    const detail = stderrTail.trim() ? ` (${stderrTail.trim()})` : '';
+    if (workerPending && workerPending.child === child) {
       const pending = workerPending;
       workerPending = null;
       clearTimeout(pending.timer);
-      pending.resolve({ ok: false, data: null, error: 'Telemetry worker exited unexpectedly.' });
+      pending.resolve({
+        ok: false,
+        data: null,
+        error: `Telemetry worker exited unexpectedly (code ${code ?? 'unknown'})${detail}`,
+      });
     }
   });
 
   child.on('error', (err) => {
+    if (disposed || settled) return;
+    settled = true;
     if (workerProc === child) {
       workerProc = null;
-      workerStdoutBuf = '';
     }
-    if (workerPending) {
+    stdoutBuf = '';
+    markFailureOnce();
+    if (workerPending && workerPending.child === child) {
       const pending = workerPending;
       workerPending = null;
       clearTimeout(pending.timer);
@@ -216,19 +335,21 @@ function queryTelemetryWorker(includeGpuFallback, timeoutMs = 12000) {
     if (workerPending && workerPending.timer === timer) {
       const pending = workerPending;
       workerPending = null;
-      stopTelemetryWorker();
+      recordWorkerFailure();
+      stopTelemetryWorker({ resetBackoff: false });
       pending.resolve({ ok: false, data: null, error: 'Telemetry worker timed out.' });
     }
   }, timeoutMs);
   timer.unref();
 
-  workerPending = { promise, resolve: resolvePending, timer };
+  workerPending = { promise, resolve: resolvePending, timer, child };
   try {
     child.stdin.write(includeGpuFallback ? 'SAMPLE_FULL\n' : 'SAMPLE_NO_GPU\n');
   } catch (err) {
     clearTimeout(timer);
     workerPending = null;
-    stopTelemetryWorker();
+    recordWorkerFailure();
+    stopTelemetryWorker({ resetBackoff: false });
     resolvePending({ ok: false, data: null, error: err?.message || 'Failed to write to telemetry worker.' });
   }
 
@@ -275,30 +396,70 @@ function computeCpuUsage() {
 export function scoreGpuPriority(gpu) {
   const name = String(gpu?.name || '').toLowerCase();
   let score = 0;
-  if (name.includes('rtx') || name.includes('gtx') || name.includes('radeon rx') || name.includes('arc ')) {
+  if (
+    name.includes('basic display') ||
+    name.includes('virtual') ||
+    name.includes('remote display') ||
+    name.includes('citrix') ||
+    name.includes('parsec') ||
+    name.includes('rdp')
+  ) {
+    score -= 100;
+  }
+  const isIntegratedVega =
+    /\bvega\s+(?:[3-9]|1[01])\b/.test(name) ||
+    /\bradeon(?:\s*\(tm\)|\s*™)?\s+vega\s+(?!56\b|64\b)\d+\b/.test(name);
+  const isIntegratedArc = /\barc(?:\s*(?:\(tm\)|™))?\s+(?:graphics|1\d{2}v)\b/.test(name);
+  const isDiscreteArc =
+    /\barc(?:\s*(?:\(tm\)|™))?\s+(?:[ab]\d{2,3}[a-z]?|pro)\b/.test(name) && !isIntegratedArc;
+  const isRadeonRx = /\bradeon(?:\s*\(tm\)|\s*™)?\s+rx\b/.test(name) && !isIntegratedVega;
+  if (name.includes('rtx') || name.includes('gtx') || isRadeonRx || isDiscreteArc) {
     score += 100;
   }
   if (name.includes('nvidia')) score += 50;
-  if (name === 'amd radeon(tm) graphics' || name.includes('uhd graphics') || name.includes('iris')) {
+  if (
+    /\bradeon(?:\s*\(tm\)|\s*™)?\s+\d{3}m\b/.test(name) ||
+    /\bradeon(?:\s*\(tm\)|\s*™)?\s+graphics\b/.test(name) ||
+    isIntegratedVega ||
+    isIntegratedArc ||
+    /\bu?hd\s+graphics\b/.test(name) ||
+    /\biris\b/.test(name)
+  ) {
     score -= 40;
   }
-  if (gpu?.vramBytes) score += Math.min(30, gpu.vramBytes / (1024 * 1024 * 256));
+  if (Number.isFinite(gpu?.vramBytes) && gpu.vramBytes > 0) {
+    score += Math.min(30, gpu.vramBytes / (1024 * 1024 * 256));
+  }
   return score;
 }
 
 const TICKS_PER_SECOND = 10_000_000; // Windows PerfRawData Timestamp_Sys100NS (100ns units)
 
-export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISOString()) {
-  if (!currRaw) {
-    return {
-      readBytesPerSec: 0,
-      writeBytesPerSec: 0,
-      totalBytesPerSec: 0,
-      activePct: 0,
-      sampledAt,
-    };
+function toFiniteCounter(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || typeof value === 'object') {
+    return 0;
   }
-  if (!prevRaw) {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? (num === 0 ? 0 : num) : 0;
+}
+
+function toValidTimestamp100ns(value) {
+  if (
+    value === null ||
+    value === undefined ||
+    value === '' ||
+    typeof value === 'boolean' ||
+    typeof value === 'object'
+  ) {
+    return null;
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num === 0 ? 0 : num;
+}
+
+export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISOString()) {
+  if (!currRaw || !prevRaw) {
     return {
       readBytesPerSec: 0,
       writeBytesPerSec: 0,
@@ -308,7 +469,18 @@ export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISO
     };
   }
 
-  const deltaTicks = Number(currRaw.timestamp100ns) - Number(prevRaw.timestamp100ns);
+  const prevTs = toValidTimestamp100ns(prevRaw.timestamp100ns);
+  const currTs = toValidTimestamp100ns(currRaw.timestamp100ns);
+  if (prevTs === null || currTs === null || currTs <= prevTs) {
+    return {
+      readBytesPerSec: 0,
+      writeBytesPerSec: 0,
+      totalBytesPerSec: 0,
+      activePct: 0,
+      sampledAt,
+    };
+  }
+  const deltaTicks = currTs - prevTs;
   const deltaSec = deltaTicks / TICKS_PER_SECOND;
   if (!Number.isFinite(deltaSec) || deltaSec <= 0.05) {
     return {
@@ -320,11 +492,11 @@ export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISO
     };
   }
 
-  const readDelta = Math.max(0, Number(currRaw.readBytes || 0) - Number(prevRaw.readBytes || 0));
-  const writeDelta = Math.max(0, Number(currRaw.writeBytes || 0) - Number(prevRaw.writeBytes || 0));
+  const readDelta = Math.max(0, toFiniteCounter(currRaw.readBytes) - toFiniteCounter(prevRaw.readBytes));
+  const writeDelta = Math.max(0, toFiniteCounter(currRaw.writeBytes) - toFiniteCounter(prevRaw.writeBytes));
   const activeDelta = Math.max(
     0,
-    Number(currRaw.activeTime100ns || 0) - Number(prevRaw.activeTime100ns || 0)
+    toFiniteCounter(currRaw.activeTime100ns) - toFiniteCounter(prevRaw.activeTime100ns)
   );
 
   const readBytesPerSec = Math.round(readDelta / deltaSec);
@@ -341,24 +513,76 @@ export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISO
 }
 
 const VIRTUAL_NIC_RE =
-  /\b(?:vethernet|hyper-v|loopback|pseudo|teredo|isatap|wsl|dockernat|npcap|vmware virtual ethernet|virtualbox host-only)\b/i;
+  /(?:(?<![a-z0-9])(?:vethernet|hyper[-_]?v|loopback|pseudo|teredo|isatap|wsl|npcap|vmware[_ ]virtual[_ ]ethernet|virtualbox[_ ]host[-_ ]only|tap[-_ ]?(?:windows|[a-z]*vpn)|u?tun\d*|wireguard|tailscale|wan[_ ]miniport|(?:l2tp|sstp)[_ ]miniport|ppp[_ ]adapter|wi[- ]?fi[_ ]direct|kernel[_ ]debug|zerotier|anyconnect|ssl[_ ]?vpn|openvpn|wintun|proton[_ ]?vpn|nordlynx|mullvad[_ ]tunnel|expressvpn[_ ]tun|cloudflare[_ ]warp|global[_ ]?protect|hamachi|docker[_ ]?nat)(?![a-z0-9])|fortinet.*virtual)/i;
 
 export function isVirtualNetworkAdapter(name) {
   return VIRTUAL_NIC_RE.test(String(name || ''));
+}
+
+function normalizeAdapterName(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+function selectPreferredNetworkAdapters(items) {
+  // Exclude Hyper-V / vEthernet / WSL / VPN / loopback virtual switches when physical NICs exist
+  // so bridged or tunnelled traffic is never double-counted.
+  const physical = items.filter((item) => !isVirtualNetworkAdapter(item?.name));
+  if (physical.length > 0) return physical;
+  const nonLoopback = items.filter(
+    (item) => !/(?<![a-z0-9])loopback(?![a-z0-9])/i.test(String(item?.name || ''))
+  );
+  if (nonLoopback.length > 0) return nonLoopback;
+  return items;
+}
+
+export function isShortDuplicateNetworkPoll(prevList, currList) {
+  const prevItems = Array.isArray(prevList) ? prevList : prevList ? [prevList] : [];
+  const currItems = Array.isArray(currList) ? currList : currList ? [currList] : [];
+  if (prevItems.length === 0 || currItems.length === 0) return false;
+
+  const prevByName = new Map();
+  for (const item of prevItems) {
+    const key = normalizeAdapterName(item?.name);
+    if (key && !prevByName.has(key)) prevByName.set(key, item);
+  }
+  if (prevByName.size === 0) return false;
+
+  const candidates = selectPreferredNetworkAdapters(currItems);
+  let matchedCount = 0;
+
+  for (const curr of candidates) {
+    const key = normalizeAdapterName(curr?.name);
+    if (!key) continue;
+    const prev = prevByName.get(key);
+    if (!prev) return false;
+    matchedCount += 1;
+
+    const prevTs = toValidTimestamp100ns(prev.timestamp100ns);
+    const currTs = toValidTimestamp100ns(curr.timestamp100ns);
+    if (prevTs === null || currTs === null || currTs < prevTs) return false;
+    const deltaTicks = currTs - prevTs;
+    const deltaSec = deltaTicks / TICKS_PER_SECOND;
+    const rxChanged = toFiniteCounter(curr.rxBytes) !== toFiniteCounter(prev.rxBytes);
+    const txChanged = toFiniteCounter(curr.txBytes) !== toFiniteCounter(prev.txBytes);
+
+    if (!Number.isFinite(deltaSec) || deltaSec < 0 || deltaSec > 0.05 || rxChanged || txChanged) {
+      return false;
+    }
+  }
+
+  return matchedCount > 0;
 }
 
 export function computeNetworkIoRate(prevList, currList, sampledAt = new Date().toISOString()) {
   const allCurrItems = Array.isArray(currList) ? currList : currList ? [currList] : [];
   const prevItems = Array.isArray(prevList) ? prevList : prevList ? [prevList] : [];
 
-  // Exclude Hyper-V / vEthernet / WSL / loopback virtual switches when physical NICs exist
-  // so bridged virtual switch traffic is never double-counted.
-  const physicalCurrItems = allCurrItems.filter((item) => !isVirtualNetworkAdapter(item?.name));
-  const currItems = physicalCurrItems.length > 0 ? physicalCurrItems : allCurrItems;
+  const currItems = selectPreferredNetworkAdapters(allCurrItems);
 
   const prevByName = new Map();
   for (const item of prevItems) {
-    if (item?.name) prevByName.set(String(item.name), item);
+    const key = normalizeAdapterName(item?.name);
+    if (key && !prevByName.has(key)) prevByName.set(key, item);
   }
 
   let totalRxBytesPerSec = 0;
@@ -371,21 +595,24 @@ export function computeNetworkIoRate(prevList, currList, sampledAt = new Date().
   for (const curr of currItems) {
     const name = String(curr?.name || '').trim();
     if (!name) continue;
-    const linkBps = Number(curr.linkSpeedBps) > 0 ? Number(curr.linkSpeedBps) : 0;
+    const linkBps = toFiniteCounter(curr.linkSpeedBps);
     if (linkBps > fastestLink) {
       fastestLink = linkBps;
       fastestAdapter = { name, linkSpeedBps: linkBps };
     }
 
-    const prev = prevByName.get(name);
+    const prev = prevByName.get(normalizeAdapterName(name));
     if (!prev) continue;
 
-    const deltaTicks = Number(curr.timestamp100ns) - Number(prev.timestamp100ns);
+    const prevTs = toValidTimestamp100ns(prev.timestamp100ns);
+    const currTs = toValidTimestamp100ns(curr.timestamp100ns);
+    if (prevTs === null || currTs === null || currTs <= prevTs) continue;
+    const deltaTicks = currTs - prevTs;
     const deltaSec = deltaTicks / TICKS_PER_SECOND;
     if (!Number.isFinite(deltaSec) || deltaSec <= 0.05) continue;
 
-    const rxDelta = Math.max(0, Number(curr.rxBytes || 0) - Number(prev.rxBytes || 0));
-    const txDelta = Math.max(0, Number(curr.txBytes || 0) - Number(prev.txBytes || 0));
+    const rxDelta = Math.max(0, toFiniteCounter(curr.rxBytes) - toFiniteCounter(prev.rxBytes));
+    const txDelta = Math.max(0, toFiniteCounter(curr.txBytes) - toFiniteCounter(prev.txBytes));
     const rxRate = rxDelta / deltaSec;
     const txRate = txDelta / deltaSec;
 
@@ -436,28 +663,31 @@ export async function getStaticProfile() {
         ForEach-Object {
           $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
           if ($p -and $p.DriverDesc) {
-            $qw = $p.'HardwareInformation.qwMemorySize'
-            if ($null -ne $qw) {
-              try {
-                $bytesVal = if ($qw -is [byte[]] -and $qw.Length -ge 8) {
-                  [BitConverter]::ToInt64($qw, 0)
-                } else {
-                  [int64]$qw
-                }
-                if ($bytesVal -gt 0) {
-                  $regVramMap[$p.DriverDesc.Trim()] = $bytesVal
-                }
-              } catch {}
+            $descKey = ([string]$p.DriverDesc).Trim()
+            if ($descKey) {
+              $qw = $p.'HardwareInformation.qwMemorySize'
+              if ($null -ne $qw) {
+                try {
+                  $bytesVal = if ($qw -is [byte[]] -and $qw.Length -ge 8) {
+                    [BitConverter]::ToInt64($qw, 0)
+                  } else {
+                    [int64]$qw
+                  }
+                  if ($bytesVal -gt 0) {
+                    $regVramMap[$descKey] = $bytesVal
+                  }
+                } catch {}
+              }
             }
           }
         }
       $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
-        $gName = ($_.Name -as [string]).Trim()
-        $vram = if ($regVramMap.ContainsKey($gName)) { [int64]$regVramMap[$gName] } elseif ($_.AdapterRAM) { [int64]$_.AdapterRAM } else { 0 }
+        $gName = if ($null -ne $_.Name) { ([string]$_.Name).Trim() } else { '' }
+        $vram = if ($gName -and $regVramMap.ContainsKey($gName)) { [int64]$regVramMap[$gName] } elseif ($_.AdapterRAM) { [int64]$_.AdapterRAM } else { 0 }
         [PSCustomObject]@{
           name = $gName
           driverVersion = $_.DriverVersion
-          driverDate = if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { $null }
+          driverDate = if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } else { $null }
           vramBytes = $vram
           vendor = $_.AdapterCompatibility
         }
@@ -473,7 +703,7 @@ export async function getStaticProfile() {
         boardManufacturer = $board.Manufacturer
         boardProduct = $board.Product
         biosVersion = $bios.SMBIOSBIOSVersion
-        biosDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { $null }
+        biosDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } else { $null }
         hasBattery = ($batteries.Count -gt 0)
         gpus = $gpus
       } | ConvertTo-Json -Depth 4 -Compress
@@ -500,18 +730,29 @@ export async function getStaticProfile() {
       biosVersion: info.biosVersion || '',
       biosDate: info.biosDate || null,
       hasBattery: Boolean(info.hasBattery),
-      gpus: (Array.isArray(info.gpus) ? info.gpus : info.gpus ? [info.gpus] : []).sort(
-        (a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)
-      ),
+      gpus: (Array.isArray(info.gpus) ? info.gpus : info.gpus ? [info.gpus] : [])
+        .filter((g) => g && typeof g === 'object' && !Array.isArray(g))
+        .sort((a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)),
     };
 
     if (profile.gpus.length > 0) {
-      cachedHeavy.gpu.name = profile.gpus[0].name;
+      const primaryGpuName =
+        typeof profile.gpus[0]?.name === 'string' ? profile.gpus[0].name.trim() : '';
+      if (primaryGpuName) {
+        cachedHeavy.gpu.name = primaryGpuName;
+      }
       const hasNvidia = profile.gpus.some((g) => /nvidia/i.test(`${g.name || ''} ${g.vendor || ''}`));
-      if (!hasNvidia) nvidiaSmiAvailable = false;
+      if (!hasNvidia) {
+        nvidiaSmiAvailable = false;
+        nvidiaSmiCooldownUntil = Infinity;
+      }
     }
 
-    if (res.ok && res.data) {
+    const hasUsefulData =
+      res.ok &&
+      res.data &&
+      Boolean(info.osCaption || info.cpuName || (Array.isArray(info.gpus) && info.gpus.length > 0));
+    if (hasUsefulData) {
       cachedStaticProfile = profile;
     }
 
@@ -525,116 +766,225 @@ export async function getStaticProfile() {
   }
 }
 
-async function tryNvidiaSmi() {
-  if (nvidiaSmiAvailable === false) return null;
+function parseNullableMetric(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num === 0 ? 0 : num;
+}
+
+const NVIDIA_SMI_COOLDOWN_MS = 15_000;
+
+function markNvidiaSmiFailure(permanent = false) {
+  nvidiaSmiAvailable = false;
+  nvidiaSmiCooldownUntil = permanent ? Infinity : Date.now() + NVIDIA_SMI_COOLDOWN_MS;
+}
+
+async function tryNvidiaSmi(preferredGpuName = '') {
+  const now = Date.now();
+  if (
+    nvidiaSmiAvailable === false &&
+    (nvidiaSmiCooldownUntil === Infinity || now < nvidiaSmiCooldownUntil)
+  ) {
+    return null;
+  }
   const res = await runExe(
     'nvidia-smi',
     ['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu', '--format=csv,noheader,nounits'],
     { timeoutMs: 2500 }
   );
   if (!res.ok) {
-    if (res.code === 'ENOENT' || /\bENOENT\b/i.test(res.stderr || '')) {
-      nvidiaSmiAvailable = false;
-    }
+    const isMissingBinary = res.code === 'ENOENT' || /\bENOENT\b/i.test(res.stderr || '');
+    markNvidiaSmiFailure(isMissingBinary);
     return null;
   }
-  if (!res.stdout.trim()) return null;
-  const line = res.stdout.trim().split(/\r?\n/)[0];
-  const parts = line.split(',').map((p) => p.trim());
-  if (parts.length < 5) return null;
+  const lines = String(res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  if (lines.length === 0) {
+    markNvidiaSmiFailure(false);
+    return null;
+  }
+  const parsedRows = [];
+  for (const line of lines) {
+    const parts = line.split(',').map((p) => p.trim());
+    if (parts.length < 5) continue;
+    const name = parts.slice(0, parts.length - 4).join(', ').trim();
+    if (!name || /^nvidia-smi\b/i.test(name) || /\b(?:failed|error)\b/i.test(name)) continue;
+    const rawUtil = parseNullableMetric(parts[parts.length - 4]);
+    const utilizationPct = rawUtil === null ? null : Math.min(100, rawUtil);
+    const vramUsedMb = parseNullableMetric(parts[parts.length - 3]);
+    const vramTotalMb = parseNullableMetric(parts[parts.length - 2]);
+    const tempC = parseNullableMetric(parts[parts.length - 1]);
+    if (!((vramTotalMb !== null && vramTotalMb > 0) || utilizationPct !== null)) {
+      continue;
+    }
+    parsedRows.push({
+      name,
+      utilizationPct,
+      vramUsedMb,
+      vramTotalMb,
+      tempC,
+      source: 'nvidia-smi',
+    });
+  }
+  if (parsedRows.length === 0) {
+    markNvidiaSmiFailure(false);
+    return null;
+  }
+  const preferred = String(preferredGpuName || '').trim().toLowerCase();
+  const chosen =
+    (preferred && parsedRows.find((r) => r.name.toLowerCase().includes(preferred))) || parsedRows[0];
   nvidiaSmiAvailable = true;
-  return {
-    name: parts[0],
-    utilizationPct: Number.isFinite(Number(parts[1])) ? Number(parts[1]) : null,
-    vramUsedMb: Number.isFinite(Number(parts[2])) ? Number(parts[2]) : null,
-    vramTotalMb: Number.isFinite(Number(parts[3])) ? Number(parts[3]) : null,
-    tempC: Number.isFinite(Number(parts[4])) ? Number(parts[4]) : null,
-    source: 'nvidia-smi',
-  };
+  nvidiaSmiCooldownUntil = 0;
+  return chosen;
 }
 
-export async function refreshHeavyMetrics() {
-  if (heavyInFlight) return cachedHeavy;
+function hasMemoryDetailValues(detail) {
+  if (!detail || typeof detail !== 'object') return false;
+  return (
+    detail.cachedBytes !== null ||
+    detail.committedBytes !== null ||
+    detail.commitLimitBytes !== null
+  );
+}
+
+async function runSingleHeavyRefresh() {
   heavyInFlight = true;
+  const gen = workerGeneration;
 
   try {
     const profile = cachedStaticProfile ?? (await getStaticProfile());
+    if (gen !== workerGeneration) return cachedHeavy;
     const primaryGpu = profile?.gpus?.[0];
     if (profile?.gpus?.length > 0) {
       const hasNvidia = profile.gpus.some((g) => /nvidia/i.test(`${g.name || ''} ${g.vendor || ''}`));
-      if (!hasNvidia) nvidiaSmiAvailable = false;
+      if (!hasNvidia) {
+        nvidiaSmiAvailable = false;
+        nvidiaSmiCooldownUntil = Infinity;
+      }
     }
 
+    const inNvidiaCooldown =
+      nvidiaSmiAvailable === false &&
+      (nvidiaSmiCooldownUntil === Infinity || Date.now() < nvidiaSmiCooldownUntil);
     let nvResult = null;
     let psResult;
-    if (nvidiaSmiAvailable === false) {
+    let includeGpuFallback = true;
+    if (inNvidiaCooldown) {
+      includeGpuFallback = true;
       psResult = await queryTelemetryWorker(true, 12000);
     } else if (nvidiaSmiAvailable === true) {
+      includeGpuFallback = false;
       [nvResult, psResult] = await Promise.all([
-        tryNvidiaSmi(),
+        tryNvidiaSmi(primaryGpu?.name),
         queryTelemetryWorker(false, 12000),
       ]);
     } else {
-      nvResult = await tryNvidiaSmi();
-      psResult = await queryTelemetryWorker(!nvResult, 12000);
+      nvResult = await tryNvidiaSmi(primaryGpu?.name);
+      if (gen !== workerGeneration) return cachedHeavy;
+      includeGpuFallback = !nvResult;
+      psResult = await queryTelemetryWorker(includeGpuFallback, 12000);
     }
+
+    if (gen !== workerGeneration) return cachedHeavy;
 
     if (psResult.ok && psResult.data) {
       const d = psResult.data;
+      let effectiveGpuFallback = d.gpuFallback ?? null;
+      let clearedStaleGpu = false;
+      if (!nvResult && !includeGpuFallback) {
+        const fallbackResult = await queryTelemetryWorker(true, 12000);
+        if (gen !== workerGeneration) return cachedHeavy;
+        if (fallbackResult.ok && fallbackResult.data) {
+          effectiveGpuFallback = fallbackResult.data.gpuFallback ?? null;
+          includeGpuFallback = true;
+        } else {
+          clearedStaleGpu = true;
+        }
+      }
       const rawProcs = Array.isArray(d.processes) ? d.processes : d.processes ? [d.processes] : [];
       const processes = rawProcs.map((p) => ({
         ...p,
         isProtected:
-          Number(p.pid) <= 4 ||
-          Number(p.pid) === process.pid ||
+          isProtectedProcessId(p.pid) ||
           PROTECTED_PROCESS_NAMES.has(String(p.name || '').toLowerCase()),
       }));
       const rawVramTotalMb =
         primaryGpu?.vramBytes && primaryGpu.vramBytes > 0
           ? Math.round(primaryGpu.vramBytes / (1024 * 1024))
           : null;
-      const vramUsedMb = d.gpuFallback?.vramUsedMb ?? null;
+      const vramUsedMb = effectiveGpuFallback?.vramUsedMb ?? null;
       const nowIso = new Date().toISOString();
-      const diskIo = d.diskIoRaw
-        ? computeDiskIoRate(prevDiskIoRaw, d.diskIoRaw, nowIso)
-        : cachedHeavy.diskIo;
+
+      let diskIo = cachedHeavy.diskIo;
       if (d.diskIoRaw) {
-        prevDiskIoRaw = d.diskIoRaw;
+        const prevDiskTs = prevDiskIoRaw ? toValidTimestamp100ns(prevDiskIoRaw.timestamp100ns) : null;
+        const currDiskTs = toValidTimestamp100ns(d.diskIoRaw.timestamp100ns);
+        const diskDeltaSec =
+          prevDiskTs !== null && currDiskTs !== null
+            ? (currDiskTs - prevDiskTs) / TICKS_PER_SECOND
+            : null;
+        if (diskDeltaSec === null || !Number.isFinite(diskDeltaSec) || diskDeltaSec < 0 || diskDeltaSec > 0.05) {
+          diskIo = computeDiskIoRate(prevDiskIoRaw, d.diskIoRaw, nowIso);
+          prevDiskIoRaw = d.diskIoRaw;
+        }
       }
+
       const rawNetList = Array.isArray(d.networkIoRaw)
         ? d.networkIoRaw
         : d.networkIoRaw
           ? [d.networkIoRaw]
           : null;
-      const networkIo = rawNetList
-        ? computeNetworkIoRate(prevNetworkIoRaw, rawNetList, nowIso)
-        : cachedHeavy.networkIo;
+      let networkIo = cachedHeavy.networkIo;
       if (rawNetList) {
-        prevNetworkIoRaw = rawNetList;
+        if (!isShortDuplicateNetworkPoll(prevNetworkIoRaw, rawNetList)) {
+          networkIo = computeNetworkIoRate(prevNetworkIoRaw, rawNetList, nowIso);
+          prevNetworkIoRaw = rawNetList;
+        }
       }
+
+      const primaryGpuName = typeof primaryGpu?.name === 'string' ? primaryGpu.name.trim() : '';
+      const hasFreshGpu = Boolean(nvResult) || includeGpuFallback;
+      const nextGpu = nvResult
+        ? nvResult
+        : includeGpuFallback
+          ? {
+              name: primaryGpuName || 'Integrated / DirectX GPU',
+              utilizationPct: effectiveGpuFallback?.utilizationPct ?? null,
+              vramUsedMb,
+              vramTotalMb:
+                rawVramTotalMb && (vramUsedMb === null || rawVramTotalMb >= vramUsedMb)
+                  ? rawVramTotalMb
+                  : null,
+              tempC: null,
+              source: effectiveGpuFallback?.utilizationPct != null ? 'cim-gpu-counters' : 'wmi',
+            }
+          : clearedStaleGpu
+            ? {
+                name: primaryGpuName || cachedHeavy.gpu.name || 'Integrated / DirectX GPU',
+                utilizationPct: null,
+                vramUsedMb: null,
+                vramTotalMb: rawVramTotalMb,
+                tempC: null,
+                source: 'none',
+              }
+            : cachedHeavy.gpu;
 
       cachedHeavy = {
         updatedAt: nowIso,
+        gpuUpdatedAt: hasFreshGpu ? nowIso : clearedStaleGpu ? null : cachedHeavy.gpuUpdatedAt,
         processes,
         disks: Array.isArray(d.disks) ? d.disks : d.disks ? [d.disks] : [],
-        memoryDetail: d.memoryDetail ?? cachedHeavy.memoryDetail,
+        memoryDetail: hasMemoryDetailValues(d.memoryDetail)
+          ? d.memoryDetail
+          : cachedHeavy.memoryDetail,
         diskIo,
         networkIo,
-        gpu: nvResult ?? {
-          name: primaryGpu?.name ?? 'Integrated / DirectX GPU',
-          utilizationPct: d.gpuFallback?.utilizationPct ?? null,
-          vramUsedMb,
-          vramTotalMb:
-            rawVramTotalMb && (vramUsedMb === null || rawVramTotalMb >= vramUsedMb)
-              ? rawVramTotalMb
-              : null,
-          tempC: null,
-          source: d.gpuFallback?.utilizationPct != null ? 'cim-gpu-counters' : 'wmi',
-        },
+        gpu: nextGpu,
       };
     } else if (nvResult) {
       cachedHeavy.gpu = nvResult;
-      cachedHeavy.updatedAt = new Date().toISOString();
+      cachedHeavy.gpuUpdatedAt = new Date().toISOString();
     }
   } catch {
     // Preserve last known heavy telemetry on transient error
@@ -643,6 +993,32 @@ export async function refreshHeavyMetrics() {
   }
 
   return cachedHeavy;
+}
+
+export async function refreshHeavyMetrics({ forceFresh = false } = {}) {
+  if (heavyInFlightPromise) {
+    if (!forceFresh) return cachedHeavy;
+    if (!pendingFreshHeavyPromise) {
+      const waitGen = workerGeneration;
+      pendingFreshHeavyPromise = (async () => {
+        try {
+          await heavyInFlightPromise;
+          if (waitGen !== workerGeneration) return cachedHeavy;
+          return await refreshHeavyMetrics({ forceFresh: false });
+        } finally {
+          pendingFreshHeavyPromise = null;
+        }
+      })();
+    }
+    return pendingFreshHeavyPromise;
+  }
+  const runPromise = runSingleHeavyRefresh().finally(() => {
+    if (heavyInFlightPromise === runPromise) {
+      heavyInFlightPromise = null;
+    }
+  });
+  heavyInFlightPromise = runPromise;
+  return runPromise;
 }
 
 export function buildLiveTelemetrySnapshot() {
@@ -665,6 +1041,7 @@ export function buildLiveTelemetrySnapshot() {
       committedBytes: cachedHeavy.memoryDetail?.committedBytes ?? null,
     },
     gpu: cachedHeavy.gpu,
+    gpuUpdatedAt: cachedHeavy.gpuUpdatedAt,
     diskIo: cachedHeavy.diskIo,
     networkIo: cachedHeavy.networkIo,
     disks: cachedHeavy.disks,
@@ -673,39 +1050,178 @@ export function buildLiveTelemetrySnapshot() {
   };
 }
 
-export async function setProcessPriority(pid, priority) {
+function isProtectedProcessId(pid) {
   const numPid = Number(pid);
-  if (!Number.isInteger(numPid) || numPid <= 4 || numPid === process.pid) {
+  if (!Number.isInteger(numPid) || numPid <= 4) return true;
+  if (numPid === process.pid) return true;
+  if (Number.isInteger(process.ppid) && process.ppid > 0 && numPid === process.ppid) return true;
+  return false;
+}
+
+const PROTECTED_PS_LITERAL = Array.from(PROTECTED_PROCESS_NAMES)
+  .map((n) => `'${n}'`)
+  .join(',');
+
+const DOTNET_UNIX_EPOCH_TICKS = 621355968000000000n;
+const MAX_INT64 = 9223372036854775807n;
+
+function parseExpectedStartTimeTicks(value) {
+  if (value === undefined || value === null || value === '') return { provided: false, ticks: null };
+  if (typeof value === 'bigint') {
+    if (value <= 0n || value > MAX_INT64) return { provided: true, error: 'Invalid expectedStartTime.' };
+    return { provided: true, ticks: value.toString() };
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return { provided: false, ticks: null };
+    if (/^\d{17,19}$/.test(trimmed)) {
+      const ticks = BigInt(trimmed);
+      if (ticks <= 0n || ticks > MAX_INT64) return { provided: true, error: 'Invalid expectedStartTime.' };
+      return { provided: true, ticks: ticks.toString() };
+    }
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms) || ms < 0) return { provided: true, error: 'Invalid expectedStartTime.' };
+    const ticks = BigInt(Math.trunc(ms)) * 10000n + DOTNET_UNIX_EPOCH_TICKS;
+    if (ticks <= 0n || ticks > MAX_INT64) return { provided: true, error: 'Invalid expectedStartTime.' };
+    return { provided: true, ticks: ticks.toString() };
+  }
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    if (!Number.isFinite(ms) || ms < 0) return { provided: true, error: 'Invalid expectedStartTime.' };
+    const ticks = BigInt(Math.trunc(ms)) * 10000n + DOTNET_UNIX_EPOCH_TICKS;
+    return { provided: true, ticks: ticks.toString() };
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) return { provided: true, error: 'Invalid expectedStartTime.' };
+    const ticks = BigInt(Math.trunc(value)) * 10000n + DOTNET_UNIX_EPOCH_TICKS;
+    if (ticks <= 0n || ticks > MAX_INT64) return { provided: true, error: 'Invalid expectedStartTime.' };
+    return { provided: true, ticks: ticks.toString() };
+  }
+  return { provided: true, error: 'Invalid expectedStartTime.' };
+}
+
+/**
+ * Atomically lookup process, pin kernel handle + verify expected name/StartTime against PID reuse,
+ * enforce protected process list, and execute the supplied PowerShell action block.
+ */
+async function runProtectedProcessMutation(
+  numPid,
+  { protectedMessageVerb, actionScript, expectedName, expectedStartTime }
+) {
+  let normalizedExpectedName = null;
+  if (expectedName !== undefined && expectedName !== null) {
+    if (typeof expectedName !== 'string') {
+      return { ok: false, data: null, error: 'Invalid expectedName.' };
+    }
+    const trimmed = expectedName.replace(/\0/g, '').trim();
+    if (trimmed) normalizedExpectedName = trimmed;
+  }
+
+  const parsedStart = parseExpectedStartTimeTicks(expectedStartTime);
+  if (parsedStart.error) {
+    return { ok: false, data: null, error: parsedStart.error };
+  }
+
+  const expectedNamePs = normalizedExpectedName
+    ? `[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${Buffer.from(normalizedExpectedName, 'utf8').toString('base64')}'))`
+    : '$null';
+  const expectedTicksPs =
+    parsedStart.provided && parsedStart.ticks ? `[int64]${parsedStart.ticks}` : '$null';
+
+  const script = `
+    $protected = @(${PROTECTED_PS_LITERAL})
+    $expectedName = ${expectedNamePs}
+    $expectedStartTimeTicks = ${expectedTicksPs}
+    $p = $null
+    try {
+      try {
+        $p = Get-Process -Id ${numPid} -ErrorAction Stop
+      } catch {
+        [PSCustomObject]@{ ok = $false; error = 'Process not found.' } | ConvertTo-Json -Compress
+        exit 0
+      }
+      $initialName = [string]$p.ProcessName
+      if ($protected -contains $initialName.ToLowerInvariant()) {
+        [PSCustomObject]@{ ok = $false; protected = $true; name = $initialName; error = "Refused: \`"$initialName\`" is a ${protectedMessageVerb} Windows system process." } | ConvertTo-Json -Compress
+        exit 0
+      }
+      try {
+        # Pin the kernel process handle before verifying identity or mutating so intra-script PID reuse cannot target a new process.
+        $null = $p.Handle
+        $p.Refresh()
+        if ($p.HasExited -or $p.Id -ne ${numPid}) {
+          [PSCustomObject]@{ ok = $false; name = $initialName; error = 'Process exited before action.' } | ConvertTo-Json -Compress
+          exit 0
+        }
+        $procName = [string]$p.ProcessName
+        if (-not [string]::Equals($procName, $initialName, [System.StringComparison]::OrdinalIgnoreCase)) {
+          [PSCustomObject]@{ ok = $false; name = $procName; error = 'Process ID was reassigned before action.' } | ConvertTo-Json -Compress
+          exit 0
+        }
+        if ($null -ne $expectedName -and -not [string]::Equals($procName, $expectedName, [System.StringComparison]::OrdinalIgnoreCase)) {
+          [PSCustomObject]@{ ok = $false; name = $procName; error = 'Process name did not match expected process.' } | ConvertTo-Json -Compress
+          exit 0
+        }
+        if ($null -ne $expectedStartTimeTicks) {
+          $actualTicks = $p.StartTime.ToUniversalTime().Ticks
+          if ([math]::Abs([decimal]$actualTicks - [decimal]$expectedStartTimeTicks) -gt 10000000) {
+            [PSCustomObject]@{ ok = $false; name = $procName; error = 'Process start time did not match expected process.' } | ConvertTo-Json -Compress
+            exit 0
+          }
+        }
+        if ($protected -contains $procName.ToLowerInvariant()) {
+          [PSCustomObject]@{ ok = $false; protected = $true; name = $procName; error = "Refused: \`"$procName\`" is a ${protectedMessageVerb} Windows system process." } | ConvertTo-Json -Compress
+          exit 0
+        }
+      } catch {
+        [PSCustomObject]@{ ok = $false; name = $initialName; error = $_.Exception.Message } | ConvertTo-Json -Compress
+        exit 0
+      }
+      ${actionScript}
+    } finally {
+      if ($null -ne $p) { $p.Dispose() }
+    }
+  `;
+  return runPowerShellJson(script, { timeoutMs: 6000 });
+}
+
+export async function setProcessPriority(pid, priority, opts = {}) {
+  const numPid = Number(pid);
+  if (isProtectedProcessId(numPid)) {
     return { ok: false, error: 'Refused: invalid or protected process ID.' };
   }
-  if (!ALLOWED_PRIORITIES.has(priority)) {
-    return { ok: false, error: `Invalid priority "${priority}".` };
+  if (typeof priority !== 'string' || !ALLOWED_PRIORITIES.has(priority)) {
+    const label = typeof priority === 'string' ? priority : typeof priority;
+    return { ok: false, error: `Invalid priority "${label}".` };
   }
+  const { expectedName, expectedStartTime } = opts && typeof opts === 'object' ? opts : {};
 
-  const infoRes = await runPowerShellJson(
-    `$p = Get-Process -Id ${numPid} -ErrorAction Stop; [PSCustomObject]@{ name = $p.ProcessName; priority = $p.PriorityClass.ToString() } | ConvertTo-Json -Compress`,
-    { timeoutMs: 6000 }
-  );
-  if (!infoRes.ok || !infoRes.data) {
-    return { ok: false, error: infoRes.error || 'Process not found.' };
+  const res = await runProtectedProcessMutation(numPid, {
+    protectedMessageVerb: 'protected',
+    expectedName,
+    expectedStartTime,
+    actionScript: `
+      $prevPrio = if ($null -ne $p.PriorityClass) { $p.PriorityClass.ToString() } else { 'Unknown' }
+      try {
+        $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::${priority}
+        [PSCustomObject]@{ ok = $true; name = $procName; previous = $prevPrio } | ConvertTo-Json -Compress
+      } catch {
+        [PSCustomObject]@{ ok = $false; name = $procName; error = $_.Exception.Message } | ConvertTo-Json -Compress
+      }
+    `,
+  });
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Unable to change process priority.' };
   }
-
-  const procName = String(infoRes.data.name || '');
-  if (PROTECTED_PROCESS_NAMES.has(procName.toLowerCase())) {
-    return { ok: false, error: `Refused: "${procName}" is a protected Windows system process.` };
-  }
-
-  const prevPriority = infoRes.data.priority;
-  const setRes = await runPowerShell(
-    `$p = Get-Process -Id ${numPid} -ErrorAction Stop; $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::${priority}`,
-    { timeoutMs: 6000 }
-  );
-  if (!setRes.ok) {
+  if (!res.data.ok) {
     return {
       ok: false,
-      error: setRes.stderr || 'Unable to change process priority (may require Administrator rights).',
+      error: res.data.error || 'Unable to change process priority (may require Administrator rights).',
     };
   }
+
+  const procName = String(res.data.name || '');
+  const prevPriority = String(res.data.previous || 'Unknown');
 
   await appendAuditEntry({
     category: 'process',
@@ -720,31 +1236,37 @@ export async function setProcessPriority(pid, priority) {
   return { ok: true, pid: numPid, name: procName, previous: prevPriority, priority };
 }
 
-export async function endProcessSafely(pid) {
+export async function endProcessSafely(pid, opts = {}) {
   const numPid = Number(pid);
-  if (!Number.isInteger(numPid) || numPid <= 4 || numPid === process.pid) {
+  if (isProtectedProcessId(numPid)) {
     return { ok: false, error: 'Refused: cannot terminate protected or DGC_RigPulse process.' };
   }
+  const { expectedName, expectedStartTime } = opts && typeof opts === 'object' ? opts : {};
 
-  const infoRes = await runPowerShellJson(
-    `$p = Get-Process -Id ${numPid} -ErrorAction Stop; [PSCustomObject]@{ name = $p.ProcessName } | ConvertTo-Json -Compress`,
-    { timeoutMs: 6000 }
-  );
-  if (!infoRes.ok || !infoRes.data) {
-    return { ok: false, error: infoRes.error || 'Process not found.' };
-  }
-
-  const procName = String(infoRes.data.name || '');
-  if (PROTECTED_PROCESS_NAMES.has(procName.toLowerCase())) {
-    return { ok: false, error: `Refused: "${procName}" is a critical Windows system process.` };
-  }
-
-  const stopRes = await runPowerShell(`Stop-Process -Id ${numPid} -Force -ErrorAction Stop`, {
-    timeoutMs: 6000,
+  const res = await runProtectedProcessMutation(numPid, {
+    protectedMessageVerb: 'critical',
+    expectedName,
+    expectedStartTime,
+    actionScript: `
+      try {
+        $p.Kill()
+        [PSCustomObject]@{ ok = $true; name = $procName } | ConvertTo-Json -Compress
+      } catch {
+        [PSCustomObject]@{ ok = $false; name = $procName; error = $_.Exception.Message } | ConvertTo-Json -Compress
+      }
+    `,
   });
-  if (!stopRes.ok) {
-    return { ok: false, error: stopRes.stderr || 'Failed to stop process (elevation may be required).' };
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Failed to stop process.' };
   }
+  if (!res.data.ok) {
+    return {
+      ok: false,
+      error: res.data.error || 'Failed to stop process (elevation may be required).',
+    };
+  }
+
+  const procName = String(res.data.name || '');
 
   await appendAuditEntry({
     category: 'process',

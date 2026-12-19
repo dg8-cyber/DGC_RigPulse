@@ -29,6 +29,9 @@ namespace DGC_RigPulseLauncher
         [STAThread]
         private static void Main()
         {
+            // Harden DLL search order before any non-KnownDLL P/Invoke (e.g., userenv.dll) loads
+            try { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); } catch { }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -57,11 +60,12 @@ namespace DGC_RigPulseLauncher
                 return;
             }
 
-            string nodeExe = FindNodeExe(rootDir);
+            bool launcherElevated = IsCurrentProcessElevated();
+            string nodeExe = FindNodeExe(rootDir, launcherElevated);
             if (nodeExe == null)
             {
                 MessageBox.Show(
-                    "Node.js runtime (runtime\\node.exe or system node.exe) was not found.\nDownload the self-contained DGC_RigPulse release or install Node.js 22+ from https://nodejs.org.",
+                    "Node.js runtime (runtime\\node.exe or system node.exe) was not found.\nDownload the self-contained DGC_RigPulse release or install Node.js 20+ from https://nodejs.org.",
                     "DGC_RigPulse",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
@@ -75,7 +79,6 @@ namespace DGC_RigPulseLauncher
                 string sessionToken = null;
                 string bootstrapNonce = null;
                 string expectedVersion = ReadPackageVersion(rootDir);
-                bool launcherElevated = IsCurrentProcessElevated();
                 string runtimeStatePath = GetProtectedRuntimeFilePath(rootDir, launcherElevated);
 
                 using (Mutex initMutex = new Mutex(false, @"Local\DGC_RigPulse_Launcher_Init"))
@@ -104,41 +107,27 @@ namespace DGC_RigPulseLauncher
                         }
 
                         HealthInfo health = null;
-                        RuntimeState savedState = TryLoadRuntimeState(runtimeStatePath);
+                        RuntimeState savedState = TryLoadRuntimeState(runtimeStatePath, launcherElevated);
 
-                        // 1. Check if this install's verified DGC_RigPulse server is already running
-                        for (int p = BasePort; p <= MaxPort; p++)
+                        // 1. Probe only the saved runtime port for this install's verified DGC_RigPulse server
+                        if (savedState != null &&
+                            savedState.Port >= BasePort &&
+                            savedState.Port <= MaxPort &&
+                            savedState.Pid > 0 &&
+                            PathsEqual(savedState.RootDir, rootDir) &&
+                            IsValidHexToken(savedState.Token))
                         {
-                            HealthInfo probe = ProbeHealth(p);
-                            if (probe != null && probe.IsRigPulse)
+                            HealthInfo probe = ProbeHealth(savedState.Port);
+                            if (probe != null &&
+                                probe.IsRigPulse &&
+                                probe.Pid == savedState.Pid &&
+                                !string.IsNullOrEmpty(probe.RootDir) &&
+                                PathsEqual(probe.RootDir, rootDir) &&
+                                IsVerifiedNodeProcess(probe.Pid, nodeExe, savedState.Port, launcherElevated && probe.IsAdmin))
                             {
-                                // Require non-empty exact-match rootDir and a valid PID (blocks port-squatting spoofing)
-                                if (string.IsNullOrEmpty(probe.RootDir) || !PathsEqual(probe.RootDir, rootDir) || probe.Pid <= 0)
-                                {
-                                    continue;
-                                }
-                                if (!IsVerifiedNodeProcess(probe.Pid, nodeExe))
-                                {
-                                    continue;
-                                }
-                                // When running elevated, only trust an existing server recorded in our Admin-only runtime state
-                                bool matchesSaved =
-                                    savedState != null &&
-                                    savedState.Port == p &&
-                                    savedState.Pid == probe.Pid &&
-                                    PathsEqual(savedState.RootDir, rootDir) &&
-                                    IsValidHexToken(savedState.Token);
-                                if (launcherElevated && !matchesSaved)
-                                {
-                                    continue;
-                                }
-                                selectedPort = p;
+                                selectedPort = savedState.Port;
                                 health = probe;
-                                if (matchesSaved)
-                                {
-                                    sessionToken = savedState.Token;
-                                }
-                                break;
+                                sessionToken = savedState.Token;
                             }
                         }
 
@@ -155,7 +144,7 @@ namespace DGC_RigPulseLauncher
 
                             if (!health.IsAdmin || staleServer || missingToken)
                             {
-                                TryStopVerifiedNodeProcess(health.Pid, nodeExe);
+                                TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, false);
                                 Thread.Sleep(400);
                                 health = null;
                                 sessionToken = null;
@@ -170,7 +159,7 @@ namespace DGC_RigPulseLauncher
                                 bootstrapNonce = RequestBootstrapNonce(selectedPort, sessionToken);
                                 if (string.IsNullOrEmpty(bootstrapNonce))
                                 {
-                                    TryStopVerifiedNodeProcess(health.Pid, nodeExe);
+                                    TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, launcherElevated);
                                     Thread.Sleep(400);
                                     health = null;
                                     sessionToken = null;
@@ -212,6 +201,65 @@ namespace DGC_RigPulseLauncher
                                 CreateNoWindow = true,
                                 WindowStyle = ProcessWindowStyle.Hidden
                             };
+                            // Scrub dangerous inherited Node/OpenSSL/proxy/PowerShell/RigPulse override env vars before launching node.exe
+                            string[] scrubVars =
+                            {
+                                "NODE_OPTIONS",
+                                "NODE_PATH",
+                                "NODE_EXTRA_CA_CERTS",
+                                "NODE_ICU_DATA",
+                                "NODE_TLS_REJECT_UNAUTHORIZED",
+                                "NODE_USE_ENV_PROXY",
+                                "NODE_REPL_EXTERNAL_MODULE",
+                                "NODE_V8_COVERAGE",
+                                "NODE_REDIRECT_WARNINGS",
+                                "NODE_COMPILE_CACHE",
+                                "NODE_COMPILE_CACHE_PORTABLE",
+                                "NODE_PRESERVE_SYMLINKS",
+                                "NODE_PRESERVE_SYMLINKS_MAIN",
+                                "NODE_DISABLE_COLORS",
+                                "COR_ENABLE_PROFILING",
+                                "COR_PROFILER",
+                                "COR_PROFILER_PATH",
+                                "COR_PROFILER_PATH_32",
+                                "COR_PROFILER_PATH_64",
+                                "CORECLR_ENABLE_PROFILING",
+                                "CORECLR_PROFILER",
+                                "CORECLR_PROFILER_PATH",
+                                "HTTP_PROXY",
+                                "HTTPS_PROXY",
+                                "ALL_PROXY",
+                                "NO_PROXY",
+                                "SSL_CERT_FILE",
+                                "SSL_CERT_DIR",
+                                "OPENSSL_CONF",
+                                "OPENSSL_MODULES",
+                                "OPENSSL_ENGINES",
+                                "PSModulePath",
+                                "DGC_RIGPULSE_ADMIN_DIR",
+                                "DGC_RIGPULSE_DATA_DIR",
+                                "RIGPULSE_DATA_DIR",
+                                "RIGPULSE_UPDATE_REPO",
+                                "RIGPULSE_DEV"
+                            };
+                            for (int i = 0; i < scrubVars.Length; i++)
+                            {
+                                if (psi.EnvironmentVariables.ContainsKey(scrubVars[i]))
+                                {
+                                    psi.EnvironmentVariables.Remove(scrubVars[i]);
+                                }
+                            }
+                            string commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                            if (!string.IsNullOrEmpty(commonAppData))
+                            {
+                                psi.EnvironmentVariables["ProgramData"] = commonAppData;
+                            }
+                            string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                            if (!string.IsNullOrEmpty(windowsDir))
+                            {
+                                psi.EnvironmentVariables["SystemRoot"] = windowsDir;
+                                psi.EnvironmentVariables["WINDIR"] = windowsDir;
+                            }
                             psi.EnvironmentVariables["RIGPULSE_PORT"] = selectedPort.ToString();
                             // Server auto-exits 6s after the last DGC_RigPulse window closes
                             psi.EnvironmentVariables["RIGPULSE_AUTO_EXIT"] = "1";
@@ -286,40 +334,126 @@ namespace DGC_RigPulseLauncher
 
         private static string FindProjectRoot(string startDir)
         {
-            string dir = startDir;
+            string dir = NormalizeDirPath(startDir);
             for (int i = 0; i < 4 && !string.IsNullOrEmpty(dir); i++)
             {
                 if (File.Exists(Path.Combine(dir, "server", "index.mjs")))
                 {
                     return dir;
                 }
-                DirectoryInfo parent = Directory.GetParent(dir.TrimEnd('\\', '/'));
-                dir = parent != null ? parent.FullName : null;
+                string root = NormalizeDirPath(Path.GetPathRoot(dir));
+                if (string.Equals(dir, root, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+                DirectoryInfo parent = Directory.GetParent(dir);
+                if (parent == null)
+                {
+                    break;
+                }
+                dir = NormalizeDirPath(parent.FullName);
             }
             return null;
         }
 
-        private static string FindNodeExe(string rootDir)
+        private static bool IsStrictDriveAbsolutePath(string p)
+        {
+            return !string.IsNullOrEmpty(p) && Regex.IsMatch(p, @"^[A-Za-z]:\\");
+        }
+
+        private static bool IsPathUnderDirectory(string candidatePath, string trustedDir)
+        {
+            if (string.IsNullOrEmpty(candidatePath) || string.IsNullOrEmpty(trustedDir)) return false;
+            string normCandidate = NormalizeDirPath(candidatePath);
+            string normTrusted = NormalizeDirPath(trustedDir);
+            if (!IsStrictDriveAbsolutePath(normCandidate) || !IsStrictDriveAbsolutePath(normTrusted)) return false;
+            return string.Equals(normCandidate, normTrusted, StringComparison.OrdinalIgnoreCase) ||
+                   normCandidate.StartsWith(normTrusted + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsTrustedElevatedNodePath(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath)) return false;
+            string[] trustedRoots =
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+            };
+            for (int i = 0; i < trustedRoots.Length; i++)
+            {
+                if (IsPathUnderDirectory(fullPath, trustedRoots[i]))
+                {
+                    return true;
+                }
+            }
+            // Only allow a direct child of System32 (never subdirectories such as System32\Tasks or System32\spool\drivers\color)
+            string sys32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            if (!string.IsNullOrEmpty(sys32))
+            {
+                string parentDir = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(parentDir) &&
+                    IsStrictDriveAbsolutePath(parentDir) &&
+                    IsStrictDriveAbsolutePath(sys32) &&
+                    string.Equals(NormalizeDirPath(parentDir), NormalizeDirPath(sys32), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string FindNodeExe(string rootDir, bool elevated)
         {
             // 1. Prefer bundled zero-prerequisite Node.js runtime inside release packages
             string bundled = Path.Combine(rootDir, "runtime", "node.exe");
             if (File.Exists(bundled)) return bundled;
 
-            // 2. Check PATH before hardcoded install locations
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string[] systemCandidates =
+            {
+                !string.IsNullOrEmpty(programFiles) ? Path.Combine(programFiles, @"nodejs\node.exe") : @"C:\Program Files\nodejs\node.exe",
+                !string.IsNullOrEmpty(programFilesX86) ? Path.Combine(programFilesX86, @"nodejs\node.exe") : @"C:\Program Files (x86)\nodejs\node.exe"
+            };
+
+            // 2. When elevated, prefer trusted Program Files installs before scanning PATH
+            if (elevated)
+            {
+                foreach (string sysPath in systemCandidates)
+                {
+                    if (File.Exists(sysPath)) return sysPath;
+                }
+            }
+
+            // 3. Check strict drive-absolute PATH entries (when elevated, restrict to ProgramFiles/ProgramFiles(x86)/System32)
             string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
             foreach (string segment in pathEnv.Split(';'))
             {
                 string trimmed = segment.Trim().Trim('"');
-                if (string.IsNullOrEmpty(trimmed)) continue;
-                string full = Path.Combine(trimmed, "node.exe");
-                if (File.Exists(full)) return full;
+                if (!IsStrictDriveAbsolutePath(trimmed)) continue;
+                try
+                {
+                    string full = Path.GetFullPath(Path.Combine(trimmed, "node.exe"));
+                    if (!IsStrictDriveAbsolutePath(full)) continue;
+                    if (elevated && !IsTrustedElevatedNodePath(full)) continue;
+                    if (File.Exists(full)) return full;
+                }
+                catch
+                {
+                    // ignore malformed PATH entries
+                }
             }
 
-            // 3. Hardcoded standard Node.js install paths
+            if (elevated)
+            {
+                return null;
+            }
+
+            // 4. Hardcoded standard Node.js install paths (non-elevated only includes LocalAppData)
             string[] candidates =
             {
-                @"C:\Program Files\nodejs\node.exe",
-                @"C:\Program Files (x86)\nodejs\node.exe",
+                systemCandidates[0],
+                systemCandidates[1],
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\nodejs\node.exe")
             };
 
@@ -333,33 +467,48 @@ namespace DGC_RigPulseLauncher
 
         private static string FindChromiumAppBrowser()
         {
-            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string shellLocalApp = TryGetShellUserLocalAppData();
+            string localApp = !string.IsNullOrEmpty(shellLocalApp)
+                ? shellLocalApp
+                : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+            string pf = !string.IsNullOrEmpty(programFiles) ? programFiles : @"C:\Program Files";
+            string pf86 = !string.IsNullOrEmpty(programFilesX86) ? programFilesX86 : @"C:\Program Files (x86)";
+
             string[] candidates =
             {
-                @"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-                Path.Combine(localApp, @"Google\Chrome\Application\chrome.exe"),
-                @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-                @"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-                Path.Combine(localApp, @"BraveSoftware\Brave-Browser\Application\brave.exe")
+                Path.Combine(pf, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe"),
+                !string.IsNullOrEmpty(localApp) ? Path.Combine(localApp, @"Google\Chrome\Application\chrome.exe") : null,
+                Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(pf, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(pf, @"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                !string.IsNullOrEmpty(localApp) ? Path.Combine(localApp, @"BraveSoftware\Brave-Browser\Application\brave.exe") : null
             };
 
             foreach (string path in candidates)
             {
-                if (File.Exists(path)) return path;
+                if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
             }
             return null;
         }
 
-        private static bool IsDirectoryWritable(string dirPath)
+        private static bool IsDirectoryWritable(string dirPath, bool createIfMissing)
         {
+            string probeFile = null;
             try
             {
-                Directory.CreateDirectory(dirPath);
-                string probeFile = Path.Combine(dirPath, ".write-probe-" + Process.GetCurrentProcess().Id + ".tmp");
-                File.WriteAllText(probeFile, "");
-                File.Delete(probeFile);
+                if (!Directory.Exists(dirPath))
+                {
+                    if (!createIfMissing) return false;
+                    Directory.CreateDirectory(dirPath);
+                }
+                probeFile = Path.Combine(dirPath, ".write-probe-" + GenerateSessionToken().Substring(0, 16) + ".tmp");
+                using (var fs = new FileStream(probeFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
+                {
+                }
                 return true;
             }
             catch
@@ -368,16 +517,51 @@ namespace DGC_RigPulseLauncher
             }
         }
 
-        private static string ResolveAppProfileDir(string rootDir)
+        private static bool IsProtectedInstallDir(string rootDir)
         {
-            if (File.Exists(Path.Combine(rootDir, "portable.txt")))
+            if (string.IsNullOrEmpty(rootDir)) return true;
+            if (File.Exists(Path.Combine(rootDir, "unins000.exe")) ||
+                File.Exists(Path.Combine(rootDir, "unins000.dat")))
             {
-                string portableDir = Path.Combine(rootDir, "data", "app-profile");
-                if (IsDirectoryWritable(portableDir))
+                return true;
+            }
+            string[] protectedRoots =
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows)
+            };
+            for (int i = 0; i < protectedRoots.Length; i++)
+            {
+                if (IsPathUnderDirectory(rootDir, protectedRoots[i]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string ResolveAppProfileDir(string rootDir, bool elevated)
+        {
+            string portableMarker = Path.Combine(rootDir, "portable.txt");
+            if (File.Exists(portableMarker) &&
+                !IsReparsePoint(portableMarker) &&
+                !(elevated && IsProtectedInstallDir(rootDir)))
+            {
+                string dataDir = Path.Combine(rootDir, "data");
+                string portableDir = Path.Combine(dataDir, "app-profile");
+                // While elevated, avoid creating app-profile as Admin; probe existing data dir or rootDir instead
+                string probeDir = elevated
+                    ? (Directory.Exists(dataDir) ? dataDir : rootDir)
+                    : portableDir;
+                if (!((Directory.Exists(portableDir) || File.Exists(portableDir)) && IsReparsePoint(portableDir)) &&
+                    !HasReparsePointInExistingChain(probeDir) &&
+                    IsDirectoryWritable(probeDir, !elevated))
                 {
                     return portableDir;
                 }
-                return Path.Combine(Path.GetTempPath(), "DGC_RigPulse", "app-profile-" + Process.GetCurrentProcess().Id);
             }
 
             string shellLocalApp = TryGetShellUserLocalAppData();
@@ -414,7 +598,7 @@ namespace DGC_RigPulseLauncher
 
             if (browserExe != null)
             {
-                string profileDir = ResolveAppProfileDir(rootDir);
+                string profileDir = ResolveAppProfileDir(rootDir, elevated);
                 if (!elevated)
                 {
                     try { Directory.CreateDirectory(profileDir); } catch { }
@@ -477,6 +661,7 @@ namespace DGC_RigPulseLauncher
             try
             {
                 listener = new TcpListener(IPAddress.Loopback, port);
+                listener.ExclusiveAddressUse = true;
                 listener.Start();
                 return true;
             }
@@ -563,6 +748,34 @@ namespace DGC_RigPulseLauncher
             return sb.ToString();
         }
 
+        private static string ReadBoundedString(Stream stream, int maxBytes, int totalTimeoutMs)
+        {
+            if (stream == null || maxBytes <= 0 || totalTimeoutMs <= 0) return "";
+            var sw = Stopwatch.StartNew();
+            using (var ms = new MemoryStream())
+            {
+                byte[] buf = new byte[2048];
+                int total = 0;
+                while (total < maxBytes)
+                {
+                    long elapsed = sw.ElapsedMilliseconds;
+                    if (elapsed >= totalTimeoutMs) break;
+                    int remaining = (int)Math.Min(int.MaxValue, totalTimeoutMs - elapsed);
+                    if (remaining <= 0) break;
+                    if (stream.CanTimeout)
+                    {
+                        try { stream.ReadTimeout = remaining; } catch { }
+                    }
+                    int toRead = Math.Min(buf.Length, maxBytes - total);
+                    int n = stream.Read(buf, 0, toRead);
+                    if (n <= 0) break;
+                    ms.Write(buf, 0, n);
+                    total += n;
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+
         private static HealthInfo ProbeHealth(int port)
         {
             try
@@ -579,17 +792,21 @@ namespace DGC_RigPulseLauncher
 
                 var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/health");
                 req.Method = "GET";
-                req.Timeout = 700;
-                req.ReadWriteTimeout = 700;
+                req.AllowAutoRedirect = false;
+                req.KeepAlive = false;
+                req.Proxy = null;
+                req.Timeout = 400;
+                req.ReadWriteTimeout = 400;
                 using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var reader = new StreamReader(resp.GetResponseStream()))
+                using (var stream = resp.GetResponseStream())
                 {
-                    string body = reader.ReadToEnd();
-                    if (!body.Contains("\"service\":\"dgc_rigpulse\"") && !body.Contains("\"service\":\"rigpulse\"")) return null;
+                    if ((int)resp.StatusCode != 200) return null;
+                    string body = ReadBoundedString(stream, 16384, 500);
+                    if (!Regex.IsMatch(body, "\"service\"\\s*:\\s*\"(?:dgc_)?rigpulse\"")) return null;
                     int pid = 0;
-                    Match m = Regex.Match(body, "\"pid\":(\\d+)");
+                    Match m = Regex.Match(body, "\"pid\"\\s*:\\s*(\\d+)");
                     if (m.Success) int.TryParse(m.Groups[1].Value, out pid);
-                    bool isAdmin = body.Contains("\"isAdmin\":true");
+                    bool isAdmin = Regex.IsMatch(body, "\"isAdmin\"\\s*:\\s*true");
                     string version = ExtractJsonString(body, "version");
                     string rootDir = ExtractJsonString(body, "rootDir");
                     return new HealthInfo
@@ -681,6 +898,9 @@ namespace DGC_RigPulseLauncher
             {
                 var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/session/nonce");
                 req.Method = "POST";
+                req.AllowAutoRedirect = false;
+                req.KeepAlive = false;
+                req.Proxy = null;
                 req.ContentType = "application/json";
                 req.Headers["X-RigPulse-Token"] = sessionToken;
                 req.Timeout = 1500;
@@ -692,9 +912,10 @@ namespace DGC_RigPulseLauncher
                     reqStream.Write(payload, 0, payload.Length);
                 }
                 using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var reader = new StreamReader(resp.GetResponseStream()))
+                using (var stream = resp.GetResponseStream())
                 {
-                    string body = reader.ReadToEnd();
+                    if ((int)resp.StatusCode != 200) return null;
+                    string body = ReadBoundedString(stream, 16384, 1500);
                     string nonce = ExtractJsonString(body, "nonce");
                     return IsValidHexToken(nonce) ? nonce : null;
                 }
@@ -705,27 +926,229 @@ namespace DGC_RigPulseLauncher
             }
         }
 
+        private static bool IsTrustedAdminSid(SecurityIdentifier sid)
+        {
+            if (sid == null) return false;
+            return sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+                   sid.IsWellKnown(WellKnownSidType.LocalSystemSid);
+        }
+
+        private static bool HasOnlyTrustedAdminWriteAccess(RawSecurityDescriptor sd)
+        {
+            if (sd == null || sd.DiscretionaryAcl == null) return false;
+            const int WRITE_RIGHTS_MASK =
+                (int)(FileSystemRights.WriteData |
+                      FileSystemRights.AppendData |
+                      FileSystemRights.WriteExtendedAttributes |
+                      FileSystemRights.WriteAttributes |
+                      FileSystemRights.Delete |
+                      FileSystemRights.DeleteSubdirectoriesAndFiles |
+                      FileSystemRights.ChangePermissions |
+                      FileSystemRights.TakeOwnership |
+                      FileSystemRights.FullControl);
+
+            foreach (GenericAce ace in sd.DiscretionaryAcl)
+            {
+                CommonAce commonAce = ace as CommonAce;
+                if (commonAce == null) return false;
+                if (commonAce.AceType == AceType.AccessAllowed &&
+                    (commonAce.AccessMask & WRITE_RIGHTS_MASK) != 0 &&
+                    !IsTrustedAdminSid(commonAce.SecurityIdentifier))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static void VerifyHandleSecurity(string path, bool isDirectory, bool requireAdminOwner, bool requireStrictDacl, bool applyAdminAcl, bool requireSingleLink)
+        {
+            uint access = READ_CONTROL;
+            if (applyAdminAcl)
+            {
+                access |= WRITE_DAC | WRITE_OWNER;
+            }
+            uint flags = FILE_FLAG_OPEN_REPARSE_POINT;
+            if (isDirectory)
+            {
+                flags |= FILE_FLAG_BACKUP_SEMANTICS;
+            }
+
+            IntPtr handle = CreateFileW(
+                path,
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                flags,
+                IntPtr.Zero);
+
+            if (handle == IntPtr.Zero || handle == INVALID_HANDLE_VALUE)
+            {
+                throw new IOException("Unable to open path safely: " + path);
+            }
+
+            IntPtr pSd = IntPtr.Zero;
+            try
+            {
+                BY_HANDLE_FILE_INFORMATION info;
+                if (!GetFileInformationByHandle(handle, out info))
+                {
+                    throw new IOException("Unable to inspect handle attributes: " + path);
+                }
+                if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                {
+                    throw new IOException("Refusing reparse point: " + path);
+                }
+                bool handleIsDir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                if (handleIsDir != isDirectory)
+                {
+                    throw new IOException("Unexpected filesystem object type: " + path);
+                }
+                if (requireSingleLink && !isDirectory && info.nNumberOfLinks != 1)
+                {
+                    throw new IOException("Refusing hardlinked file (nlink=" + info.nNumberOfLinks + "): " + path);
+                }
+
+                if (requireAdminOwner || requireStrictDacl)
+                {
+                    IntPtr pOwner;
+                    IntPtr pGroup;
+                    IntPtr pDacl;
+                    IntPtr pSacl;
+                    uint secErr = GetSecurityInfo(
+                        handle,
+                        SE_FILE_OBJECT,
+                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        out pOwner,
+                        out pGroup,
+                        out pDacl,
+                        out pSacl,
+                        out pSd);
+                    if (secErr != 0 || pSd == IntPtr.Zero || pOwner == IntPtr.Zero)
+                    {
+                        throw new IOException("Unable to read security descriptor: " + path);
+                    }
+
+                    uint sdLen = GetSecurityDescriptorLength(pSd);
+                    if (sdLen == 0)
+                    {
+                        throw new IOException("Empty security descriptor: " + path);
+                    }
+                    byte[] sdBytes = new byte[sdLen];
+                    Marshal.Copy(pSd, sdBytes, 0, (int)sdLen);
+                    RawSecurityDescriptor rsd = new RawSecurityDescriptor(sdBytes, 0);
+
+                    if (requireAdminOwner && !IsTrustedAdminSid(rsd.Owner))
+                    {
+                        throw new IOException("Refusing untrusted owner on protected path: " + path);
+                    }
+                    if (requireStrictDacl && !HasOnlyTrustedAdminWriteAccess(rsd))
+                    {
+                        throw new IOException("Refusing permissive write ACE on protected path: " + path);
+                    }
+                }
+
+                if (applyAdminAcl)
+                {
+                    var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                    var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                    byte[] ownerBytes = new byte[adminsSid.BinaryLength];
+                    adminsSid.GetBinaryForm(ownerBytes, 0);
+
+                    AceFlags aceFlags = isDirectory
+                        ? (AceFlags.ContainerInherit | AceFlags.ObjectInherit)
+                        : AceFlags.None;
+                    var dacl = new RawAcl(2, 2);
+                    dacl.InsertAce(0, new CommonAce(aceFlags, AceQualifier.AccessAllowed, (int)FileSystemRights.FullControl, adminsSid, false, null));
+                    dacl.InsertAce(1, new CommonAce(aceFlags, AceQualifier.AccessAllowed, (int)FileSystemRights.FullControl, systemSid, false, null));
+                    byte[] daclBytes = new byte[dacl.BinaryLength];
+                    dacl.GetBinaryForm(daclBytes, 0);
+
+                    uint setErr = SetSecurityInfo(
+                        handle,
+                        SE_FILE_OBJECT,
+                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                        ownerBytes,
+                        IntPtr.Zero,
+                        daclBytes,
+                        IntPtr.Zero);
+                    if (setErr != 0)
+                    {
+                        throw new IOException("Failed to apply admin-only ACL by handle (" + setErr + "): " + path);
+                    }
+                }
+            }
+            finally
+            {
+                if (pSd != IntPtr.Zero) LocalFree(pSd);
+                CloseHandle(handle);
+            }
+        }
+
         private static void ApplyAdminOnlyDirectoryAcl(string dirPath)
         {
-            var security = new DirectorySecurity();
-            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            security.SetOwner(adminsSid);
-            security.SetAccessRuleProtection(true, false);
-            var flags = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-            security.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, flags, PropagationFlags.None, AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, flags, PropagationFlags.None, AccessControlType.Allow));
-            Directory.SetAccessControl(dirPath, security);
+            VerifyHandleSecurity(dirPath, true, true, false, true, false);
+        }
+
+        private static bool IsReparsePoint(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+
+        private static bool HasReparsePointInExistingChain(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string full;
+            try
+            {
+                full = Path.GetFullPath(path);
+            }
+            catch
+            {
+                return true;
+            }
+            string root = NormalizeDirPath(Path.GetPathRoot(full));
+            string current = NormalizeDirPath(full);
+            while (!string.IsNullOrEmpty(current) && !string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+            {
+                if (Directory.Exists(current) || File.Exists(current))
+                {
+                    if (IsReparsePoint(current))
+                    {
+                        return true;
+                    }
+                }
+                DirectoryInfo parent = Directory.GetParent(current);
+                string next = parent != null ? NormalizeDirPath(parent.FullName) : null;
+                if (string.IsNullOrEmpty(next) || string.Equals(next, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+                current = next;
+            }
+            return false;
+        }
+
+        private static void AssertNoReparsePointInChain(string path)
+        {
+            if (HasReparsePointInExistingChain(path))
+            {
+                throw new IOException("Refusing reparse point in directory chain: " + path);
+            }
         }
 
         private static void EnsureProtectedDirectory(string dirPath, bool adminOnly)
         {
+            AssertNoReparsePointInChain(dirPath);
+
             string parentDir = Path.GetDirectoryName(dirPath);
             if (!string.IsNullOrEmpty(parentDir))
             {
                 if (Directory.Exists(parentDir))
                 {
-                    if ((File.GetAttributes(parentDir) & FileAttributes.ReparsePoint) != 0)
+                    if (IsReparsePoint(parentDir))
                     {
                         throw new IOException("Refusing reparse point parent directory: " + parentDir);
                     }
@@ -734,15 +1157,16 @@ namespace DGC_RigPulseLauncher
                 {
                     Directory.CreateDirectory(parentDir);
                 }
+                AssertNoReparsePointInChain(parentDir);
                 if (adminOnly)
                 {
                     ApplyAdminOnlyDirectoryAcl(parentDir);
+                    AssertNoReparsePointInChain(parentDir);
                 }
             }
             if (Directory.Exists(dirPath))
             {
-                FileAttributes attrs = File.GetAttributes(dirPath);
-                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                if (IsReparsePoint(dirPath))
                 {
                     throw new IOException("Refusing reparse point directory: " + dirPath);
                 }
@@ -751,26 +1175,59 @@ namespace DGC_RigPulseLauncher
             {
                 Directory.CreateDirectory(dirPath);
             }
+            AssertNoReparsePointInChain(dirPath);
 
             if (adminOnly)
             {
                 ApplyAdminOnlyDirectoryAcl(dirPath);
+                AssertNoReparsePointInChain(dirPath);
             }
+        }
+
+        private static void ApplyAdminOnlyFileAcl(string filePath)
+        {
+            VerifyHandleSecurity(filePath, false, true, false, true, true);
         }
 
         private static string EscapeJsonString(string value)
         {
             if (string.IsNullOrEmpty(value)) return "";
-            return value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", "");
+            var sb = new StringBuilder(value.Length + 8);
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20)
+                        {
+                            sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        }
+                        else
+                        {
+                            sb.Append(c);
+                        }
+                        break;
+                }
+            }
+            return sb.ToString();
         }
 
         private static void SaveRuntimeState(string filePath, int port, int pid, string rootDir, string token, bool adminOnly)
         {
+            string tmpPath = null;
             try
             {
                 string dir = Path.GetDirectoryName(filePath);
                 EnsureProtectedDirectory(dir, adminOnly);
-                if (File.Exists(filePath) && (File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+                if (File.Exists(filePath) && IsReparsePoint(filePath))
                 {
                     return;
                 }
@@ -779,20 +1236,75 @@ namespace DGC_RigPulseLauncher
                     ",\"pid\":" + pid +
                     ",\"rootDir\":\"" + EscapeJsonString(NormalizeDirPath(rootDir)) + "\"" +
                     ",\"token\":\"" + EscapeJsonString(token) + "\"}";
-                File.WriteAllText(filePath, json, Encoding.UTF8);
+
+                tmpPath = filePath + "." + GenerateSessionToken().Substring(0, 8) + ".tmp";
+                byte[] utf8NoBom = new UTF8Encoding(false).GetBytes(json);
+                using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(utf8NoBom, 0, utf8NoBom.Length);
+                    fs.Flush(true);
+                }
+                AssertNoReparsePointInChain(dir);
+                if (IsReparsePoint(tmpPath))
+                {
+                    return;
+                }
+                if (adminOnly)
+                {
+                    ApplyAdminOnlyFileAcl(tmpPath);
+                }
+                if (File.Exists(filePath))
+                {
+                    VerifyHandleSecurity(filePath, false, adminOnly, false, false, true);
+                    File.Replace(tmpPath, filePath, null, true);
+                }
+                else
+                {
+                    File.Move(tmpPath, filePath);
+                }
+                tmpPath = null;
+                if (adminOnly)
+                {
+                    ApplyAdminOnlyFileAcl(filePath);
+                }
             }
             catch
             {
-                // Non-fatal: current window still receives token directly
+                // Non-fatal: current window still receives bootstrap nonce directly
+            }
+            finally
+            {
+                if (tmpPath != null)
+                {
+                    try { File.Delete(tmpPath); } catch { }
+                }
             }
         }
 
         private static RuntimeState TryLoadRuntimeState(string filePath)
         {
+            return TryLoadRuntimeState(filePath, IsCurrentProcessElevated());
+        }
+
+        private static RuntimeState TryLoadRuntimeState(string filePath, bool requireAdminProtected)
+        {
             try
             {
                 if (!File.Exists(filePath)) return null;
-                if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0) return null;
+                if (HasReparsePointInExistingChain(filePath)) return null;
+                if (requireAdminProtected)
+                {
+                    string dirPath = Path.GetDirectoryName(filePath);
+                    string parentDir = !string.IsNullOrEmpty(dirPath) ? Path.GetDirectoryName(dirPath) : null;
+                    if (string.IsNullOrEmpty(dirPath) || string.IsNullOrEmpty(parentDir)) return null;
+                    VerifyHandleSecurity(parentDir, true, true, true, false, false);
+                    VerifyHandleSecurity(dirPath, true, true, true, false, false);
+                    VerifyHandleSecurity(filePath, false, true, true, false, true);
+                }
+                else
+                {
+                    VerifyHandleSecurity(filePath, false, false, false, false, true);
+                }
                 string json = File.ReadAllText(filePath, Encoding.UTF8);
                 int port = 0;
                 int pid = 0;
@@ -811,7 +1323,78 @@ namespace DGC_RigPulseLauncher
             }
         }
 
+        private static bool IsProcessListeningOnLoopbackPort(int pid, int port)
+        {
+            if (pid <= 4 || port <= 0 || port > 65535) return false;
+            int bufferSize = 0;
+            uint res = GetExtendedTcpTable(IntPtr.Zero, ref bufferSize, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            if (bufferSize <= 0) return false;
+            IntPtr tcpTablePtr = Marshal.AllocHGlobal(bufferSize);
+            try
+            {
+                res = GetExtendedTcpTable(tcpTablePtr, ref bufferSize, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+                if (res != 0) return false;
+                int rowCount = Marshal.ReadInt32(tcpTablePtr);
+                IntPtr rowPtr = new IntPtr(tcpTablePtr.ToInt64() + 4);
+                int rowSize = Marshal.SizeOf(typeof(MIB_TCPROW_OWNER_PID));
+                for (int i = 0; i < rowCount; i++)
+                {
+                    MIB_TCPROW_OWNER_PID row = (MIB_TCPROW_OWNER_PID)Marshal.PtrToStructure(rowPtr, typeof(MIB_TCPROW_OWNER_PID));
+                    rowPtr = new IntPtr(rowPtr.ToInt64() + rowSize);
+                    if ((int)row.dwOwningPid != pid) continue;
+                    int localPort = (int)(((row.dwLocalPort & 0xFF) << 8) | ((row.dwLocalPort >> 8) & 0xFF));
+                    if (localPort == port && (row.dwLocalAddr == 0x0100007Fu || row.dwLocalAddr == 0u))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(tcpTablePtr);
+            }
+        }
+
+        private static bool IsProcessElevated(int pid)
+        {
+            if (pid <= 4) return false;
+            IntPtr hProc = IntPtr.Zero;
+            IntPtr hToken = IntPtr.Zero;
+            try
+            {
+                hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+                if (hProc == IntPtr.Zero) return false;
+                if (!OpenProcessToken(hProc, TOKEN_QUERY, out hToken)) return false;
+                uint elevated = 0;
+                uint returnLen = 0;
+                if (!GetTokenInformation(hToken, TokenElevation, out elevated, sizeof(uint), out returnLen))
+                {
+                    return false;
+                }
+                return elevated != 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (hToken != IntPtr.Zero) CloseHandle(hToken);
+                if (hProc != IntPtr.Zero) CloseHandle(hProc);
+            }
+        }
+
         private static bool IsVerifiedNodeProcess(int pid, string expectedNodeExe)
+        {
+            return IsVerifiedNodeProcess(pid, expectedNodeExe, 0, false);
+        }
+
+        private static bool IsVerifiedNodeProcess(int pid, string expectedNodeExe, int expectedPort, bool requireElevated)
         {
             if (pid <= 4) return false;
             try
@@ -825,14 +1408,25 @@ namespace DGC_RigPulseLauncher
                     try
                     {
                         string actualExe = p.MainModule != null ? p.MainModule.FileName : null;
-                        if (string.IsNullOrEmpty(actualExe)) return false;
-                        return PathsEqual(actualExe, expectedNodeExe);
+                        if (string.IsNullOrEmpty(actualExe) || !PathsEqual(actualExe, expectedNodeExe))
+                        {
+                            return false;
+                        }
                     }
                     catch
                     {
                         return false;
                     }
                 }
+                if (expectedPort > 0 && !IsProcessListeningOnLoopbackPort(pid, expectedPort))
+                {
+                    return false;
+                }
+                if (requireElevated && !IsProcessElevated(pid))
+                {
+                    return false;
+                }
+                return true;
             }
             catch
             {
@@ -843,19 +1437,99 @@ namespace DGC_RigPulseLauncher
         private static string NormalizeDirPath(string path)
         {
             if (string.IsNullOrEmpty(path)) return "";
+            string full;
             try
             {
-                return Path.GetFullPath(path).TrimEnd('\\', '/');
+                full = Path.GetFullPath(path);
             }
             catch
             {
-                return path.TrimEnd('\\', '/');
+                full = path;
             }
+            string root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+            {
+                return full;
+            }
+            return full.TrimEnd('\\', '/');
         }
 
         private static bool PathsEqual(string a, string b)
         {
             return string.Equals(NormalizeDirPath(a), NormalizeDirPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ExtractTopLevelJsonString(string json, string targetKey)
+        {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(targetKey)) return null;
+            int i = 0;
+            int len = json.Length;
+            int depth = 0;
+            while (i < len)
+            {
+                char c = json[i];
+                if (c == '{')
+                {
+                    depth++;
+                    i++;
+                }
+                else if (c == '}')
+                {
+                    depth--;
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    int start = i + 1;
+                    i++;
+                    while (i < len)
+                    {
+                        if (json[i] == '\\' && i + 1 < len)
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        if (json[i] == '"') break;
+                        i++;
+                    }
+                    if (i >= len) break;
+                    string strVal = json.Substring(start, i - start);
+                    i++;
+                    if (depth == 1 && string.Equals(strVal, targetKey, StringComparison.Ordinal))
+                    {
+                        int j = i;
+                        while (j < len && char.IsWhiteSpace(json[j])) j++;
+                        if (j < len && json[j] == ':')
+                        {
+                            j++;
+                            while (j < len && char.IsWhiteSpace(json[j])) j++;
+                            if (j < len && json[j] == '"')
+                            {
+                                int vStart = j + 1;
+                                j++;
+                                while (j < len)
+                                {
+                                    if (json[j] == '\\' && j + 1 < len)
+                                    {
+                                        j += 2;
+                                        continue;
+                                    }
+                                    if (json[j] == '"')
+                                    {
+                                        return UnescapeJsonString(json.Substring(vStart, j - vStart));
+                                    }
+                                    j++;
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    i++;
+                }
+            }
+            return null;
         }
 
         private static string ReadPackageVersion(string rootDir)
@@ -865,7 +1539,7 @@ namespace DGC_RigPulseLauncher
                 string pkgPath = Path.Combine(rootDir, "package.json");
                 if (!File.Exists(pkgPath)) return null;
                 string json = File.ReadAllText(pkgPath, Encoding.UTF8);
-                return ExtractJsonString(json, "version");
+                return ExtractTopLevelJsonString(json, "version");
             }
             catch
             {
@@ -923,9 +1597,9 @@ namespace DGC_RigPulseLauncher
             }
         }
 
-        private static void TryStopVerifiedNodeProcess(int pid, string expectedNodeExe)
+        private static void TryStopVerifiedNodeProcess(int pid, string expectedNodeExe, int expectedPort, bool requireElevated)
         {
-            if (!IsVerifiedNodeProcess(pid, expectedNodeExe)) return;
+            if (!IsVerifiedNodeProcess(pid, expectedNodeExe, expectedPort, requireElevated)) return;
             try
             {
                 using (Process p = Process.GetProcessById(pid))
@@ -945,7 +1619,11 @@ namespace DGC_RigPulseLauncher
 
         #region Win32 De-Elevated Launch (Medium Integrity via Explorer Shell Token)
 
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+        private const uint LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800;
+        private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
         private const uint PROCESS_QUERY_INFORMATION = 0x0400;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         private const uint TOKEN_DUPLICATE = 0x0002;
         private const uint TOKEN_IMPERSONATE = 0x0004;
         private const uint TOKEN_QUERY = 0x0008;
@@ -954,7 +1632,54 @@ namespace DGC_RigPulseLauncher
         private const uint TOKEN_ADJUST_SESSIONID = 0x0100;
         private const int SecurityImpersonation = 2;
         private const int TokenPrimary = 1;
+        private const int TokenElevation = 20;
         private const uint LOGON_WITH_PROFILE = 0x00000001;
+        private const uint READ_CONTROL = 0x00020000;
+        private const uint WRITE_DAC = 0x00040000;
+        private const uint WRITE_OWNER = 0x00080000;
+        private const uint FILE_SHARE_READ = 0x00000001;
+        private const uint FILE_SHARE_WRITE = 0x00000002;
+        private const uint FILE_SHARE_DELETE = 0x00000004;
+        private const uint OPEN_EXISTING = 3;
+        private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
+        private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+        private const int SE_FILE_OBJECT = 1;
+        private const uint OWNER_SECURITY_INFORMATION = 0x00000001;
+        private const uint DACL_SECURITY_INFORMATION = 0x00000004;
+        private const uint PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
+        private const int AF_INET = 2;
+        private const int TCP_TABLE_OWNER_PID_LISTENER = 3;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BY_HANDLE_FILE_INFORMATION
+        {
+            public uint dwFileAttributes;
+            public uint ftCreationTimeLow;
+            public uint ftCreationTimeHigh;
+            public uint ftLastAccessTimeLow;
+            public uint ftLastAccessTimeHigh;
+            public uint ftLastWriteTimeLow;
+            public uint ftLastWriteTimeHigh;
+            public uint dwVolumeSerialNumber;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint nNumberOfLinks;
+            public uint nFileIndexHigh;
+            public uint nFileIndexLow;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MIB_TCPROW_OWNER_PID
+        {
+            public uint dwState;
+            public uint dwLocalAddr;
+            public uint dwLocalPort;
+            public uint dwRemoteAddr;
+            public uint dwRemotePort;
+            public uint dwOwningPid;
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct STARTUPINFO
@@ -988,18 +1713,27 @@ namespace DGC_RigPulseLauncher
             public int dwThreadId;
         }
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetDefaultDllDirectories(uint DirectoryFlags);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll")]
         private static extern IntPtr GetShellWindow();
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool DuplicateTokenEx(
             IntPtr hExistingToken,
@@ -1009,18 +1743,20 @@ namespace DGC_RigPulseLauncher
             int TokenType,
             out IntPtr phNewToken);
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool CreateProcessWithTokenW(
             IntPtr hToken,
             uint dwLogonFlags,
             string lpApplicationName,
-            string lpCommandLine,
+            StringBuilder lpCommandLine,
             uint dwCreationFlags,
             IntPtr lpEnvironment,
             string lpCurrentDirectory,
             ref STARTUPINFO lpStartupInfo,
             out PROCESS_INFORMATION lpProcessInformation);
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("userenv.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "ExpandEnvironmentStringsForUserW")]
         private static extern bool ExpandEnvironmentStringsForUser(
             IntPtr hToken,
@@ -1028,8 +1764,84 @@ namespace DGC_RigPulseLauncher
             StringBuilder lpDest,
             int dwSize);
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("userenv.dll", SetLastError = true)]
+        private static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("userenv.dll", SetLastError = true)]
+        private static extern bool DestroyEnvironmentBlock(IntPtr lpEnvironment);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(
+            IntPtr hFile,
+            out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern uint GetSecurityInfo(
+            IntPtr handle,
+            int ObjectType,
+            uint SecurityInfo,
+            out IntPtr ppsidOwner,
+            out IntPtr ppsidGroup,
+            out IntPtr ppDacl,
+            out IntPtr ppSacl,
+            out IntPtr ppSecurityDescriptor);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern uint GetSecurityDescriptorLength(IntPtr pSecurityDescriptor);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern uint SetSecurityInfo(
+            IntPtr handle,
+            int ObjectType,
+            uint SecurityInfo,
+            byte[] psidOwner,
+            IntPtr psidGroup,
+            byte[] pDacl,
+            IntPtr pSacl);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(
+            IntPtr TokenHandle,
+            int TokenInformationClass,
+            out uint TokenInformation,
+            uint TokenInformationLength,
+            out uint ReturnLength);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        private static extern uint GetExtendedTcpTable(
+            IntPtr pTcpTable,
+            ref int pdwSize,
+            bool bOrder,
+            int ulAf,
+            int TableClass,
+            uint Reserved);
 
         private static bool TryOpenShellPrimaryToken(out IntPtr hPrimaryToken)
         {
@@ -1097,6 +1909,7 @@ namespace DGC_RigPulseLauncher
         private static bool TryLaunchDeElevated(string exePath, string arguments, string workingDir)
         {
             IntPtr hPrimaryToken = IntPtr.Zero;
+            IntPtr lpEnv = IntPtr.Zero;
             PROCESS_INFORMATION procInfo = new PROCESS_INFORMATION();
 
             try
@@ -1106,17 +1919,23 @@ namespace DGC_RigPulseLauncher
                     return false;
                 }
 
+                if (!CreateEnvironmentBlock(out lpEnv, hPrimaryToken, false) || lpEnv == IntPtr.Zero)
+                {
+                    return false;
+                }
+                uint creationFlags = CREATE_UNICODE_ENVIRONMENT;
+
                 STARTUPINFO si = new STARTUPINFO();
                 si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-                string cmdLine = "\"" + exePath + "\" " + arguments;
+                var cmdLine = new StringBuilder("\"" + exePath + "\" " + arguments);
 
                 bool ok = CreateProcessWithTokenW(
                     hPrimaryToken,
                     LOGON_WITH_PROFILE,
                     null,
                     cmdLine,
-                    0,
-                    IntPtr.Zero,
+                    creationFlags,
+                    lpEnv,
                     workingDir,
                     ref si,
                     out procInfo
@@ -1136,6 +1955,7 @@ namespace DGC_RigPulseLauncher
             }
             finally
             {
+                if (lpEnv != IntPtr.Zero) DestroyEnvironmentBlock(lpEnv);
                 if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
             }
         }

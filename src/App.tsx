@@ -1,5 +1,5 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { apiGet } from './lib/api';
+import { Component, type ReactNode, Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { ApiRequestError, apiGet } from './lib/api';
 import { startTelemetryStream } from './lib/useTelemetry';
 import type { NavSection, SystemProfile, UpdaterStatus } from './types/rigpulse';
 import { Sidebar } from './components/Sidebar';
@@ -30,6 +30,53 @@ function ViewLoadingFallback() {
       Loading view...
     </div>
   );
+}
+
+interface ViewErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class ViewErrorBoundary extends Component<
+  { resetKey: string; children: ReactNode },
+  ViewErrorBoundaryState
+> {
+  state: ViewErrorBoundaryState = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: unknown): ViewErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : 'An unexpected view error occurred.',
+    };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          role="alert"
+          className="surface-card-crafted flex flex-col items-center gap-3 rounded-[20px] p-10 text-center"
+        >
+          <div className="font-display text-base font-bold text-ink">View failed to render</div>
+          <p className="max-w-md text-xs text-ink-secondary">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
+          >
+            Reload App
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export function App() {
@@ -120,6 +167,9 @@ export function App() {
           setConnectionError(
             err instanceof Error ? err.message : 'Unable to reach local DGC_RigPulse daemon.'
           );
+          if (err instanceof ApiRequestError && (err.status === 401 || err.status === 403)) {
+            return;
+          }
           const delayMs = Math.min(5000, 1000 * Math.pow(2, Math.min(attempt, 3)));
           attempt += 1;
           retryTimer = window.setTimeout(loadProfile, delayMs);
@@ -164,20 +214,28 @@ export function App() {
           )}
 
           {section === 'overview' ? (
-            <OverviewView profile={profile} onNavigate={setSection} />
+            <ViewErrorBoundary resetKey={section}>
+              <OverviewView
+                profile={profile}
+                onNavigate={setSection}
+                appConnectionError={connectionError}
+              />
+            </ViewErrorBoundary>
           ) : (
-            <Suspense fallback={<ViewLoadingFallback />}>
-              {section === 'hardware' && <HardwareView />}
-              {section === 'cleaner' && <CleanerView isAdmin={isAdmin} />}
-              {section === 'optimizer' && (
-                <OptimizerView isAdmin={isAdmin} hasBattery={hasBattery} />
-              )}
-              {section === 'diagnostics' && <DiagnosticsView isAdmin={isAdmin} />}
-              {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
-              {section === 'safety' && (
-                <SafetyView isAdmin={isAdmin} updater={updater} onUpdaterChange={setUpdater} />
-              )}
-            </Suspense>
+            <ViewErrorBoundary resetKey={section}>
+              <Suspense fallback={<ViewLoadingFallback />}>
+                {section === 'hardware' && <HardwareView />}
+                {section === 'cleaner' && <CleanerView isAdmin={isAdmin} />}
+                {section === 'optimizer' && (
+                  <OptimizerView isAdmin={isAdmin} hasBattery={hasBattery} />
+                )}
+                {section === 'diagnostics' && <DiagnosticsView isAdmin={isAdmin} />}
+                {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
+                {section === 'safety' && (
+                  <SafetyView isAdmin={isAdmin} updater={updater} onUpdaterChange={setUpdater} />
+                )}
+              </Suspense>
+            </ViewErrorBoundary>
           )}
         </div>
       </main>

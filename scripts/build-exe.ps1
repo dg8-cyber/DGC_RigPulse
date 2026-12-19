@@ -64,40 +64,50 @@ function New-RigPulseBitmap([int]$size) {
 $sizes = @(16, 32, 48, 256)
 $pngBlobs = @()
 foreach ($sz in $sizes) {
-  $bmp = New-RigPulseBitmap $sz
-  $ms = New-Object System.IO.MemoryStream
-  $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-  $pngBlobs += ,($ms.ToArray())
-  $ms.Dispose()
-  $bmp.Dispose()
+  $bmp = $null
+  $ms = $null
+  try {
+    $bmp = New-RigPulseBitmap $sz
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    $pngBlobs += ,($ms.ToArray())
+  } finally {
+    if ($ms) { $ms.Dispose() }
+    if ($bmp) { $bmp.Dispose() }
+  }
 }
 
-$fs = [System.IO.File]::Open($IconPath, [System.IO.FileMode]::Create)
-$bw = New-Object System.IO.BinaryWriter($fs)
-# ICONDIR header
-$bw.Write([uint16]0)
-$bw.Write([uint16]1)
-$bw.Write([uint16]$sizes.Count)
-
-$offset = 6 + ($sizes.Count * 16)
-for ($i = 0; $i -lt $sizes.Count; $i++) {
-  $sz = $sizes[$i]
-  $blob = $pngBlobs[$i]
-  $bw.Write([byte]($(if ($sz -eq 256) { 0 } else { $sz })))
-  $bw.Write([byte]($(if ($sz -eq 256) { 0 } else { $sz })))
-  $bw.Write([byte]0)
-  $bw.Write([byte]0)
+$fs = $null
+$bw = $null
+try {
+  $fs = [System.IO.File]::Open($IconPath, [System.IO.FileMode]::Create)
+  $bw = New-Object System.IO.BinaryWriter($fs)
+  # ICONDIR header
+  $bw.Write([uint16]0)
   $bw.Write([uint16]1)
-  $bw.Write([uint16]32)
-  $bw.Write([uint32]$blob.Length)
-  $bw.Write([uint32]$offset)
-  $offset += $blob.Length
+  $bw.Write([uint16]$sizes.Count)
+
+  $offset = 6 + ($sizes.Count * 16)
+  for ($i = 0; $i -lt $sizes.Count; $i++) {
+    $sz = $sizes[$i]
+    $blob = $pngBlobs[$i]
+    $bw.Write([byte]($(if ($sz -eq 256) { 0 } else { $sz })))
+    $bw.Write([byte]($(if ($sz -eq 256) { 0 } else { $sz })))
+    $bw.Write([byte]0)
+    $bw.Write([byte]0)
+    $bw.Write([uint16]1)
+    $bw.Write([uint16]32)
+    $bw.Write([uint32]$blob.Length)
+    $bw.Write([uint32]$offset)
+    $offset += $blob.Length
+  }
+  foreach ($blob in $pngBlobs) {
+    $bw.Write($blob)
+  }
+} finally {
+  if ($bw) { $bw.Dispose() }
+  if ($fs) { $fs.Dispose() }
 }
-foreach ($blob in $pngBlobs) {
-  $bw.Write($blob)
-}
-$bw.Dispose()
-$fs.Dispose()
 
 # 2. Generate AssemblyVersion.g.cs from package.json so DGC_RigPulse.exe metadata always stays in sync
 $PkgPath = Join-Path $Root 'package.json'
@@ -122,12 +132,13 @@ if (Test-Path $ManifestPath) {
     [System.IO.File]::WriteAllText($ManifestPath, $UpdatedManifest, (New-Object System.Text.UTF8Encoding($false)))
   }
 }
+$SafeAppVersion = $AppVersion.Replace('\', '\\').Replace('"', '\"').Replace("`r", '').Replace("`n", '').Replace([string][char]0x0085, '\u0085').Replace([string][char]0x2028, '\u2028').Replace([string][char]0x2029, '\u2029')
 $VersionCsPath = Join-Path $LauncherDir 'AssemblyVersion.g.cs'
 @"
 using System.Reflection;
 [assembly: AssemblyVersion("$WinVersion")]
 [assembly: AssemblyFileVersion("$WinVersion")]
-[assembly: AssemblyInformationalVersion("$AppVersion")]
+[assembly: AssemblyInformationalVersion("$SafeAppVersion")]
 "@ | Set-Content -Path $VersionCsPath -Encoding UTF8
 
 # 3. Compile native Windows winexe with UAC requireAdministrator manifest & embedded icon

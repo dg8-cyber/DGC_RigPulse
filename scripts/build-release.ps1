@@ -1,5 +1,7 @@
 ﻿param(
-  [switch]$SkipNpmBuild
+  [switch]$SkipNpmBuild,
+  [switch]$RequireInstaller,
+  [switch]$AllowUnsignedNode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -8,6 +10,10 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Pkg = Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json
 $Version = [string]$Pkg.version
 if (-not $Version) { $Version = '1.0.0' }
+$WinVersion = '1.0.0.0'
+if ($Version -match '^(\d+)\.(\d+)\.(\d+)') {
+  $WinVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+}
 
 $ReleaseDir = Join-Path $Root 'release'
 $StageInstall = Join-Path $ReleaseDir 'stage-install'
@@ -34,6 +40,101 @@ try {
     throw "Could not find node.exe to bundle for zero-prerequisite release."
   }
 
+  function Test-TrustedNodeSignerSubject([string]$Subject) {
+    if ([string]::IsNullOrWhiteSpace($Subject) -or $Subject -match '[\r\n]') {
+      return $false
+    }
+    $trustedNames = @('OpenJS Foundation', 'Node.js Foundation')
+    $segments = New-Object System.Collections.Generic.List[string]
+    $sb = New-Object System.Text.StringBuilder
+    $inQuotes = $false
+    for ($i = 0; $i -lt $Subject.Length; $i++) {
+      $ch = $Subject[$i]
+      if ($inQuotes) {
+        if ($ch -eq '\' -and ($i + 1) -lt $Subject.Length) {
+          [void]$sb.Append($ch)
+          [void]$sb.Append($Subject[$i + 1])
+          $i++
+          continue
+        }
+        if ($ch -eq '"') {
+          if (($i + 1) -lt $Subject.Length -and $Subject[$i + 1] -eq '"') {
+            [void]$sb.Append('""')
+            $i++
+            continue
+          }
+          $inQuotes = $false
+        }
+        [void]$sb.Append($ch)
+      } else {
+        if ($ch -eq '\' -and ($i + 1) -lt $Subject.Length) {
+          [void]$sb.Append($ch)
+          [void]$sb.Append($Subject[$i + 1])
+          $i++
+          continue
+        }
+        if ($ch -eq '"') {
+          $inQuotes = $true
+          [void]$sb.Append($ch)
+          continue
+        }
+        if ($ch -eq ',') {
+          $segments.Add($sb.ToString())
+          [void]$sb.Clear()
+          continue
+        }
+        [void]$sb.Append($ch)
+      }
+    }
+    if ($inQuotes) { return $false }
+    $segments.Add($sb.ToString())
+
+    $hasTrustedOrg = $false
+    $hasTrustedCn = $false
+    foreach ($seg in $segments) {
+      $eqIdx = $seg.IndexOf('=')
+      if ($eqIdx -le 0) { continue }
+      $key = $seg.Substring(0, $eqIdx).Trim().ToUpperInvariant()
+      $rawVal = $seg.Substring($eqIdx + 1).Trim()
+      $val = $rawVal
+      if ($rawVal.Length -ge 2 -and $rawVal.StartsWith('"') -and $rawVal.EndsWith('"')) {
+        $inner = $rawVal.Substring(1, $rawVal.Length - 2)
+        $vsb = New-Object System.Text.StringBuilder
+        for ($j = 0; $j -lt $inner.Length; $j++) {
+          $vc = $inner[$j]
+          if ($vc -eq '\' -and ($j + 1) -lt $inner.Length) {
+            [void]$vsb.Append($inner[$j + 1])
+            $j++
+          } elseif ($vc -eq '"' -and ($j + 1) -lt $inner.Length -and $inner[$j + 1] -eq '"') {
+            [void]$vsb.Append('"')
+            $j++
+          } else {
+            [void]$vsb.Append($vc)
+          }
+        }
+        $val = $vsb.ToString().Trim()
+      }
+      if ($key -eq 'O' -or $key -eq 'OID.2.5.4.10') {
+        if ($trustedNames -ccontains $val) { $hasTrustedOrg = $true }
+        else { return $false }
+      } elseif ($key -eq 'CN' -or $key -eq 'OID.2.5.4.3') {
+        if ($trustedNames -ccontains $val) { $hasTrustedCn = $true }
+        else { return $false }
+      }
+    }
+    return ($hasTrustedOrg -and $hasTrustedCn)
+  }
+
+  # Verify Authenticode signature BEFORE executing $NodeExe
+  if (-not $AllowUnsignedNode) {
+    $NodeSig = Get-AuthenticodeSignature -FilePath $NodeExe
+    $SignerSubject = if ($NodeSig.SignerCertificate) { [string]$NodeSig.SignerCertificate.Subject } else { '' }
+    if ($NodeSig.Status -ne 'Valid' -or -not (Test-TrustedNodeSignerSubject $SignerSubject)) {
+      throw "Refusing to bundle unverified node.exe at $NodeExe (Status=$($NodeSig.Status), Signer='$SignerSubject'). Pass -AllowUnsignedNode only for local unsigned builds."
+    }
+  }
+  $NodeExeHash = (Get-FileHash -LiteralPath $NodeExe -Algorithm SHA256).Hash
+
   $NodeMeta = (& $NodeExe -p "process.arch + ' ' + process.versions.node" 2>$null)
   if ($LASTEXITCODE -ne 0 -or -not $NodeMeta) {
     throw "Failed to inspect Node.js architecture and version at $NodeExe"
@@ -54,7 +155,11 @@ try {
   function Copy-AppPayload([string]$TargetDir, [bool]$PortableMode) {
     New-Item -ItemType Directory -Path (Join-Path $TargetDir 'runtime') -Force | Out-Null
     Copy-Item (Join-Path $Root 'DGC_RigPulse.exe') (Join-Path $TargetDir 'DGC_RigPulse.exe')
-    Copy-Item $NodeExe (Join-Path $TargetDir 'runtime\node.exe')
+    $CopiedNodeExe = Join-Path $TargetDir 'runtime\node.exe'
+    Copy-Item $NodeExe $CopiedNodeExe
+    if ((Get-FileHash -LiteralPath $CopiedNodeExe -Algorithm SHA256).Hash -ne $NodeExeHash) {
+      throw "Copied runtime\node.exe SHA-256 mismatch against verified $NodeExe"
+    }
 
     # Include Node.js LICENSE notice alongside bundled node.exe for open-source compliance
     $NodeLicense = Join-Path (Split-Path -Parent $NodeExe) 'LICENSE'
@@ -62,7 +167,11 @@ try {
     if (Test-Path $NodeLicense) {
       Copy-Item $NodeLicense $OutNodeLicense
     } else {
-      $NodeVer = (& $NodeExe -v 2>$null).Trim()
+      $RawNodeVer = (& $NodeExe -v 2>$null)
+      if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$RawNodeVer)) {
+        throw "Failed to determine Node.js version string from $NodeExe"
+      }
+      $NodeVer = ([string]$RawNodeVer).Trim()
       @"
 Node.js $NodeVer — Third-Party Runtime Notice
 ============================================
@@ -102,7 +211,24 @@ https://github.com/nodejs/node/blob/$NodeVer/LICENSE
   Write-Output '[4/5] Creating zero-prerequisite portable ZIP...'
   $ZipName = "DGC_RigPulse-v$Version-win-x64-portable.zip"
   $ZipPath = Join-Path $ReleaseDir $ZipName
-  Compress-Archive -Path (Join-Path $StagePortable '*') -DestinationPath $ZipPath -CompressionLevel Optimal
+  # Build ZIP with POSIX '/' entry names for cross-platform unzip compatibility
+  Add-Type -AssemblyName System.IO.Compression
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $stageFull = ([System.IO.Path]::GetFullPath($StagePortable)).TrimEnd('\', '/') + '\'
+  $zipArchive = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+  try {
+    Get-ChildItem -Path $StagePortable -Recurse -File -Force | ForEach-Object {
+      $relEntry = $_.FullName.Substring($stageFull.Length).Replace('\', '/')
+      [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+        $zipArchive,
+        $_.FullName,
+        $relEntry,
+        [System.IO.Compression.CompressionLevel]::Optimal
+      )
+    }
+  } finally {
+    $zipArchive.Dispose()
+  }
 
   # Optional Inno Setup Windows Installer (.exe)
   $IsccCandidates = @(
@@ -115,8 +241,10 @@ https://github.com/nodejs/node/blob/$NodeVer/LICENSE
   $IsccExe = $IsccCandidates | Select-Object -First 1
   if ($IsccExe) {
     Write-Output "[4b/5] Building Windows Installer via Inno Setup ($IsccExe)..."
-    & $IsccExe "/DMyAppVersion=$Version" "/DStageDir=$StageInstall" "/DOutputDir=$ReleaseDir" (Join-Path $Root 'scripts\DGC_RigPulse.iss')
+    & $IsccExe "/DMyAppVersion=$Version" "/DMyAppWinVersion=$WinVersion" "/DStageDir=$StageInstall" "/DOutputDir=$ReleaseDir" (Join-Path $Root 'scripts\DGC_RigPulse.iss')
     if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed ($LASTEXITCODE)" }
+  } elseif ($RequireInstaller) {
+    throw 'Inno Setup (ISCC.exe) is required when -RequireInstaller is set, but was not found.'
   } else {
     Write-Output '[4b/5] Inno Setup (ISCC.exe) not installed locally — skipped Setup.exe (CI release workflow builds both).'
   }

@@ -2,6 +2,10 @@
   #define MyAppVersion "1.0.0"
 #endif
 
+#ifndef MyAppWinVersion
+  #define MyAppWinVersion "1.0.0.0"
+#endif
+
 #ifndef StageDir
   #define StageDir "..\release\stage-install"
 #endif
@@ -14,7 +18,7 @@
 AppId={{8D6B2A1E-9C4F-4E3A-B7D1-4F2C8E91A501}
 AppName=DGC_RigPulse
 AppVersion={#MyAppVersion}
-VersionInfoVersion={#MyAppVersion}.0
+VersionInfoVersion={#MyAppWinVersion}
 AppVerName=DGC_RigPulse {#MyAppVersion}
 AppPublisher=DGC_RigPulse Contributors
 AppPublisherURL=https://github.com/dg8-cyber/DGC_RigPulse
@@ -47,6 +51,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 Type: files; Name: "{app}\RigPulse.exe"
+
+[UninstallRun]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; WorkingDir: "{app}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""$cwd = [System.Environment]::CurrentDirectory; $targets = @([System.IO.Path]::Combine($cwd, 'DGC_RigPulse.exe'), [System.IO.Path]::Combine($cwd, 'runtime\node.exe')); Get-Process -Name DGC_RigPulse, node -ErrorAction SilentlyContinue | Where-Object {{ $p = $_.Path; $p -and ($targets -contains $p) } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0"""; Flags: runhidden; RunOnceId: "StopRigPulseRuntime"
+
+[UninstallDelete]
+Type: files; Name: "{commonappdata}\DGC_RigPulse\secure\runtime-*.json"
+Type: files; Name: "{commonappdata}\DGC_RigPulse\secure\runtime-*.tmp"
+Type: files; Name: "{localappdata}\DGC_RigPulse\runtime\runtime-*.json"
+Type: files; Name: "{localappdata}\DGC_RigPulse\runtime\runtime-*.tmp"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

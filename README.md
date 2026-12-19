@@ -48,8 +48,8 @@ See [SECURITY.md](./SECURITY.md) for the full security model.
 
 ### Option A — One-Click Release (Zero Prerequisites)
 Download the latest release from **GitHub Releases** (no Node.js or Git required):
-- **Windows Installer:** `DGC_RigPulse-v1.0.2-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
-- **Portable ZIP:** `DGC_RigPulse-v1.0.2-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
+- **Windows Installer:** `DGC_RigPulse-v1.0.3-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
+- **Portable ZIP:** `DGC_RigPulse-v1.0.3-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
 - Verify downloads against `SHA256SUMS.txt`.
 
 > **Note on Windows SmartScreen:** Until an Authenticode code-signing certificate is attached to public releases, Windows SmartScreen may show an "Unknown publisher" prompt on first run of downloaded binaries. You can inspect the source and build locally in ~10 seconds using Option B below.

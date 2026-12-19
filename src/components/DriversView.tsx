@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
-import { formatBytes } from '../lib/format';
+import { formatBytes, safeHttpsUrl } from '../lib/format';
 import type {
   DriverInventoryResult,
   WindowsUpdateDriver,
@@ -20,6 +20,10 @@ import type {
 } from '../types/rigpulse';
 
 type DriversSubTab = 'inventory' | 'wua' | 'winget';
+
+function getWingetRowKey(pkg: WingetUpgradeItem, idx: number): string {
+  return `${pkg.id}::${pkg.currentVersion}::${idx}`;
+}
 
 export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   const [subTab, setSubTab] = useState<DriversSubTab>('inventory');
@@ -50,25 +54,76 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   >({ status: 'idle' });
 
   const [upgradingId, setUpgradingId] = useState<string | null>(null);
+  const [remoteWingetJob, setRemoteWingetJob] = useState<{
+    action: string;
+    packageId: string;
+    startedAt: string;
+  } | null>(null);
   const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null);
   const [upgradeLog, setUpgradeLog] = useState<string | null>(null);
   const [backingUp, setBackingUp] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const mountedRef = useRef(true);
+  const invAbortRef = useRef<AbortController | null>(null);
   const wuaAbortRef = useRef<AbortController | null>(null);
   const wingetAbortRef = useRef<AbortController | null>(null);
+  const wingetStatusAbortRef = useRef<AbortController | null>(null);
+  const wingetStatusPollRef = useRef<number | null>(null);
+  const backupPostRef = useRef(false);
+  const wingetPostRef = useRef(false);
+  const isWingetBusy = upgradingId !== null || remoteWingetJob !== null;
+
+  const clearWingetStatusPoll = useCallback(() => {
+    if (wingetStatusPollRef.current !== null) {
+      window.clearTimeout(wingetStatusPollRef.current);
+      wingetStatusPollRef.current = null;
+    }
+    if (wingetStatusAbortRef.current) {
+      wingetStatusAbortRef.current.abort();
+      wingetStatusAbortRef.current = null;
+    }
+  }, []);
+
+  const syncWingetJobStatus = useCallback(async () => {
+    clearWingetStatusPoll();
+    const controller = new AbortController();
+    wingetStatusAbortRef.current = controller;
+    try {
+      const res = await apiGet<{
+        ok: true;
+        runningJob: { action: string; packageId: string; startedAt: string } | null;
+      }>('/api/drivers/winget/status', controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
+      setRemoteWingetJob(res.runningJob);
+      if (res.runningJob && !wingetPostRef.current) {
+        wingetStatusPollRef.current = window.setTimeout(() => {
+          wingetStatusPollRef.current = null;
+          void syncWingetJobStatus();
+        }, 2500);
+      }
+    } catch {
+      // Ignore transient polling failures
+    }
+  }, [clearWingetStatusPoll]);
 
   const loadInventory = useCallback(async (signal?: AbortSignal) => {
+    let effectiveSignal = signal;
+    if (!effectiveSignal) {
+      invAbortRef.current?.abort();
+      const controller = new AbortController();
+      invAbortRef.current = controller;
+      effectiveSignal = controller.signal;
+    }
     setInvState({ status: 'loading' });
     try {
       const data = await apiGet<DriverInventoryResult & { ok: true }>(
         '/api/drivers/inventory',
-        signal
+        effectiveSignal
       );
-      if (signal?.aborted || !mountedRef.current) return;
+      if (effectiveSignal.aborted || !mountedRef.current) return;
       setInvState({ status: 'ready', data });
     } catch (err) {
-      if (signal?.aborted || !mountedRef.current) return;
+      if (effectiveSignal.aborted || !mountedRef.current) return;
       setInvState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Driver inventory scan failed.',
@@ -79,16 +134,22 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
+    invAbortRef.current = controller;
     void loadInventory(controller.signal);
+    void syncWingetJobStatus();
     return () => {
       mountedRef.current = false;
       controller.abort();
+      invAbortRef.current?.abort();
       wuaAbortRef.current?.abort();
       wingetAbortRef.current?.abort();
+      clearWingetStatusPoll();
     };
-  }, [loadInventory]);
+  }, [loadInventory, syncWingetJobStatus, clearWingetStatusPoll]);
 
   async function handleBackupDrivers() {
+    if (backingUp || backupPostRef.current || !isAdmin) return;
+    backupPostRef.current = true;
     setBackingUp(true);
     setBanner(null);
     try {
@@ -107,6 +168,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         text: err instanceof Error ? err.message : 'Driver backup failed.',
       });
     } finally {
+      backupPostRef.current = false;
       if (mountedRef.current) setBackingUp(false);
     }
   }
@@ -133,11 +195,13 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
-  async function handleScanWinget() {
+  async function handleScanWinget(switchTab = true) {
+    if (switchTab && (isWingetBusy || wingetPostRef.current)) return;
     wingetAbortRef.current?.abort();
     const controller = new AbortController();
     wingetAbortRef.current = controller;
-    setSubTab('winget');
+    setConfirmUninstallId(null);
+    if (switchTab) setSubTab('winget');
     setWingetState({ status: 'loading' });
     try {
       const res = await apiGet<{
@@ -146,8 +210,13 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         installUrl?: string;
         upgrades: WingetUpgradeItem[];
         scannedAt: string;
+        runningJob?: { action: string; packageId: string; startedAt: string } | null;
       }>('/api/drivers/winget', controller.signal);
       if (controller.signal.aborted || !mountedRef.current) return;
+      setRemoteWingetJob(res.runningJob ?? null);
+      if (res.runningJob && !wingetPostRef.current) {
+        void syncWingetJobStatus();
+      }
       if (res.wingetAvailable === false) {
         setWingetState({
           status: 'unavailable',
@@ -167,9 +236,13 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
 
   async function handleWingetAction(
     pkg: WingetUpgradeItem,
+    rowKey: string,
     action: 'upgrade' | 'install' | 'uninstall'
   ) {
-    setUpgradingId(pkg.id);
+    if (isWingetBusy || wingetPostRef.current) return;
+    wingetPostRef.current = true;
+    clearWingetStatusPoll();
+    setUpgradingId(rowKey);
     setConfirmUninstallId(null);
     setBanner(null);
     setUpgradeLog(null);
@@ -192,17 +265,20 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             : 'Upgraded';
       setBanner({ kind: 'ok', text: `${verb} ${pkg.name} (${pkg.id}) via official Winget.` });
       setUpgradeLog(res.output || 'Winget command completed.');
-      await handleScanWinget();
+      setRemoteWingetJob(null);
+      await handleScanWinget(false);
     } catch (err) {
       if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : `Winget ${action} failed for ${pkg.id}.`,
       });
-      if (err instanceof ApiRequestError && err.output) {
-        setUpgradeLog(err.output);
+      if (err instanceof ApiRequestError) {
+        if (err.output) setUpgradeLog(err.output);
+        if (err.status === 409) void syncWingetJobStatus();
       }
     } finally {
+      wingetPostRef.current = false;
       if (mountedRef.current) setUpgradingId(null);
     }
   }
@@ -265,7 +341,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
           </button>
           <button
             type="button"
-            disabled={wingetState.status === 'loading'}
+            disabled={wingetState.status === 'loading' || isWingetBusy}
             onClick={() => void handleScanWinget()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:text-anchor"
           >
@@ -274,6 +350,16 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
           </button>
         </div>
       </section>
+
+      {remoteWingetJob && !upgradingId && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-accent/30 bg-amber-accent/10 px-4 py-3 text-sm font-medium text-amber-accent"
+        >
+          Winget {remoteWingetJob.action} for &ldquo;{remoteWingetJob.packageId}&rdquo; is currently
+          running in the background. Package actions are locked until it completes.
+        </div>
+      )}
 
       {banner && (
         <div
@@ -346,19 +432,23 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
               {invState.data.vendorLinks.length === 0 ? (
                 <span className="text-xs text-ink-muted">No vendor shortcuts matched.</span>
               ) : (
-                invState.data.vendorLinks.map((link) => (
-                  <a
-                    key={link.vendor}
-                    href={link.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
-                  >
-                    {link.vendor}
-                    <span className="font-normal text-ink-muted">({link.category})</span>
-                    <ExternalLink size={12} className="text-ink-muted" />
-                  </a>
-                ))
+                invState.data.vendorLinks.map((link) => {
+                  const href = safeHttpsUrl(link.url);
+                  if (!href) return null;
+                  return (
+                    <a
+                      key={link.vendor}
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+                    >
+                      {link.vendor}
+                      <span className="font-normal text-ink-muted">({link.category})</span>
+                      <ExternalLink size={12} className="text-ink-muted" />
+                    </a>
+                  );
+                })
               )}
             </div>
           </div>
@@ -469,51 +559,59 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {filteredDrivers.map((d, idx) => (
-                    <tr
-                      key={`${d.deviceClass}-${d.deviceName}-${d.version}-${idx}`}
-                      className="hover:bg-elevated/50"
-                    >
-                      <td className="max-w-[280px] truncate px-5 py-3 font-medium text-ink">
-                        {d.deviceName}
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[11px] text-ink-secondary">
-                        {d.deviceClass}
-                      </td>
-                      <td className="max-w-[160px] truncate px-3 py-3 text-ink-secondary">
-                        {d.provider || d.manufacturer || '—'}
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[11.5px] text-ink numeric-table">
-                        {d.version || '—'}
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[11.5px] text-ink-muted numeric-table">
-                        {d.isMicrosoftInbox ? 'OS Inbox' : d.date || '—'}
-                      </td>
-                      <td className="px-5 py-3 text-right">
-                        {d.health === 'error' ? (
-                          <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white">
-                            Device Error
-                          </span>
-                        ) : d.health === 'unsigned' ? (
-                          <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
-                            Unsigned
-                          </span>
-                        ) : d.health === 'aging' ? (
-                          <span className="rounded-md border border-amber-accent/40 bg-amber-accent/12 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent">
-                            Aging ({Math.floor((d.ageDays ?? 0) / 365)}y+)
-                          </span>
-                        ) : d.isMicrosoftInbox ? (
-                          <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
-                            OS Inbox
-                          </span>
-                        ) : (
-                          <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
-                            Signed
-                          </span>
-                        )}
+                  {filteredDrivers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-5 py-10 text-center text-sm text-ink-muted">
+                        No drivers match the current filter.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filteredDrivers.map((d, idx) => (
+                      <tr
+                        key={`${d.deviceClass}-${d.deviceName}-${d.version}-${idx}`}
+                        className="hover:bg-elevated/50"
+                      >
+                        <td className="max-w-[280px] truncate px-5 py-3 font-medium text-ink">
+                          {d.deviceName}
+                        </td>
+                        <td className="px-3 py-3 font-mono text-[11px] text-ink-secondary">
+                          {d.deviceClass}
+                        </td>
+                        <td className="max-w-[160px] truncate px-3 py-3 text-ink-secondary">
+                          {d.provider || d.manufacturer || '—'}
+                        </td>
+                        <td className="px-3 py-3 font-mono text-[11.5px] text-ink numeric-table">
+                          {d.version || '—'}
+                        </td>
+                        <td className="px-3 py-3 font-mono text-[11.5px] text-ink-muted numeric-table">
+                          {d.isMicrosoftInbox ? 'OS Inbox' : d.date || '—'}
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          {d.health === 'error' ? (
+                            <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white">
+                              Device Error
+                            </span>
+                          ) : d.health === 'unsigned' ? (
+                            <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                              Unsigned
+                            </span>
+                          ) : d.health === 'aging' ? (
+                            <span className="rounded-md border border-amber-accent/40 bg-amber-accent/12 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent">
+                              Aging ({Math.floor((d.ageDays ?? 0) / 365)}y+)
+                            </span>
+                          ) : d.isMicrosoftInbox ? (
+                            <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
+                              OS Inbox
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                              Signed
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -626,15 +724,17 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                 Windows Package Manager is built into Windows 11 and available as an official free
                 update for Windows 10 via Microsoft App Installer.
               </p>
-              <a
-                href={wingetState.installUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
-              >
-                Get Microsoft App Installer
-                <ExternalLink size={13} />
-              </a>
+              {safeHttpsUrl(wingetState.installUrl) && (
+                <a
+                  href={safeHttpsUrl(wingetState.installUrl)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
+                >
+                  Get Microsoft App Installer
+                  <ExternalLink size={13} />
+                </a>
+              )}
             </div>
           ) : wingetState.status === 'error' ? (
             <div className="py-10 text-center text-sm text-coral-accent">{wingetState.error}</div>
@@ -648,11 +748,12 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
           ) : (
             <div className="flex flex-col gap-4">
               <div className="divide-y divide-border">
-                {wingetState.upgrades.map((pkg) => {
-                  const isBusy = upgradingId === pkg.id;
+                {wingetState.upgrades.map((pkg, idx) => {
+                  const rowKey = getWingetRowKey(pkg, idx);
+                  const isBusy = upgradingId === rowKey;
                   return (
                     <div
-                      key={pkg.id}
+                      key={rowKey}
                       className="flex flex-col justify-between gap-3 py-3.5 sm:flex-row sm:items-center"
                     >
                       <div className="min-w-0">
@@ -690,42 +791,66 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                           </span>
                         ) : (
                           <>
-                            {confirmUninstallId === pkg.id ? (
-                              <span className="inline-flex items-center gap-1.5">
+                            {(() => {
+                              const lowerPkgId = pkg.id.toLowerCase();
+                              const isProtectedRuntime =
+                                lowerPkgId === 'microsoft.edge' ||
+                                lowerPkgId.startsWith('microsoft.vcredist.') ||
+                                lowerPkgId.startsWith('microsoft.dotnet.') ||
+                                lowerPkgId.startsWith('microsoft.windowsdesktop.') ||
+                                lowerPkgId.startsWith('microsoft.edgewebview2runtime') ||
+                                lowerPkgId.startsWith('microsoft.vclibs.') ||
+                                lowerPkgId.startsWith('microsoft.windowsappruntime.') ||
+                                lowerPkgId.startsWith('microsoft.desktopappinstaller');
+                              if (isProtectedRuntime) {
+                                return (
+                                  <span
+                                    title="Shared Windows runtime required by installed applications"
+                                    className="inline-flex items-center rounded-xl border border-border bg-elevated px-2.5 py-1.5 text-[11px] font-medium text-ink-muted"
+                                  >
+                                    Shared Runtime
+                                  </span>
+                                );
+                              }
+                              return confirmUninstallId === rowKey ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isWingetBusy}
+                                    onClick={() => void handleWingetAction(pkg, rowKey, 'uninstall')}
+                                    className="rounded-xl bg-coral-accent px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
+                                  >
+                                    Confirm Uninstall
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isWingetBusy}
+                                    onClick={() => setConfirmUninstallId(null)}
+                                    className="rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary disabled:opacity-45"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
                                 <button
                                   type="button"
-                                  disabled={Boolean(upgradingId)}
-                                  onClick={() => void handleWingetAction(pkg, 'uninstall')}
-                                  className="rounded-xl bg-coral-accent px-3 py-1.5 text-xs font-semibold text-white"
+                                  disabled={isWingetBusy}
+                                  onClick={() => setConfirmUninstallId(rowKey)}
+                                  className="inline-flex items-center gap-1 rounded-xl border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-coral-accent/40 hover:text-coral-accent disabled:opacity-45"
                                 >
-                                  Confirm Uninstall
+                                  <Trash2 size={13} />
+                                  Uninstall
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmUninstallId(null)}
-                                  className="rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary"
-                                >
-                                  Cancel
-                                </button>
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={Boolean(upgradingId)}
-                                onClick={() => setConfirmUninstallId(pkg.id)}
-                                className="inline-flex items-center gap-1 rounded-xl border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-coral-accent/40 hover:text-coral-accent disabled:opacity-45"
-                              >
-                                <Trash2 size={13} />
-                                Uninstall
-                              </button>
-                            )}
+                              );
+                            })()}
 
                             <button
                               type="button"
-                              disabled={Boolean(upgradingId)}
+                              disabled={isWingetBusy}
                               onClick={() =>
                                 void handleWingetAction(
                                   pkg,
+                                  rowKey,
                                   pkg.upgradeStrategy === 'side-by-side' ? 'install' : 'upgrade'
                                 )
                               }
@@ -745,13 +870,12 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                   );
                 })}
               </div>
-
-              {upgradeLog && (
-                <pre className="max-h-52 overflow-auto rounded-xl border border-border bg-anchor p-4 font-mono text-[11px] text-on-anchor-muted">
-                  {upgradeLog}
-                </pre>
-              )}
             </div>
+          )}
+          {upgradeLog && (
+            <pre className="mt-4 max-h-52 overflow-auto rounded-xl border border-border bg-anchor p-4 font-mono text-[11px] text-on-anchor-muted">
+              {upgradeLog}
+            </pre>
           )}
         </section>
       )}

@@ -1,12 +1,16 @@
-import { execFile } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { performance } from 'node:perf_hooks';
-import { promisify } from 'node:util';
-import { checkIsAdmin, runExe, runPowerShellJson } from './ps.mjs';
+import {
+  checkIsAdmin,
+  decodeWindowsOemBuffer,
+  execFileWithTreeTimeout,
+  getCachedWindowsOemCodePage,
+  getWindowsOemCodePage,
+  runExe,
+  runPowerShellJson,
+} from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 import { getWindowsOsInfo } from './optimizer.mjs';
-
-const execFileAsync = promisify(execFile);
 
 const IPV4_REGEX =
   /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
@@ -117,11 +121,111 @@ const DNS_BENCHMARK_DOMAINS = ['www.microsoft.com', 'github.com', 'cloudflare.co
 let activeIntegrityJob = null;
 const lastIntegrityResults = new Map();
 
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function isAsciiLetterOrSpaceByte(b) {
+  return b === 0x20 || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a);
+}
+
+function isSingleBytePrintableByte(b) {
+  return (
+    b === 0x09 ||
+    b === 0x0a ||
+    b === 0x0d ||
+    (b >= 0x20 && b <= 0x7e) ||
+    (b >= 0xa0 && b <= 0xff)
+  );
+}
+
+function isLikelySingleByteLatinSample(buffer, offsets, windowSize) {
+  let sampledPairs = 0;
+  let totalBytes = 0;
+  let printableSingleByte = 0;
+  let rawControlOrDel = 0;
+  let evenAsciiLetterOrSpace = 0;
+  let oddAsciiLetterOrSpace = 0;
+  for (const start of offsets) {
+    const end = Math.min(buffer.length, start + windowSize);
+    for (let i = start; i + 1 < end; i += 2) {
+      sampledPairs += 1;
+      const lo = buffer[i];
+      const hi = buffer[i + 1];
+      totalBytes += 2;
+      if (isSingleBytePrintableByte(lo)) printableSingleByte += 1;
+      if (isSingleBytePrintableByte(hi)) printableSingleByte += 1;
+      if ((lo >= 0x01 && lo <= 0x08) || lo === 0x0b || lo === 0x0c || (lo >= 0x0e && lo <= 0x1f) || lo === 0x7f) {
+        rawControlOrDel += 1;
+      }
+      if ((hi >= 0x01 && hi <= 0x08) || hi === 0x0b || hi === 0x0c || (hi >= 0x0e && hi <= 0x1f) || hi === 0x7f) {
+        rawControlOrDel += 1;
+      }
+      if (isAsciiLetterOrSpaceByte(lo)) evenAsciiLetterOrSpace += 1;
+      if (isAsciiLetterOrSpaceByte(hi)) oddAsciiLetterOrSpace += 1;
+    }
+  }
+  return (
+    sampledPairs >= 2 &&
+    rawControlOrDel === 0 &&
+    printableSingleByte / totalBytes >= 0.9 &&
+    evenAsciiLetterOrSpace / sampledPairs >= 0.5 &&
+    oddAsciiLetterOrSpace / sampledPairs >= 0.5
+  );
+}
+
+function isPlausibleUtf16LeSample(buffer, offsets, windowSize, { requireStrongCjk = false } = {}) {
+  let totalUnits = 0;
+  let validUnits = 0;
+  let nonAsciiScriptUnits = 0;
+  for (const start of offsets) {
+    const end = Math.min(buffer.length, start + windowSize);
+    for (let i = start; i + 1 < end; i += 2) {
+      const code = buffer[i] | (buffer[i + 1] << 8);
+      totalUnits += 1;
+      if (code >= 0xd800 && code <= 0xdfff) {
+        return false;
+      }
+      if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
+        return false;
+      }
+      if (
+        code === 0x09 ||
+        code === 0x0a ||
+        code === 0x0d ||
+        (code >= 0x20 && code <= 0x7e) ||
+        (code >= 0x00a0 && code <= 0x024f) ||
+        (code >= 0x0370 && code <= 0x06ff) ||
+        (code >= 0x2000 && code <= 0x206f) ||
+        (code >= 0x3000 && code <= 0x9fff) ||
+        (code >= 0xac00 && code <= 0xd7af) ||
+        (code >= 0xff00 && code <= 0xffef)
+      ) {
+        validUnits += 1;
+        if (
+          (code >= 0x0370 && code <= 0x03ff) || // Greek
+          (code >= 0x0400 && code <= 0x052f) || // Cyrillic
+          (code >= 0x0590 && code <= 0x05ff) || // Hebrew
+          (code >= 0x0600 && code <= 0x06ff) || // Arabic
+          (code >= 0x3000 && code <= 0x9fff) || // CJK / Kana
+          (code >= 0xac00 && code <= 0xd7af) || // Hangul
+          (code >= 0xff00 && code <= 0xffef) // Fullwidth
+        ) {
+          nonAsciiScriptUnits += 1;
+        }
+      }
+    }
+  }
+  if (totalUnits < 2) return false;
+  if (requireStrongCjk) {
+    return validUnits / totalUnits >= 0.95 && nonAsciiScriptUnits / totalUnits >= 0.8;
+  }
+  return validUnits / totalUnits >= 0.9 && nonAsciiScriptUnits >= 1;
+}
+
 /**
  * Decodes stdout/stderr buffers from Windows CLI tools such as sfc.exe (which
  * writes UTF-16LE to redirected pipes) and dism.exe (UTF-8 / ASCII).
  */
-export function decodeWindowsBuffer(buf) {
+export function decodeWindowsBuffer(buf, options = {}) {
   if (!buf) return '';
   if (typeof buf === 'string') return buf.replace(/\u0000/g, '');
   const buffer = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
@@ -129,20 +233,100 @@ export function decodeWindowsBuffer(buf) {
 
   // UTF-16LE BOM check
   if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    return buffer.slice(2).toString('utf16le');
+    return buffer.slice(2).toString('utf16le').replace(/\u0000/g, '');
   }
 
-  // Heuristic for BOM-less UTF-16LE (sfc.exe writes interleaved 0x00 bytes on Windows)
-  const sampleLen = Math.min(buffer.length, 400);
-  let zeroCount = 0;
-  for (let i = 0; i < sampleLen; i++) {
-    if (buffer[i] === 0) zeroCount++;
-  }
-  if (sampleLen >= 4 && zeroCount / sampleLen > 0.2) {
-    return buffer.toString('utf16le').replace(/\u0000/g, '');
+  // Heuristic for BOM-less UTF-16LE (sfc.exe writes interleaved 0x00 bytes on Windows).
+  // Sample start, middle, and end so leading CJK characters don't defeat detection.
+  if (buffer.length >= 4 && buffer.length % 2 === 0) {
+    const windowSize = Math.min(buffer.length, 400);
+    const offsets = Array.from(
+      new Set([
+        0,
+        Math.max(0, Math.floor((buffer.length - windowSize) / 2) & ~1),
+        Math.max(0, (buffer.length - windowSize) & ~1),
+      ])
+    );
+    let oddAsciiPairs = 0;
+    let maxOddAsciiRun = 0;
+    let evenZeros = 0;
+    let sampledPairs = 0;
+    for (const start of offsets) {
+      const end = Math.min(buffer.length, start + windowSize);
+      let currentRun = 0;
+      for (let i = start; i + 1 < end; i += 2) {
+        sampledPairs += 1;
+        const lo = buffer[i];
+        const hi = buffer[i + 1];
+        if (lo === 0) evenZeros += 1;
+        const isAsciiPair =
+          hi === 0 && (lo === 0x09 || lo === 0x0a || lo === 0x0d || (lo >= 0x20 && lo <= 0x7e));
+        if (isAsciiPair) {
+          oddAsciiPairs += 1;
+          currentRun += 1;
+          if (currentRun > maxOddAsciiRun) maxOddAsciiRun = currentRun;
+        } else {
+          currentRun = 0;
+        }
+      }
+    }
+
+    // Primary check: allow higher even-zero ratio (up to 20%) when odd-position ASCII NULs dominate
+    // (real Simplified Chinese sfc.exe output has U+5F00/U+9700/U+4E00 with low byte 0x00).
+    if (
+      sampledPairs >= 2 &&
+      evenZeros / sampledPairs < 0.2 &&
+      (oddAsciiPairs / sampledPairs > 0.2 || maxOddAsciiRun >= 4) &&
+      oddAsciiPairs > evenZeros * 2
+    ) {
+      return buffer.toString('utf16le').replace(/\u0000/g, '');
+    }
+
+    // Secondary check: CJK/Cyrillic/Greek/Hebrew/Arabic BOM-less UTF-16LE lines (where evenZeros may
+    // rival oddAsciiPairs, or oddAsciiPairs === 0) either fail strict UTF-8 decoding or contain raw
+    // control bytes (e.g. 0x03/0x04/0x05/0x06 high bytes in Cyrillic/Greek/Arabic UTF-16LE) while
+    // decoding cleanly as BMP script code units and NOT resembling single-byte Latin-1/CP1252 text.
+    if (sampledPairs >= 2 && evenZeros / sampledPairs < 0.2) {
+      let isCleanUtf8Text = true;
+      try {
+        UTF8_FATAL_DECODER.decode(buffer);
+      } catch {
+        isCleanUtf8Text = false;
+      }
+      if (isCleanUtf8Text) {
+        for (const start of offsets) {
+          const end = Math.min(buffer.length, start + windowSize);
+          for (let i = start; i < end; i += 1) {
+            const b = buffer[i];
+            if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+              isCleanUtf8Text = false;
+              break;
+            }
+          }
+          if (!isCleanUtf8Text) break;
+        }
+      }
+      if (
+        !isCleanUtf8Text &&
+        !isLikelySingleByteLatinSample(buffer, offsets, windowSize) &&
+        isPlausibleUtf16LeSample(buffer, offsets, windowSize, {
+          requireStrongCjk: oddAsciiPairs === 0,
+        })
+      ) {
+        return buffer.toString('utf16le').replace(/\u0000/g, '');
+      }
+    }
   }
 
-  return buffer.toString('utf8').replace(/^\uFEFF/, '');
+  // Valid strict UTF-8 decodes directly (ASCII, UTF-8 system locale, and UTF-8 test fixtures).
+  // Non-UTF-8 byte sequences (e.g. non-English OEM codepage output from dism.exe) fall back to the
+  // Windows OEM codepage decoder so accented/CJK/Cyrillic messages are not corrupted into U+FFFD.
+  try {
+    return UTF8_FATAL_DECODER.decode(buffer).replace(/^\uFEFF/, '');
+  } catch {
+    const oemCp = options?.oemCodePage ?? getCachedWindowsOemCodePage();
+    return decodeWindowsOemBuffer(buffer, oemCp).replace(/^\uFEFF/, '');
+  }
 }
 
 /**
@@ -180,18 +364,11 @@ export function parseIntegrityResult(actionId, stdout, stderr, exitCode) {
   let health = 'unknown';
   let summary = 'Completed system integrity command.';
 
-  if (/no component store corruption detected/i.test(lower)) {
-    health = 'healthy';
-    summary = 'Component store is healthy — no corruption detected.';
-  } else if (/did not find any integrity violations/i.test(lower)) {
-    health = 'healthy';
-    summary = 'Windows Resource Protection found no integrity violations.';
-  } else if (/restore operation completed successfully/i.test(lower)) {
-    health = 'repaired';
-    summary = 'DISM component store restore completed successfully.';
-  } else if (/found corrupt files and successfully repaired them/i.test(lower)) {
-    health = 'repaired';
-    summary = 'SFC found and successfully repaired corrupted Windows system files.';
+  const isSuccessExit = exitCode === 0 || exitCode === 3010;
+
+  if (/component store is not repairable/i.test(lower)) {
+    health = 'corrupted';
+    summary = 'Component store is corrupted and cannot be repaired automatically — an in-place Windows repair install may be required.';
   } else if (/found corrupt files but was unable to fix some/i.test(lower)) {
     health = 'corrupted';
     summary = 'SFC found corrupted files it could not repair — run DISM RestoreHealth first, then re-run SFC.';
@@ -201,7 +378,19 @@ export function parseIntegrityResult(actionId, stdout, stderr, exitCode) {
   } else if (/found integrity violations/i.test(lower)) {
     health = 'repairable';
     summary = 'SFC detected protected system file integrity violations — run SFC Scan & Repair.';
-  } else if (/pending system repair|pending reboot|restart windows/i.test(lower)) {
+  } else if (isSuccessExit && /no component store corruption detected/i.test(lower)) {
+    health = 'healthy';
+    summary = 'Component store is healthy — no corruption detected.';
+  } else if (isSuccessExit && /did not find any integrity violations/i.test(lower)) {
+    health = 'healthy';
+    summary = 'Windows Resource Protection found no integrity violations.';
+  } else if (isSuccessExit && /restore operation completed successfully/i.test(lower)) {
+    health = 'repaired';
+    summary = 'DISM component store restore completed successfully.';
+  } else if (isSuccessExit && /found corrupt files and successfully repaired them/i.test(lower)) {
+    health = 'repaired';
+    summary = 'SFC found and successfully repaired corrupted Windows system files.';
+  } else if (isSuccessExit && /pending system repair|pending reboot|restart windows/i.test(lower)) {
     health = 'needs-reboot';
     summary = 'A pending system repair requires restarting Windows before SFC/DISM can run again.';
   } else if (exitCode === 3010) {
@@ -210,9 +399,17 @@ export function parseIntegrityResult(actionId, stdout, stderr, exitCode) {
   } else if (exitCode !== 0) {
     health = 'error';
     summary = `Command exited with code ${exitCode}. Inspect output log below.`;
-  } else if (actionId === 'dism-restore') {
+  } else if (
+    actionId === 'dism-restore' &&
+    /(?:the operation completed successfully|der vorgang wurde erfolgreich abgeschlossen|der wiederherstellungsvorgang wurde erfolgreich abgeschlossen|l'opération a réussi|l'opération de restauration a réussi|la operación se completó correctamente|la operación de restauración (?:finalizó|se completó) correctamente|operação concluída com êxito|a operação de restauração foi concluída com êxito|operazione completata|operazione di ripristino completata|операция успешно завершена|операция восстановления успешно завершена|操作成功完成|还原操作已成功完成|操作は正常に完了しました|復元操作は正常に完了しました|작업을 완료했습니다|복원 작업을 완료했습니다)/i.test(
+      lower
+    )
+  ) {
     health = 'repaired';
     summary = 'DISM component store restore completed successfully.';
+  } else if (actionId === 'dism-restore') {
+    health = 'unknown';
+    summary = 'DISM restore finished (exit code 0) — inspect the command output below to confirm status.';
   } else if (actionId === 'dism-check' || actionId === 'dism-scan') {
     // DISM /ScanHealth exits 0 even when repairable corruption is detected; avoid falsely reporting healthy on non-English output
     health = 'unknown';
@@ -234,28 +431,30 @@ export function parseIntegrityResult(actionId, stdout, stderr, exitCode) {
 }
 
 async function runWindowsTool(exe, args, { timeoutMs = 120_000 } = {}) {
+  const oemCodePage = await getWindowsOemCodePage();
   try {
-    const { stdout, stderr } = await execFileAsync(exe, args, {
-      timeout: timeoutMs,
+    const { stdout, stderr } = await execFileWithTreeTimeout(exe, args, {
+      timeoutMs,
       maxBuffer: 16 * 1024 * 1024,
-      windowsHide: true,
       encoding: 'buffer',
     });
     return {
       ok: true,
-      stdout: decodeWindowsBuffer(stdout),
-      stderr: decodeWindowsBuffer(stderr),
+      stdout: decodeWindowsBuffer(stdout, { oemCodePage }),
+      stderr: decodeWindowsBuffer(stderr, { oemCodePage }),
       exitCode: 0,
       timedOut: false,
     };
   } catch (err) {
     const exitCode = typeof err?.code === 'number' ? err.code : 1;
-    const timedOut = Boolean(err?.killed);
+    const timedOut = Boolean(err?.timedOut || err?.killed);
     const ok = !timedOut && (exitCode === 0 || exitCode === 3010);
     return {
       ok,
-      stdout: decodeWindowsBuffer(err?.stdout),
-      stderr: decodeWindowsBuffer(err?.stderr) || (ok ? '' : String(err?.message || `${exe} failed`)),
+      stdout: decodeWindowsBuffer(err?.stdout, { oemCodePage }),
+      stderr:
+        decodeWindowsBuffer(err?.stderr, { oemCodePage }) ||
+        (ok ? '' : String(err?.message || `${exe} failed`)),
       exitCode,
       timedOut,
     };
@@ -475,12 +674,20 @@ export async function getNetworkDiagnostics() {
 }
 
 export function summarizePingSamples(timesMs, sentCount) {
-  const valid = timesMs.filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0);
-  const received = valid.length;
-  const lossPct = sentCount > 0 ? Math.round(((sentCount - received) / sentCount) * 100) : 100;
+  const valid = (Array.isArray(timesMs) ? timesMs : []).filter(
+    (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0
+  );
+  const rawSent = Math.max(0, Math.trunc(Number(sentCount) || 0));
+  const received = rawSent > 0 ? Math.min(rawSent, valid.length) : valid.length;
+  const safeSent = Math.max(rawSent, received);
+  const boundedValid = valid.slice(0, received);
+  const lossPct =
+    safeSent > 0
+      ? Math.max(0, Math.min(100, Math.round(((safeSent - received) / safeSent) * 100)))
+      : 100;
   if (received === 0) {
     return {
-      sent: sentCount,
+      sent: safeSent,
       received: 0,
       lossPct,
       minMs: null,
@@ -490,20 +697,20 @@ export function summarizePingSamples(timesMs, sentCount) {
       status: 'unreachable',
     };
   }
-  const minMs = Math.min(...valid);
-  const maxMs = Math.max(...valid);
-  const avgMs = Math.round((valid.reduce((a, b) => a + b, 0) / received) * 10) / 10;
+  const minMs = Math.min(...boundedValid);
+  const maxMs = Math.max(...boundedValid);
+  const avgMs = Math.round((boundedValid.reduce((a, b) => a + b, 0) / received) * 10) / 10;
   const jitterMs =
     received > 1
       ? Math.round(
-          (valid.slice(1).reduce((sum, v, idx) => sum + Math.abs(v - valid[idx]), 0) /
+          (boundedValid.slice(1).reduce((sum, v, idx) => sum + Math.abs(v - boundedValid[idx]), 0) /
             (received - 1)) *
             10
         ) / 10
       : 0;
-  const status = lossPct >= 50 ? 'unreachable' : lossPct > 0 || avgMs > 120 ? 'degraded' : 'good';
+  const status = lossPct > 0 || avgMs > 120 ? 'degraded' : 'good';
   return {
-    sent: sentCount,
+    sent: safeSent,
     received,
     lossPct,
     minMs,
@@ -531,8 +738,10 @@ export async function runNetworkProbe() {
   }
   targets.push(...STATIC_PING_TARGETS);
 
-  // Strict allowlist check: every target host must be a validated IPv4 literal
-  const safeTargets = targets.filter((t) => isValidIpv4(t.host));
+  // Strict allowlist check: every target host must be a validated trimmed IPv4 literal
+  const safeTargets = targets
+    .filter((t) => isValidIpv4(t.host))
+    .map((t) => ({ ...t, host: String(t.host).trim() }));
   const targetListPs = safeTargets.map((t) => `'${t.host}'`).join(', ');
 
   const pingScript = `
@@ -634,11 +843,26 @@ export async function runNetworkProbe() {
     Promise.all(DNS_BENCHMARK_DOMAINS.map((domain) => resolveUncachedWithFallback(domain))),
   ]);
 
+  const pingFailed = !pingRes.ok;
   const rawPings =
     pingRes.ok && pingRes.data ? (Array.isArray(pingRes.data) ? pingRes.data : [pingRes.data]) : [];
   const pingByHost = new Map(rawPings.map((r) => [r.host, r]));
 
   const pingTargets = safeTargets.map((target) => {
+    if (pingFailed) {
+      return {
+        ...target,
+        sent: 4,
+        received: 0,
+        lossPct: 100,
+        minMs: null,
+        avgMs: null,
+        maxMs: null,
+        jitterMs: null,
+        status: 'unreachable',
+        error: pingRes.error || 'Ping probe failed',
+      };
+    }
     const raw = pingByHost.get(target.host);
     const times = Array.isArray(raw?.times) ? raw.times : raw?.times !== undefined ? [raw.times] : [];
     const stats = summarizePingSamples(times, Number(raw?.sent) || 4);
@@ -664,7 +888,8 @@ export async function runNetworkProbe() {
       : null;
 
   return {
-    ok: true,
+    ok: !pingFailed || okDns.length > 0,
+    ...(pingFailed ? { pingError: pingRes.error || 'Ping probe failed.' } : {}),
     probedAt: new Date().toISOString(),
     summary: {
       gatewayMs: gatewayPing?.avgMs ?? null,

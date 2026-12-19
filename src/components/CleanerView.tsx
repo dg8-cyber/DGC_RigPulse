@@ -1,16 +1,50 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckSquare, RefreshCw, ShieldAlert, Square, Trash2 } from 'lucide-react';
 import { cn } from '../lib/cn';
-import { apiGet, apiPost } from '../lib/api';
+import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes } from '../lib/format';
-import type { CleanerScanResult } from '../types/rigpulse';
+import type { CleanerScanResult, CleanerTarget } from '../types/rigpulse';
 
 type CategoryFilter = 'all' | 'system' | 'gpu' | 'dev';
+
+interface TargetCleanOutcome {
+  id: string;
+  name: string;
+  ok: boolean;
+  error?: string | null;
+  warning?: string | null;
+  remaining?: number | null;
+  accessDeniedCount?: number;
+  bytesFreed: number;
+  filesDeleted: number;
+  skipped: number;
+}
 
 interface CleanOutcome {
   totalBytesFreed: number;
   totalFilesDeleted: number;
   totalSkipped: number;
+  outcomes?: TargetCleanOutcome[];
+}
+
+function reconcileAdminSelection(
+  prev: Set<string>,
+  targets: CleanerTarget[],
+  isAdmin: boolean
+): Set<string> | null {
+  let changed = false;
+  const next = new Set(prev);
+  for (const t of targets) {
+    if (!t.requiresAdmin) continue;
+    if (isAdmin && t.ok !== false && t.risk === 'safe' && t.bytes > 0 && !next.has(t.id)) {
+      next.add(t.id);
+      changed = true;
+    } else if (!isAdmin && next.has(t.id)) {
+      next.delete(t.id);
+      changed = true;
+    }
+  }
+  return changed ? next : null;
 }
 
 export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
@@ -28,27 +62,39 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const isAdminRef = useRef(isAdmin);
   isAdminRef.current = isAdmin;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
   const scanSeqRef = useRef(0);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const cleaningRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const runScan = useCallback(async (signal?: AbortSignal) => {
+    let effectiveSignal = signal;
+    if (!effectiveSignal) {
+      scanAbortRef.current?.abort();
+      const controller = new AbortController();
+      scanAbortRef.current = controller;
+      effectiveSignal = controller.signal;
+    }
     const seq = ++scanSeqRef.current;
     setScanState({ status: 'loading' });
     setConfirming(false);
     setActionError(null);
     try {
-      const data = await apiGet<CleanerScanResult & { ok: true }>('/api/cleaner/scan', signal);
-      if (signal?.aborted || seq !== scanSeqRef.current) return;
+      const data = await apiGet<CleanerScanResult & { ok: true }>('/api/cleaner/scan', effectiveSignal);
+      if (effectiveSignal.aborted || !mountedRef.current || seq !== scanSeqRef.current) return;
       setScanState({ status: 'ready', data });
       // Auto-select safe, non-zero, non-blocked targets
       const defaults = new Set<string>();
       for (const t of data.targets) {
-        if (t.risk === 'safe' && t.bytes > 0 && (!t.requiresAdmin || isAdminRef.current)) {
+        if (t.ok !== false && t.risk === 'safe' && t.bytes > 0 && (!t.requiresAdmin || isAdminRef.current)) {
           defaults.add(t.id);
         }
       }
       setSelectedIds(defaults);
     } catch (err) {
-      if (signal?.aborted || seq !== scanSeqRef.current) return;
+      if (effectiveSignal.aborted || !mountedRef.current || seq !== scanSeqRef.current) return;
       setScanState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Cache scan failed.',
@@ -57,32 +103,28 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
+    scanAbortRef.current = controller;
     void runScan(controller.signal);
-    return () => controller.abort();
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+      scanAbortRef.current?.abort();
+    };
   }, [runScan]);
 
   // Update admin-gated default selections when privilege state settles without re-scanning disk
   useEffect(() => {
     if (scanState.status !== 'ready') return;
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      let changed = false;
-      for (const t of scanState.data.targets) {
-        if (!t.requiresAdmin) continue;
-        if (isAdmin && t.risk === 'safe' && t.bytes > 0 && !next.has(t.id)) {
-          next.add(t.id);
-          changed = true;
-        } else if (!isAdmin && next.has(t.id)) {
-          next.delete(t.id);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
+    const next = reconcileAdminSelection(selectedIdsRef.current, scanState.data.targets, isAdmin);
+    if (!next) return;
+    setSelectedIds(next);
+    setConfirming(false);
   }, [isAdmin, scanState]);
 
   function toggleTarget(id: string) {
+    if (cleaning || cleaningRef.current) return;
     setConfirming(false);
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -93,20 +135,41 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   }
 
   async function handleClean() {
-    if (selectedIds.size === 0) return;
+    if (selectedIds.size === 0 || cleaning || cleaningRef.current) return;
+    cleaningRef.current = true;
     setCleaning(true);
     setActionError(null);
+    setLastOutcome(null);
     try {
       const res = await apiPost<CleanOutcome & { ok: true }>('/api/cleaner/clean', {
         targetIds: Array.from(selectedIds),
       });
+      if (!mountedRef.current) return;
       setLastOutcome(res);
       setConfirming(false);
       await runScan();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Cleanup failed.');
+      if (!mountedRef.current) return;
+      if (
+        err instanceof ApiRequestError &&
+        err.payload &&
+        Array.isArray(err.payload.outcomes)
+      ) {
+        const payload = err.payload;
+        setLastOutcome({
+          totalBytesFreed: Number(payload.totalBytesFreed) || 0,
+          totalFilesDeleted: Number(payload.totalFilesDeleted) || 0,
+          totalSkipped: Number(payload.totalSkipped) || 0,
+          outcomes: payload.outcomes as TargetCleanOutcome[],
+        });
+        setConfirming(false);
+        await runScan();
+      } else {
+        setActionError(err instanceof Error ? err.message : 'Cleanup failed.');
+      }
     } finally {
-      setCleaning(false);
+      cleaningRef.current = false;
+      if (mountedRef.current) setCleaning(false);
     }
   }
 
@@ -117,6 +180,8 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   const selectedBytes = targets
     .filter((t) => selectedIds.has(t.id))
     .reduce((sum, t) => sum + t.bytes, 0);
+  const visibleSelectedCount = filtered.filter((t) => selectedIds.has(t.id)).length;
+  const hiddenSelectedCount = Math.max(0, selectedIds.size - visibleSelectedCount);
 
   return (
     <div className="flex flex-col gap-6">
@@ -132,12 +197,12 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
           </p>
         </div>
 
-        <div className="flex items-center gap-4">
-          <div className="text-right">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+        <div className="flex shrink-0 items-center gap-4">
+          <div className="shrink-0 text-right">
+            <div className="whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
               Reclaimable Found
             </div>
-            <div className="font-display text-2xl font-bold text-ink numeric-kpi">
+            <div className="whitespace-nowrap font-display text-2xl font-bold text-ink numeric-kpi">
               {scanState.status === 'ready'
                 ? formatBytes(scanState.data.totalReclaimableBytes)
                 : '—'}
@@ -146,8 +211,11 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
           <button
             type="button"
             disabled={scanState.status === 'loading' || cleaning}
-            onClick={() => void runScan()}
-            className="inline-flex items-center gap-2 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50"
+            onClick={() => {
+              setLastOutcome(null);
+              void runScan();
+            }}
+            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50"
           >
             <RefreshCw size={14} className={cn(scanState.status === 'loading' && 'animate-spin')} />
             Rescan
@@ -155,19 +223,55 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
         </div>
       </section>
 
-      {lastOutcome && (
-        <div
-          role="status"
-          className="rounded-xl border border-emerald-accent/30 bg-emerald-accent/10 px-4 py-3 text-sm font-medium text-emerald-strong dark:text-emerald-accent"
-        >
-          Cleanup finished: freed{' '}
-          <span className="font-mono font-bold numeric-table">
-            {formatBytes(lastOutcome.totalBytesFreed)}
-          </span>{' '}
-          ({lastOutcome.totalFilesDeleted.toLocaleString()} files removed,{' '}
-          {lastOutcome.totalSkipped.toLocaleString()} locked/in-use skipped).
-        </div>
-      )}
+      {lastOutcome && (() => {
+        const outcomes = lastOutcome.outcomes ?? [];
+        const failedOutcomes = outcomes.filter((o) => !o.ok);
+        const warningOutcomes = outcomes.filter((o) => o.ok && Boolean(o.warning));
+        const hasIssues = failedOutcomes.length > 0 || warningOutcomes.length > 0;
+        return (
+          <div
+            role="status"
+            className={cn(
+              'rounded-xl border px-4 py-3 text-sm font-medium',
+              hasIssues
+                ? 'border-amber-accent/40 bg-amber-accent/10 text-ink'
+                : 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
+            )}
+          >
+            <div>
+              {hasIssues ? 'Cleanup finished with warnings: freed ' : 'Cleanup finished: freed '}
+              <span className="font-mono font-bold numeric-table">
+                {formatBytes(lastOutcome.totalBytesFreed)}
+              </span>{' '}
+              ({lastOutcome.totalFilesDeleted.toLocaleString()} files removed,{' '}
+              {lastOutcome.totalSkipped.toLocaleString()} locked/in-use skipped).
+            </div>
+            {failedOutcomes.length > 0 && (
+              <ul className="mt-2 space-y-1 text-xs text-coral-accent">
+                {failedOutcomes.map((o) => (
+                  <li key={o.id}>
+                    <strong>{o.name}:</strong>{' '}
+                    {o.error
+                      ? o.warning
+                        ? `${o.error} (${o.warning})`
+                        : o.error
+                      : o.warning || 'Target could not be cleaned.'}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {warningOutcomes.length > 0 && (
+              <ul className="mt-2 space-y-1 text-xs text-amber-accent">
+                {warningOutcomes.map((o) => (
+                  <li key={o.id}>
+                    <strong>{o.name}:</strong> {o.warning}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })()}
 
       {actionError && (
         <div
@@ -207,7 +311,8 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
 
         <div className="flex items-center gap-2.5">
           <span className="font-mono text-xs text-ink-secondary numeric-table">
-            Selected: <strong className="text-ink">{selectedIds.size}</strong> ({formatBytes(selectedBytes)})
+            Selected: <strong className="text-ink">{selectedIds.size}</strong> ({formatBytes(selectedBytes)}
+            {hiddenSelectedCount > 0 ? `, ${hiddenSelectedCount} in other tabs` : ''})
           </span>
 
           {!confirming ? (
@@ -268,10 +373,11 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                   <div className="flex min-w-0 items-start gap-3.5">
                     <button
                       type="button"
+                      disabled={cleaning}
                       onClick={() => toggleTarget(target.id)}
                       aria-pressed={checked}
                       aria-label={`Select ${target.name}`}
-                      className="-ml-1.5 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p-1.5 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink"
+                      className="-ml-1.5 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p-1.5 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {checked ? (
                         <CheckSquare size={18} className="text-emerald-accent" />
@@ -298,6 +404,11 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                             Admin recommended
                           </span>
                         )}
+                        {target.ok === false && (
+                          <span className="rounded-md border border-amber-accent/40 bg-amber-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent">
+                            Scan unavailable
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-ink-secondary">{target.description}</p>
                       <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
@@ -308,13 +419,26 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
 
                   <div className="flex shrink-0 items-center justify-end gap-4 pl-8 sm:pl-0">
                     <div className="text-right">
-                      <div className="font-mono text-sm font-bold text-ink numeric-table">
-                        {target.exists ? formatBytes(target.bytes) : 'Not present'}
-                      </div>
-                      <div className="font-mono text-[11px] text-ink-muted numeric-table">
-                        {target.files.toLocaleString()}
-                        {target.truncated ? '+' : ''} files
-                      </div>
+                      {target.ok === false ? (
+                        <>
+                          <div className="font-mono text-sm font-bold text-amber-accent">
+                            Unavailable
+                          </div>
+                          <div className="font-mono text-[11px] text-ink-muted">
+                            Could not inspect
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="font-mono text-sm font-bold text-ink numeric-table">
+                            {target.exists ? formatBytes(target.bytes) : 'Not present'}
+                          </div>
+                          <div className="font-mono text-[11px] text-ink-muted numeric-table">
+                            {target.files.toLocaleString()}
+                            {target.truncated ? '+' : ''} files
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>

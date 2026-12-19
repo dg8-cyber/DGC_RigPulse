@@ -44,22 +44,31 @@ export function OptimizerView({
   const [hideUnsupported, setHideUnsupported] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const mutatingRef = useRef(false);
   const mountedRef = useRef(true);
 
   const loadAll = useCallback(async (signal?: AbortSignal) => {
+    let effectiveSignal = signal;
+    if (!effectiveSignal) {
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+      effectiveSignal = controller.signal;
+    }
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setPlansError(null);
     try {
       const [planResult, tweakResult, startResult] = await Promise.allSettled([
-        apiGet<PowerPlansResponse>('/api/optimizer/power-plans', signal),
+        apiGet<PowerPlansResponse>('/api/optimizer/power-plans', effectiveSignal),
         apiGet<{ ok: true; osInfo?: WindowsOsInfo; tweaks: CuratedTweak[] }>(
           '/api/optimizer/tweaks',
-          signal
+          effectiveSignal
         ),
-        apiGet<{ ok: true; items: StartupItem[] }>('/api/optimizer/startup', signal),
+        apiGet<{ ok: true; items: StartupItem[] }>('/api/optimizer/startup', effectiveSignal),
       ]);
-      if (signal?.aborted || !mountedRef.current || seq !== loadSeqRef.current) return;
+      if (effectiveSignal.aborted || !mountedRef.current || seq !== loadSeqRef.current) return;
 
       const errors: string[] = [];
 
@@ -104,7 +113,7 @@ export function OptimizerView({
         setBanner({ kind: 'err', text: errors.join(' · ') });
       }
     } finally {
-      if (!signal?.aborted && mountedRef.current && seq === loadSeqRef.current) {
+      if (!effectiveSignal.aborted && mountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
       }
     }
@@ -113,33 +122,40 @@ export function OptimizerView({
   useEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
+    loadAbortRef.current = controller;
     void loadAll(controller.signal);
     return () => {
       mountedRef.current = false;
       controller.abort();
+      loadAbortRef.current?.abort();
     };
   }, [loadAll]);
 
   async function handleSelectPlan(plan: PowerPlan) {
-    if (plan.active || busyKey !== null) return;
+    if (plan.active || busyKey !== null || mutatingRef.current) return;
+    mutatingRef.current = true;
     setBusyKey(`plan:${plan.guid}`);
     setBanner(null);
     try {
       await apiPost('/api/optimizer/power-plans', { guid: plan.guid });
+      if (!mountedRef.current) return;
       setBanner({ kind: 'ok', text: `Switched active Windows Power Plan to "${plan.name}".` });
       await loadAll();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Power plan switch failed.',
       });
     } finally {
+      mutatingRef.current = false;
       if (mountedRef.current) setBusyKey(null);
     }
   }
 
   async function handleUnlockUltimate() {
-    if (busyKey !== null) return;
+    if (busyKey !== null || mutatingRef.current) return;
+    mutatingRef.current = true;
     setBusyKey('plan:unlock-ultimate');
     setBanner(null);
     try {
@@ -147,6 +163,7 @@ export function OptimizerView({
         '/api/optimizer/power-plans/unlock-ultimate',
         { activate: false }
       );
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'ok',
         text:
@@ -155,18 +172,20 @@ export function OptimizerView({
       });
       await loadAll();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text:
           err instanceof Error ? err.message : 'Failed to unlock Ultimate Performance power plan.',
       });
     } finally {
+      mutatingRef.current = false;
       if (mountedRef.current) setBusyKey(null);
     }
   }
 
   async function handleTweakAction(tweak: CuratedTweak, mode: 'recommended' | 'default') {
-    if (busyKey !== null) return;
+    if (busyKey !== null || mutatingRef.current) return;
     const needsConfirm =
       mode === 'recommended' && (tweak.risk === 'moderate' || tweak.rebootRequired);
     if (needsConfirm && confirmTweakId !== tweak.id) {
@@ -174,6 +193,7 @@ export function OptimizerView({
       return;
     }
     setConfirmTweakId(null);
+    mutatingRef.current = true;
     setBusyKey(`tweak:${tweak.id}`);
     setBanner(null);
     try {
@@ -181,6 +201,7 @@ export function OptimizerView({
         id: tweak.id,
         mode,
       });
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'ok',
         text:
@@ -189,33 +210,41 @@ export function OptimizerView({
       });
       await loadAll();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Tweak update failed.' });
     } finally {
+      mutatingRef.current = false;
       if (mountedRef.current) setBusyKey(null);
     }
   }
 
   async function handleStartupToggle(item: StartupItem) {
-    if (busyKey !== null) return;
+    if (busyKey !== null || mutatingRef.current) return;
+    mutatingRef.current = true;
     setBusyKey(`startup:${item.id}`);
     setBanner(null);
     try {
       await apiPost('/api/optimizer/startup/toggle', {
         scope: item.scope,
+        runKey: item.runKey,
         name: item.name,
         enabled: !item.enabled,
       });
+      if (!mountedRef.current) return;
+      const scopeLabel = item.runKey === 'Run32' ? `${item.scope} (32-bit)` : item.scope;
       setBanner({
         kind: 'ok',
-        text: `${!item.enabled ? 'Enabled' : 'Disabled'} startup item "${item.name}" (${item.scope}).`,
+        text: `${!item.enabled ? 'Enabled' : 'Disabled'} startup item "${item.name}" (${scopeLabel}).`,
       });
       await loadAll();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Startup toggle failed.',
       });
     } finally {
+      mutatingRef.current = false;
       if (mountedRef.current) setBusyKey(null);
     }
   }
@@ -267,9 +296,9 @@ export function OptimizerView({
 
         <button
           type="button"
-          disabled={loading}
+          disabled={loading || busyKey !== null}
           onClick={() => void loadAll()}
-          className="inline-flex items-center gap-2 self-start rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong sm:self-auto"
+          className="inline-flex shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50 sm:self-auto"
         >
           <RefreshCw size={14} className={cn(loading && 'animate-spin')} />
           Refresh State
@@ -343,7 +372,8 @@ export function OptimizerView({
                 <button
                   key={plan.guid}
                   type="button"
-                  disabled={busyKey !== null}
+                  aria-pressed={plan.active}
+                  disabled={busyKey !== null || plan.active}
                   onClick={() => void handleSelectPlan(plan)}
                   className={cn(
                     'flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors',
@@ -616,7 +646,7 @@ export function OptimizerView({
                           {item.name}
                         </span>
                         <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink-secondary">
-                          {item.scope}
+                          {item.runKey === 'Run32' ? `${item.scope} (32-bit)` : item.scope}
                         </span>
                       </div>
                       <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">

@@ -19,13 +19,13 @@ import { formatBytes } from '../lib/format';
 import type { HardwareInventory } from '../types/rigpulse';
 
 function formatCacheKb(kb: number | null): string {
-  if (!kb || kb <= 0) return '—';
+  if (kb === null || !Number.isFinite(kb) || kb <= 0) return '—';
   if (kb >= 1024) return `${(kb / 1024).toFixed(kb % 1024 === 0 ? 0 : 1)} MB`;
   return `${kb} KB`;
 }
 
 function formatPowerOnHours(hours: number | null): { primary: string; sub: string | null } {
-  if (hours === null || hours < 0) return { primary: '—', sub: null };
+  if (hours === null || !Number.isFinite(hours) || hours < 0) return { primary: '—', sub: null };
   const primary = `${hours.toLocaleString()} h`;
   if (hours < 24) return { primary, sub: '< 1 day' };
   const days = Math.round(hours / 24);
@@ -69,7 +69,7 @@ function buildSpecSheet(hw: HardwareInventory): string {
     `- **Memory:** ${formatBytes(hw.memory.totalInstalledBytes, 0)} ${memType}${speed ? ` @ ${speed} MT/s` : ''}${dimmSuffix}`,
     `- **Motherboard:** ${board || 'Unknown'}${hw.motherboard.biosVersion ? ` (BIOS ${hw.motherboard.biosVersion})` : ''}`,
     storageLines,
-    `- **OS:** ${hw.os.caption}${hw.os.build ? ` (Build ${hw.os.build})` : ''}`,
+    `- **OS:** ${hw.os.caption || 'Windows'}${hw.os.build ? ` (Build ${hw.os.build})` : ''}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -84,17 +84,24 @@ export function HardwareView() {
   const [copied, setCopied] = useState(false);
   const [showMac, setShowMac] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
-  async function loadHardware(force = false, signal?: AbortSignal) {
+  async function loadHardware(force = false) {
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+    const { signal } = controller;
     setState({ status: 'loading' });
     try {
       const res = await apiGet<{ ok: true; hardware: HardwareInventory }>(
         `/api/hardware${force ? '?refresh=1' : ''}`,
         signal
       );
+      if (signal.aborted || !mountedRef.current) return;
       setState({ status: 'ready', data: res.hardware });
     } catch (err) {
-      if (signal?.aborted) return;
+      if (signal.aborted || !mountedRef.current) return;
       setState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Failed to inspect system hardware.',
@@ -103,10 +110,11 @@ export function HardwareView() {
   }
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadHardware(false, controller.signal);
+    mountedRef.current = true;
+    void loadHardware(false);
     return () => {
-      controller.abort();
+      mountedRef.current = false;
+      scanAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -117,13 +125,14 @@ export function HardwareView() {
     if (state.status !== 'ready') return;
     try {
       await navigator.clipboard.writeText(buildSpecSheet(state.data));
+      if (!mountedRef.current) return;
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
       copyTimerRef.current = window.setTimeout(() => {
         copyTimerRef.current = null;
-        setCopied(false);
+        if (mountedRef.current) setCopied(false);
       }, 2000);
     } catch {
       // ignore clipboard errors
@@ -176,6 +185,16 @@ export function HardwareView() {
         </section>
       ) : (
         <>
+          {typeof state.data.error === 'string' && state.data.error.trim().length > 0 && (
+            <div
+              role="alert"
+              className="flex items-center gap-2.5 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+            >
+              <ShieldAlert size={16} className="shrink-0" />
+              <span>{state.data.error}</span>
+            </div>
+          )}
+
           {/* Top Primary Silicon Row: CPU + Motherboard/Firmware */}
           <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
             {/* Processor */}
@@ -196,38 +215,38 @@ export function HardwareView() {
                 </h2>
               </div>
 
-              <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                <div className="rounded-xl bg-anchor-subtle p-3">
+              <div className="mt-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 2xl:gap-3">
+                <div className="rounded-xl bg-anchor-subtle p-2.5 2xl:p-3">
                   <div className="text-[11px] text-on-anchor-muted">Cores / Threads</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                  <div className="mt-1 whitespace-nowrap font-mono text-[13px] font-bold text-on-anchor numeric-table 2xl:text-sm">
                     {state.data.cpu.cores}C / {state.data.cpu.threads}T
                   </div>
                 </div>
-                <div className="rounded-xl bg-anchor-subtle p-3">
+                <div className="rounded-xl bg-anchor-subtle p-2.5 2xl:p-3">
                   <div className="text-[11px] text-on-anchor-muted">Base Clock</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                  <div className="mt-1 whitespace-nowrap font-mono text-[13px] font-bold text-on-anchor numeric-table 2xl:text-sm">
                     {state.data.cpu.maxClockMhz
                       ? `${(state.data.cpu.maxClockMhz / 1000).toFixed(2)} GHz`
                       : '—'}
                   </div>
                 </div>
-                <div className="rounded-xl bg-anchor-subtle p-3">
+                <div className="rounded-xl bg-anchor-subtle p-2.5 2xl:p-3">
                   <div className="text-[11px] text-on-anchor-muted">L2 Cache</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                  <div className="mt-1 whitespace-nowrap font-mono text-[13px] font-bold text-on-anchor numeric-table 2xl:text-sm">
                     {formatCacheKb(state.data.cpu.l2CacheKb)}
                   </div>
                 </div>
-                <div className="rounded-xl bg-anchor-subtle p-3">
+                <div className="rounded-xl bg-anchor-subtle p-2.5 2xl:p-3">
                   <div className="text-[11px] text-on-anchor-muted">L3 Cache</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-on-anchor numeric-table">
+                  <div className="mt-1 whitespace-nowrap font-mono text-[13px] font-bold text-on-anchor numeric-table 2xl:text-sm">
                     {formatCacheKb(state.data.cpu.l3CacheKb)}
                   </div>
                 </div>
-                <div className="rounded-xl bg-anchor-subtle p-3">
+                <div className="rounded-xl bg-anchor-subtle p-2.5 2xl:p-3">
                   <div className="text-[11px] text-on-anchor-muted">Virtualization</div>
                   <div
                     className={cn(
-                      'mt-1 font-mono text-sm font-bold',
+                      'mt-1 whitespace-nowrap font-mono text-[13px] font-bold 2xl:text-sm',
                       state.data.cpu.virtualizationEnabled ? 'text-emerald-400' : 'text-amber-400'
                     )}
                   >
@@ -335,7 +354,7 @@ export function HardwareView() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="font-display text-sm font-bold text-ink">{gpu.name}</div>
                     <span className="shrink-0 rounded-md bg-emerald-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-white numeric-table dark:text-anchor">
-                      {formatBytes(gpu.vramBytes, 0)} VRAM
+                      {gpu.vramBytes > 0 ? `${formatBytes(gpu.vramBytes, 0)} VRAM` : 'Shared VRAM'}
                     </span>
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">

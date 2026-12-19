@@ -43,6 +43,7 @@ export interface ProcessItem {
   cpuSeconds: number;
   threads: number;
   priority: string;
+  startTime?: string | null;
   isProtected?: boolean;
 }
 
@@ -112,6 +113,7 @@ export interface CleanerTarget {
   description: string;
   paths: string[];
   exists: boolean;
+  ok?: boolean;
   bytes: number;
   files: number;
   truncated: boolean;
@@ -147,6 +149,7 @@ export interface PowerPlansResponse {
 export interface StartupItem {
   id: string;
   scope: 'HKCU' | 'HKLM';
+  runKey?: 'Run' | 'Run32';
   name: string;
   command: string;
   enabled: boolean;
@@ -168,7 +171,7 @@ export interface CuratedTweak {
   registryPath: string;
   valueName: string;
   recommendedValue: number;
-  defaultValue: number;
+  defaultValue: number | null;
   recommendedLabel: string;
   defaultLabel: string;
   currentValue: number | null;
@@ -284,6 +287,7 @@ export interface DnsBenchmarkItem {
 
 export interface NetworkProbeResult {
   ok: true;
+  pingError?: string | null;
   probedAt: string;
   summary: {
     gatewayMs: number | null;
@@ -397,6 +401,7 @@ export interface StorageSmartMetrics {
 export interface HardwareInventory {
   scannedAt: string;
   isAdmin?: boolean;
+  error?: string | null;
   cpu: {
     name: string;
     manufacturer: string;

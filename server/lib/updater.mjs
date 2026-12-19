@@ -6,8 +6,13 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { appendAuditEntry, ensureProtectedAdminDir, getDataDir } from './audit-store.mjs';
-import { checkIsAdmin, escapePsSingleQuoted } from './ps.mjs';
+import {
+  appendAuditEntry,
+  assertNotReparsePoint,
+  ensureProtectedAdminDir,
+  getDataDir,
+} from './audit-store.mjs';
+import { checkIsAdminStrict, escapePsSingleQuoted, PS_EXE, runPowerShell } from './ps.mjs';
 import { stopTelemetryWorker } from './telemetry.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,14 +24,15 @@ const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ASSET_BYTES = 150 * 1024 * 1024; // 150 MB safety cap
 const MAX_SUMS_BYTES = 1024 * 1024; // 1 MB safety cap for SHA256SUMS.txt
 
-const ALLOWED_DOWNLOAD_HOSTS = new Set([
-  'github.com',
+const ALLOWED_CDN_DOWNLOAD_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
 
 let cachedCheck = null;
 let cachedAt = 0;
+let installInFlight = false;
+let settingsWriteQueue = Promise.resolve();
 
 let installState = {
   phase: 'idle', // idle | downloading | verifying | installing | error
@@ -45,12 +51,20 @@ function readPackageMeta() {
     const version = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.0.0';
     let repo = DEFAULT_REPO;
     const repoUrl = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url || '';
-    const match = repoUrl.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?$/i);
-    if (match) repo = match[1];
+    const match = repoUrl.match(/(?:https?:\/\/|git@)github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?$/i);
+    if (match && isValidRepoSlug(match[1])) repo = match[1];
     return { version, repo };
   } catch {
     return { version: '1.0.0', repo: DEFAULT_REPO };
   }
+}
+
+function isValidRepoSlug(value) {
+  if (typeof value !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(value)) return false;
+  const [owner, name] = value.split('/');
+  if (!owner || !name) return false;
+  if (owner === '.' || owner === '..' || name === '.' || name === '..') return false;
+  return true;
 }
 
 export function getAppVersion() {
@@ -59,7 +73,7 @@ export function getAppVersion() {
 
 export function getUpdateRepo() {
   const override = process.env.RIGPULSE_UPDATE_REPO?.trim();
-  if (override && /^[\w.-]+\/[\w.-]+$/.test(override)) {
+  if (override && isValidRepoSlug(override)) {
     return override;
   }
   return readPackageMeta().repo;
@@ -77,14 +91,30 @@ export function detectInstallMode(rootDir = PROJECT_ROOT) {
 
 export function parseSemver(input) {
   const cleaned = String(input || '').trim().replace(/^v/i, '');
-  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  const match = cleaned.match(
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
+  );
   if (!match) return null;
+  const prerelease = match[4] ? match[4].split('.') : [];
+  // SemVer 2.0.0: numeric prerelease identifiers MUST NOT include leading zeroes
+  for (const id of prerelease) {
+    if (/^0\d+$/.test(id)) return null;
+  }
+  const majorBig = BigInt(match[1]);
+  const minorBig = BigInt(match[2]);
+  const patchBig = BigInt(match[3]);
+  const baseRaw = `${match[1]}.${match[2]}.${match[3]}${match[4] ? `-${match[4]}` : ''}`;
   return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4] ? match[4].split('.') : [],
-    raw: `${match[1]}.${match[2]}.${match[3]}${match[4] ? `-${match[4]}` : ''}`,
+    major: Number(majorBig),
+    minor: Number(minorBig),
+    patch: Number(patchBig),
+    majorBig,
+    minorBig,
+    patchBig,
+    prerelease,
+    build: match[5] || '',
+    raw: baseRaw,
+    exactRaw: match[5] ? `${baseRaw}+${match[5]}` : baseRaw,
   };
 }
 
@@ -92,9 +122,9 @@ export function compareSemver(a, b) {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
   if (!pa || !pb) return 0;
-  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
-  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
-  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  if (pa.majorBig !== pb.majorBig) return pa.majorBig > pb.majorBig ? 1 : -1;
+  if (pa.minorBig !== pb.minorBig) return pa.minorBig > pb.minorBig ? 1 : -1;
+  if (pa.patchBig !== pb.patchBig) return pa.patchBig > pb.patchBig ? 1 : -1;
 
   // Release beats prerelease of the same version
   if (pa.prerelease.length === 0 && pb.prerelease.length > 0) return 1;
@@ -106,8 +136,8 @@ export function compareSemver(a, b) {
     const sb = pb.prerelease[i];
     if (sa === undefined) return -1;
     if (sb === undefined) return 1;
-    const na = /^\d+$/.test(sa) ? Number(sa) : null;
-    const nb = /^\d+$/.test(sb) ? Number(sb) : null;
+    const na = /^\d+$/.test(sa) ? BigInt(sa) : null;
+    const nb = /^\d+$/.test(sb) ? BigInt(sb) : null;
     if (na !== null && nb !== null) {
       if (na !== nb) return na > nb ? 1 : -1;
     } else if (na !== null) {
@@ -130,32 +160,167 @@ export function parseSha256Sums(content) {
     const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
     if (!match) continue;
     const hash = match[1].toLowerCase();
-    const filename = path.basename(match[2].trim());
-    if (filename) map.set(filename.toLowerCase(), hash);
+    const rawName = match[2].trim();
+    // Reject path traversal or directory components inside SHA256SUMS.txt
+    if (!rawName || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
+      continue;
+    }
+    const key = rawName.toLowerCase();
+    const existing = map.get(key);
+    if (existing && existing !== hash) {
+      throw new Error(`Conflicting duplicate SHA-256 entry for ${rawName} in SHA256SUMS.txt.`);
+    }
+    map.set(key, hash);
   }
   return map;
 }
 
-export function isTrustedReleaseAssetUrl(urlStr, repo) {
+function hasUnsafeRawPath(rawPath) {
+  if (/[\x00-\x1f\x7f\\]/.test(rawPath)) return true;
+  const lower = rawPath.toLowerCase();
+  if (lower.includes('%2f') || lower.includes('%5c')) return true;
+  let decoded;
   try {
-    const parsed = new URL(String(urlStr || ''));
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return true;
+  }
+  if (/[\x00-\x1f\x7f\\]/.test(decoded)) return true;
+  if (rawPath.split('/').some((seg) => seg === '.' || seg === '..')) return true;
+  if (decoded.split('/').some((seg) => seg === '.' || seg === '..')) return true;
+  return false;
+}
+
+function hasUnsafeRawLocation(rawLocation) {
+  if (typeof rawLocation !== 'string' || !rawLocation || rawLocation.trim() !== rawLocation) {
+    return true;
+  }
+  if (/[\x00-\x1f\x7f\\]/.test(rawLocation)) return true;
+  const withoutQuery = rawLocation.split(/[?#]/, 1)[0];
+  let pathPart = withoutQuery;
+  if (withoutQuery.startsWith('//')) {
+    const pathStart = withoutQuery.indexOf('/', 2);
+    pathPart = pathStart === -1 ? '' : withoutQuery.slice(pathStart);
+  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(withoutQuery)) {
+    if (!/^https:\/\//i.test(withoutQuery)) return true;
+    const pathStart = withoutQuery.indexOf('/', 8);
+    pathPart = pathStart === -1 ? '' : withoutQuery.slice(pathStart);
+  }
+  return pathPart ? hasUnsafeRawPath(pathPart) : false;
+}
+
+export function isTrustedReleaseAssetUrl(urlStr, repo, { allowCdn = false } = {}) {
+  try {
+    if (!isValidRepoSlug(repo)) return false;
+    const raw = String(urlStr || '');
+    if (!raw || raw.trim() !== raw || /[\x00-\x1f\x7f\\]/.test(raw)) return false;
+    // Require literal https:// before pre-normalization path extraction so scheme-relative
+    // forms like https:github.com/... or https:/github.com/... cannot bypass dot-segment checks
+    if (!/^https:\/\//i.test(raw)) return false;
+    // Reject literal or percent-encoded traversal/separator/control chars BEFORE WHATWG URL collapses them
+    const withoutQuery = raw.split(/[?#]/, 1)[0];
+    const pathStart = withoutQuery.indexOf('/', 8);
+    if (pathStart !== -1 && hasUnsafeRawPath(withoutQuery.slice(pathStart))) {
+      return false;
+    }
+    const parsed = new URL(raw);
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    const rawPath = parsed.pathname;
+    if (!rawPath.startsWith('/') || hasUnsafeRawPath(rawPath)) return false;
+    const lowerRawPath = rawPath.toLowerCase();
+
     const host = parsed.hostname.toLowerCase();
     if (host === 'github.com') {
       const expectedPrefix = `/${repo.toLowerCase()}/releases/download/`;
-      return parsed.pathname.toLowerCase().startsWith(expectedPrefix);
+      if (!lowerRawPath.startsWith(expectedPrefix)) return false;
+      const parts = rawPath.slice(expectedPrefix.length).split('/');
+      return parts.length === 2 && parts[0].length > 0 && parts[1].length > 0;
     }
-    return ALLOWED_DOWNLOAD_HOSTS.has(host);
+    return allowCdn && ALLOWED_CDN_DOWNLOAD_HOSTS.has(host) && rawPath.length > 1;
   } catch {
     return false;
   }
 }
 
-export function selectReleaseAssets(release, repo) {
+export function selectReleaseAssets(release, repo, { requireTag = false } = {}) {
+  const empty = { setupAsset: null, portableAsset: null, checksumsAsset: null };
+  if (!isValidRepoSlug(repo)) return empty;
   const assets = Array.isArray(release?.assets) ? release.assets : [];
-  const findAsset = (matcher) => {
+  const hasTagProp = Boolean(release && Object.hasOwn(release, 'tag_name'));
+  const rawTag = typeof release?.tag_name === 'string' ? release.tag_name.trim() : '';
+  const parsedTag = rawTag ? parseSemver(rawTag) : null;
+  if ((requireTag || hasTagProp) && (!rawTag || !parsedTag)) {
+    return empty;
+  }
+  const downloadPrefix = `/${repo.toLowerCase()}/releases/download/`;
+  let inferredTag = null;
+
+  const findAsset = (matcher, { checkVersion = false } = {}) => {
     const item = assets.find((a) => typeof a?.name === 'string' && matcher(a.name));
-    if (!item || !isTrustedReleaseAssetUrl(item.browser_download_url, repo)) return null;
+    if (!item || !isTrustedReleaseAssetUrl(item.browser_download_url, repo, { allowCdn: false })) {
+      return null;
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(item.browser_download_url);
+    } catch {
+      return null;
+    }
+    if (parsedUrl.search || parsedUrl.hash) {
+      return null;
+    }
+    if (!parsedUrl.pathname.toLowerCase().startsWith(downloadPrefix)) {
+      return null;
+    }
+    const parts = parsedUrl.pathname.slice(downloadPrefix.length).split('/');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return null;
+    }
+    let urlTagDecoded;
+    let urlFileDecoded;
+    try {
+      // decodeURIComponent preserves literal '+' and decodes '%2B' -> '+' (unlike query decoding)
+      urlTagDecoded = decodeURIComponent(parts[0]);
+      urlFileDecoded = decodeURIComponent(parts[1]);
+    } catch {
+      return null;
+    }
+    if (
+      /[\x00-\x1f\x7f/\\]/.test(urlTagDecoded) ||
+      /[\x00-\x1f\x7f/\\]/.test(urlFileDecoded) ||
+      urlTagDecoded === '.' ||
+      urlTagDecoded === '..'
+    ) {
+      return null;
+    }
+    // Exact filename URL segment match
+    if (urlFileDecoded !== item.name) {
+      return null;
+    }
+    const urlTagParsed = parseSemver(urlTagDecoded);
+    if (!urlTagParsed) {
+      return null;
+    }
+    if (rawTag) {
+      if (urlTagDecoded !== rawTag) {
+        return null;
+      }
+    } else if (inferredTag && urlTagDecoded !== inferredTag) {
+      return null;
+    }
+    const effectiveTag = parsedTag || urlTagParsed;
+    if (checkVersion) {
+      const verMatch = item.name.match(/-v([0-9A-Za-z.+-]+)-win-x64-/i);
+      const assetVer = verMatch ? parseSemver(verMatch[1]) : null;
+      if (!assetVer || assetVer.exactRaw !== effectiveTag.exactRaw) {
+        return null;
+      }
+    }
+    if (!rawTag && !inferredTag) {
+      inferredTag = urlTagDecoded;
+    }
     return {
       name: item.name,
       url: item.browser_download_url,
@@ -164,8 +329,12 @@ export function selectReleaseAssets(release, repo) {
   };
 
   return {
-    setupAsset: findAsset((n) => /^(?:DGC_)?RigPulse-v[\w.-]+-win-x64-Setup\.exe$/i.test(n)),
-    portableAsset: findAsset((n) => /^(?:DGC_)?RigPulse-v[\w.-]+-win-x64-portable\.zip$/i.test(n)),
+    setupAsset: findAsset((n) => /^(?:DGC_)?RigPulse-v[0-9A-Za-z.+-]+-win-x64-Setup\.exe$/i.test(n), {
+      checkVersion: true,
+    }),
+    portableAsset: findAsset((n) => /^(?:DGC_)?RigPulse-v[0-9A-Za-z.+-]+-win-x64-portable\.zip$/i.test(n), {
+      checkVersion: true,
+    }),
     checksumsAsset: findAsset((n) => /^SHA256SUMS\.txt$/i.test(n)),
   };
 }
@@ -190,25 +359,49 @@ export async function readUpdaterSettings() {
   }
 }
 
-export async function updateUpdaterSettings(patch = {}) {
-  const current = await readUpdaterSettings();
-  const next = {
-    autoCheckUpdates:
-      typeof patch.autoCheckUpdates === 'boolean'
-        ? patch.autoCheckUpdates
-        : current.autoCheckUpdates,
-    lastCheckedAt:
-      typeof patch.lastCheckedAt === 'string' || patch.lastCheckedAt === null
-        ? patch.lastCheckedAt
-        : current.lastCheckedAt,
-  };
-  const dir = getDataDir();
-  await fs.mkdir(dir, { recursive: true });
-  const filePath = getSettingsPath();
-  const tempPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fs.writeFile(tempPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
-  await fs.rename(tempPath, filePath);
-  return next;
+export function updateUpdaterSettings(patch = {}) {
+  const nextOp = settingsWriteQueue.then(async () => {
+    const current = await readUpdaterSettings();
+    const next = {
+      autoCheckUpdates:
+        typeof patch.autoCheckUpdates === 'boolean'
+          ? patch.autoCheckUpdates
+          : current.autoCheckUpdates,
+      lastCheckedAt:
+        typeof patch.lastCheckedAt === 'string' || patch.lastCheckedAt === null
+          ? patch.lastCheckedAt
+          : current.lastCheckedAt,
+    };
+    const dir = getDataDir();
+    await assertNotReparsePoint(dir);
+    await fs.mkdir(dir, { recursive: true });
+    const filePath = getSettingsPath();
+    await assertNotReparsePoint(filePath);
+    const tempPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await fs.writeFile(tempPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
+      const delays = [25, 50, 100, 200];
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await fs.rename(tempPath, filePath);
+          break;
+        } catch (err) {
+          const code = err?.code;
+          if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < delays.length) {
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+            continue;
+          }
+          throw err;
+        }
+      }
+    } catch (err) {
+      await fs.unlink(tempPath).catch(() => {});
+      throw err;
+    }
+    return next;
+  });
+  settingsWriteQueue = nextOp.catch(() => {});
+  return nextOp;
 }
 
 function truncateNotes(body) {
@@ -223,7 +416,15 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
   const installMode = detectInstallMode();
   const settings = await readUpdaterSettings();
 
-  if (!force && !settings.autoCheckUpdates && !cachedCheck) {
+  if (!force && cachedCheck && cachedCheck.repo === repo && Date.now() - cachedAt < CACHE_TTL_MS) {
+    return {
+      ...cachedCheck,
+      autoCheckUpdates: settings.autoCheckUpdates,
+      installState,
+    };
+  }
+
+  if (!force && !settings.autoCheckUpdates) {
     return {
       ok: true,
       currentVersion,
@@ -247,28 +448,63 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
     };
   }
 
-  if (!force && cachedCheck && Date.now() - cachedAt < CACHE_TTL_MS) {
-    const freshSettings = await readUpdaterSettings();
-    return {
-      ...cachedCheck,
-      autoCheckUpdates: freshSettings.autoCheckUpdates,
-      installState,
-    };
-  }
-
   const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
-    const res = await fetchImpl(apiUrl, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `DGC_RigPulse/${currentVersion}`,
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      signal: controller.signal,
-    });
+    let currentApiUrl = apiUrl;
+    let res = null;
+    for (let hop = 0; hop <= 3; hop++) {
+      res = await fetchImpl(currentApiUrl, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `DGC_RigPulse/${currentVersion}`,
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers?.get?.('location');
+        if (!location) break;
+        await res.body?.cancel?.().catch(() => {});
+        if (hop === 3) {
+          throw new Error('Too many redirects during update check.');
+        }
+        if (hasUnsafeRawLocation(location)) {
+          throw new Error('Blocked unsafe redirect URL during update check.');
+        }
+        const nextApiUrl = new URL(location, currentApiUrl);
+        const lowerPath = nextApiUrl.pathname.toLowerCase();
+        const allowedRepoPrefix = `/repos/${repo.toLowerCase()}/`;
+        const isAllowedApiPath =
+          lowerPath.startsWith(allowedRepoPrefix) ||
+          /^\/repositories\/\d+\/releases\/latest$/i.test(nextApiUrl.pathname);
+        if (
+          nextApiUrl.origin !== 'https://api.github.com' ||
+          nextApiUrl.username ||
+          nextApiUrl.password ||
+          !isAllowedApiPath
+        ) {
+          throw new Error(`Unexpected redirect target during update check: ${nextApiUrl.origin}${nextApiUrl.pathname}`);
+        }
+        currentApiUrl = nextApiUrl.toString();
+        continue;
+      }
+      break;
+    }
+    if (res.url) {
+      const resolvedApi = new URL(res.url);
+      const lowerResolvedPath = resolvedApi.pathname.toLowerCase();
+      const allowedRepoPrefix = `/repos/${repo.toLowerCase()}/`;
+      const isAllowedResolvedPath =
+        lowerResolvedPath.startsWith(allowedRepoPrefix) ||
+        /^\/repositories\/\d+\/releases\/latest$/i.test(resolvedApi.pathname);
+      if (resolvedApi.origin !== 'https://api.github.com' || !isAllowedResolvedPath) {
+        throw new Error(`Unexpected redirect target during update check: ${resolvedApi.origin}${resolvedApi.pathname}`);
+      }
+    }
 
     const checkedAt = new Date().toISOString();
 
@@ -328,13 +564,18 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
     }
 
     const release = await res.json();
+    if (release.draft || release.prerelease) {
+      throw new Error('Latest release response marked as draft or prerelease.');
+    }
     const parsedLatest = parseSemver(release.tag_name);
     if (!parsedLatest) {
       throw new Error(`Unrecognized release version tag: ${String(release.tag_name || '')}`);
     }
 
     const updateAvailable = compareSemver(parsedLatest.raw, currentVersion) > 0;
-    const { setupAsset, portableAsset, checksumsAsset } = selectReleaseAssets(release, repo);
+    const { setupAsset, portableAsset, checksumsAsset } = selectReleaseAssets(release, repo, {
+      requireTag: true,
+    });
     const chosenAsset =
       installMode === 'portable'
         ? portableAsset
@@ -351,11 +592,25 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
     await updateUpdaterSettings({ lastCheckedAt: checkedAt });
     const freshSettings = await readUpdaterSettings();
 
-    const releaseUrl =
-      typeof release.html_url === 'string' &&
-      release.html_url.startsWith(`https://github.com/${repo}/releases/`)
-        ? release.html_url
-        : `https://github.com/${repo}/releases`;
+    let releaseUrl = `https://github.com/${repo}/releases`;
+    if (typeof release.html_url === 'string') {
+      try {
+        const parsedHtml = new URL(release.html_url);
+        const expectedPrefix = `/${repo.toLowerCase()}/releases/`;
+        if (
+          parsedHtml.protocol === 'https:' &&
+          parsedHtml.hostname.toLowerCase() === 'github.com' &&
+          !parsedHtml.username &&
+          !parsedHtml.password &&
+          (!parsedHtml.port || parsedHtml.port === '443') &&
+          parsedHtml.pathname.toLowerCase().startsWith(expectedPrefix)
+        ) {
+          releaseUrl = parsedHtml.toString();
+        }
+      } catch {
+        // fallback to default releases URL
+      }
+    }
 
     const result = {
       ok: true,
@@ -459,7 +714,7 @@ async function fetchWithTrustedRedirects(url, headers, timeoutMs, repo, abortCtr
 
   try {
     for (let hops = 0; hops < 5; hops++) {
-      if (!isTrustedReleaseAssetUrl(currentUrl, repo)) {
+      if (!isTrustedReleaseAssetUrl(currentUrl, repo, { allowCdn: hops > 0 })) {
         let host = currentUrl;
         try {
           host = new URL(currentUrl).hostname;
@@ -476,7 +731,21 @@ async function fetchWithTrustedRedirects(url, headers, timeoutMs, repo, abortCtr
       });
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
         await res.body?.cancel().catch(() => {});
-        currentUrl = new URL(res.headers.get('location'), currentUrl).toString();
+        const location = res.headers.get('location');
+        if (hasUnsafeRawLocation(location)) {
+          throw new Error('Blocked redirect URL containing unsafe characters or path traversal.');
+        }
+        const nextUrl = new URL(location, currentUrl).toString();
+        if (!isTrustedReleaseAssetUrl(nextUrl, repo, { allowCdn: true })) {
+          let host = nextUrl;
+          try {
+            host = new URL(nextUrl).hostname;
+          } catch {
+            // keep raw string
+          }
+          throw new Error(`Blocked untrusted redirect URL: ${host}`);
+        }
+        currentUrl = nextUrl;
         continue;
       }
       if (!res.ok) {
@@ -601,6 +870,20 @@ async function downloadAndHashFile(url, destPath, expectedTotalBytes, userAgent,
   }
 }
 
+async function getProcessStartTicks(pid) {
+  if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return '';
+  try {
+    const res = await runPowerShell(
+      `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { Write-Output $p.StartTime.ToUniversalTime().Ticks }`,
+      { timeoutMs: 5_000 }
+    );
+    const val = res.ok ? res.stdout.trim() : '';
+    return /^\d+$/.test(val) ? val : '';
+  } catch {
+    return '';
+  }
+}
+
 async function spawnWindowsUpdateHelper({
   mode,
   artifactPath,
@@ -608,6 +891,7 @@ async function spawnWindowsUpdateHelper({
   stagingRoot,
   appDir,
   serverPid,
+  serverExecPath = process.execPath,
 }) {
   const scriptDir = stagingRoot || os.tmpdir();
   await fs.mkdir(scriptDir, { recursive: true });
@@ -619,6 +903,43 @@ async function spawnWindowsUpdateHelper({
   const safeAppDir = escapePsSingleQuoted(appDir);
   const safeStagingRoot = escapePsSingleQuoted(scriptDir);
   const safeExpectedHash = escapePsSingleQuoted(String(expectedHash || '').toLowerCase());
+  const safeServerExecPath = escapePsSingleQuoted(String(serverExecPath || ''));
+  const serverStartTicks = await getProcessStartTicks(Number(serverPid));
+  const safeServerStartTicks = escapePsSingleQuoted(serverStartTicks);
+
+  const pidWaitSnippet = `
+$targetPath = '${safeServerExecPath}'
+$targetStartTicks = '${safeServerStartTicks}'
+function Test-IsTargetServerProcess($proc, [bool]$requireStartTicks) {
+  if (-not $proc) { return $false }
+  if (-not $targetPath) { return $false }
+  if ($requireStartTicks -and -not $targetStartTicks) { return $false }
+  try {
+    if ($proc.ProcessName -ine 'node') { return $false }
+    $procPath = $null
+    try { $procPath = $proc.Path } catch { $procPath = $null }
+    if (-not $procPath -or ($procPath -ine $targetPath)) { return $false }
+    if ($targetStartTicks) {
+      $procTicks = $proc.StartTime.ToUniversalTime().Ticks.ToString()
+      if ($procTicks -ne $targetStartTicks) { return $false }
+    }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
+for ($i = 0; $i -lt 25; $i++) {
+  $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+  if (-not (Test-IsTargetServerProcess $p $false)) { break }
+  Start-Sleep -Milliseconds 400
+}
+$lingering = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+if (Test-IsTargetServerProcess $lingering $true) {
+  Stop-Process -InputObject $lingering -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+}
+`;
 
   let scriptBody;
   if (mode === 'installed') {
@@ -629,17 +950,7 @@ $installer = '${safeArtifact}'
 $expectedHash = '${safeExpectedHash}'
 $appDir = '${safeAppDir}'
 $launcher = Join-Path $appDir 'DGC_RigPulse.exe'
-
-for ($i = 0; $i -lt 25; $i++) {
-  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 400
-}
-$lingering = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
-if ($lingering) {
-  Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 600
-}
-
+${pidWaitSnippet}
 try {
   # Re-verify SHA-256 right before elevated execution to eliminate download-to-run TOCTOU
   $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -671,14 +982,14 @@ try {
 
   $proc = Start-Process @startParams
   if ($proc.ExitCode -eq 0) {
-    if (Test-Path -LiteralPath $installer) {
-      Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-    }
     if (Test-Path -LiteralPath $launcher) {
       Start-Process -FilePath $launcher -WorkingDirectory $appDir
     }
   }
 } finally {
+  if (Test-Path -LiteralPath $installer) {
+    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+  }
   Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 }
 `;
@@ -695,28 +1006,83 @@ $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
 $stageDir = Join-Path $stagingRoot ('dgc-rigpulse-stage-' + [Guid]::NewGuid().ToString('N'))
 $backupDir = Join-Path $appDir ('.update-backup-' + $stamp + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
 $launcher = Join-Path $appDir 'DGC_RigPulse.exe'
-
-for ($i = 0; $i -lt 25; $i++) {
-  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 400
-}
-$lingering = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
-if ($lingering) {
-  Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 600
-}
-
+${pidWaitSnippet}
 $movedItems = @()
+$createdItems = @()
 $updateSucceeded = $false
 try {
-  # Re-verify SHA-256 right before extraction to eliminate TOCTOU tampering
-  $actualHash = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
-  if (-not $expectedHash -or $actualHash -ne $expectedHash) {
-    Remove-Item -LiteralPath $zipFile -Force -ErrorAction SilentlyContinue
-    throw "Portable update archive SHA-256 verification failed right before extraction."
+  # Open archive once with FileShare::Read, hash that handle, rewind, and extract from the same stream (zero TOCTOU)
+  Add-Type -AssemblyName System.IO.Compression
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+  $stageFull = ([IO.Path]::GetFullPath($stageDir)).TrimEnd('\\') + '\\'
+  [int64]$maxUncompressedBytes = 419430400
+  [int64]$totalUncompressed = 0
+  $buffer = New-Object byte[] 65536
+  $zipStream = [IO.File]::Open($zipFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  $archive = $null
+  try {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+      $hashBytes = $sha.ComputeHash($zipStream)
+      $actualHash = ([BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+      $sha.Dispose()
+    }
+    if (-not $expectedHash -or $actualHash -ne $expectedHash) {
+      throw "Portable update archive SHA-256 verification failed right before extraction."
+    }
+    $zipStream.Position = 0
+    $archive = New-Object System.IO.Compression.ZipArchive($zipStream, [System.IO.Compression.ZipArchiveMode]::Read, $false)
+    foreach ($entry in $archive.Entries) {
+      $rawName = $entry.FullName
+      if ([string]::IsNullOrEmpty($rawName)) {
+        throw "Unsafe empty archive entry name."
+      }
+      $rel = $rawName -replace '/', '\\'
+      if ($rel.Contains([char]0) -or $rel.Contains(':') -or [IO.Path]::IsPathRooted($rel) -or $rel.Contains('..')) {
+        throw "Unsafe archive entry path: $rawName"
+      }
+      $unixType = ($entry.ExternalAttributes -shr 16) -band 0xF000
+      if ($unixType -eq 0xA000 -or (($entry.ExternalAttributes -band 0x0400) -ne 0)) {
+        throw "Refusing symbolic link or reparse entry in archive: $rawName"
+      }
+      $destEntry = [IO.Path]::GetFullPath((Join-Path $stageDir $rel))
+      if (-not $destEntry.StartsWith($stageFull, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Archive entry escapes staging directory: $rawName"
+      }
+      if ($rawName.EndsWith('/') -or $rawName.EndsWith('\\')) {
+        New-Item -ItemType Directory -Path $destEntry -Force | Out-Null
+        continue
+      }
+      $parentDir = [IO.Path]::GetDirectoryName($destEntry)
+      if ($parentDir) {
+        if (-not ($parentDir.TrimEnd('\\') + '\\').StartsWith($stageFull, [StringComparison]::OrdinalIgnoreCase)) {
+          throw "Archive entry parent escapes staging directory: $rawName"
+        }
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+      }
+      $inStream = $null
+      $outStream = $null
+      try {
+        $inStream = $entry.Open()
+        $outStream = [IO.File]::Open($destEntry, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+          $totalUncompressed += [int64]$read
+          if ($totalUncompressed -gt $maxUncompressedBytes) {
+            throw "Portable update archive exceeds maximum uncompressed size cap (400 MB)."
+          }
+          $outStream.Write($buffer, 0, $read)
+        }
+      } finally {
+        if ($null -ne $outStream) { $outStream.Dispose() }
+        if ($null -ne $inStream) { $inStream.Dispose() }
+      }
+    }
+  } finally {
+    if ($null -ne $archive) { $archive.Dispose() }
+    if ($null -ne $zipStream) { $zipStream.Dispose() }
   }
-
-  Expand-Archive -LiteralPath $zipFile -DestinationPath $stageDir -Force
 
   foreach ($reqRel in @('dist\\index.html', 'server\\index.mjs', 'runtime\\node.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $stageDir $reqRel))) {
@@ -734,6 +1100,8 @@ try {
       if (Test-Path -LiteralPath $dst) {
         Move-Item -LiteralPath $dst -Destination $bak -Force
         $movedItems += $dirName
+      } else {
+        $createdItems += $dirName
       }
       Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
     }
@@ -747,6 +1115,8 @@ try {
       if (Test-Path -LiteralPath $dstFile) {
         Move-Item -LiteralPath $dstFile -Destination $bakFile -Force
         $movedItems += $fileName
+      } else {
+        $createdItems += $fileName
       }
       Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
     }
@@ -759,6 +1129,12 @@ try {
 
   $updateSucceeded = $true
 } catch {
+  foreach ($newItem in $createdItems) {
+    $dstNew = Join-Path $appDir $newItem
+    if (Test-Path -LiteralPath $dstNew) {
+      Remove-Item -LiteralPath $dstNew -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
   foreach ($itemName in $movedItems) {
     $dstItem = Join-Path $appDir $itemName
     $bakItem = Join-Path $backupDir $itemName
@@ -774,12 +1150,12 @@ try {
   if (Test-Path -LiteralPath $stageDir) {
     Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
   }
+  if (Test-Path -LiteralPath $zipFile) {
+    Remove-Item -LiteralPath $zipFile -Force -ErrorAction SilentlyContinue
+  }
   if ($updateSucceeded) {
     if (Test-Path -LiteralPath $backupDir) {
       Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if (Test-Path -LiteralPath $zipFile) {
-      Remove-Item -LiteralPath $zipFile -Force -ErrorAction SilentlyContinue
     }
   } else {
     if ((Test-Path -LiteralPath $backupDir) -and (@(Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue).Count -eq 0)) {
@@ -796,20 +1172,40 @@ try {
 
   await fs.writeFile(scriptPath, '\uFEFF' + scriptBody, { encoding: 'utf8', flag: 'wx' });
 
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-    {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    }
-  );
-  child.unref();
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(
+      PS_EXE,
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+      {
+        cwd: scriptDir,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }
+    );
+    child.once('error', async (err) => {
+      if (settled) return;
+      settled = true;
+      await fs.unlink(scriptPath).catch(() => {});
+      reject(err);
+    });
+    child.once('spawn', () => {
+      if (settled) return;
+      settled = true;
+      child.unref();
+      resolve();
+    });
+  });
 }
 
 export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
-  if (installState.phase === 'downloading' || installState.phase === 'verifying' || installState.phase === 'installing') {
+  if (
+    installInFlight ||
+    installState.phase === 'downloading' ||
+    installState.phase === 'verifying' ||
+    installState.phase === 'installing'
+  ) {
     return { ok: false, error: 'An update is already in progress.', installState };
   }
 
@@ -820,48 +1216,67 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       error: 'In-app auto-install is disabled for Git source checkouts. Run "git pull; npm.cmd run build:exe" instead.',
     };
   }
-  const isElevated = await checkIsAdmin();
-  if (installMode === 'installed' && !isElevated) {
-    return {
-      ok: false,
-      error:
-        'Installed-mode auto-updates require Administrator privileges so update packages stay in an Admin-only staging folder. Relaunch DGC_RigPulse.exe as Administrator or download from GitHub Releases.',
+
+  // Acquire synchronous lock before the first await so concurrent requests cannot race
+  installInFlight = true;
+  let targetVersion = null;
+  let startedDownload = false;
+  if (installState.phase === 'error') {
+    installState = {
+      phase: 'idle',
+      targetVersion: null,
+      progressPct: 0,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      message: '',
+      error: null,
     };
   }
-
-  // Always refresh metadata from GitHub before downloading (never reuse stale cachedCheck)
-  const latest = await performUpdateCheck({ force: true });
-  if (!latest || latest.state === 'error' || latest.state === 'offline') {
-    return {
-      ok: false,
-      error: latest?.message || 'Could not verify latest release metadata from GitHub.',
-    };
-  }
-  if (!latest.updateAvailable) {
-    return { ok: false, error: latest.message || 'DGC_RigPulse is already up to date.' };
-  }
-
-  const chosenAsset = latest._assets?.chosenAsset;
-  const checksumsAsset = latest._assets?.checksumsAsset;
-  if (!chosenAsset || !checksumsAsset) {
-    return {
-      ok: false,
-      error: 'This release does not include a verifiable Windows package + SHA256SUMS.txt. Download manually from GitHub Releases.',
-    };
-  }
-
-  const userAgent = `DGC_RigPulse/${latest.currentVersion}`;
-  installState = {
-    phase: 'downloading',
-    targetVersion: latest.latestVersion,
-    progressPct: 0,
-    bytesDownloaded: 0,
-    totalBytes: chosenAsset.size || 0,
-    message: 'Fetching SHA256SUMS.txt verification manifest...',
-    error: null,
-  };
 
   try {
+    const isElevated = await checkIsAdminStrict();
+    if (installMode === 'installed' && !isElevated) {
+      return {
+        ok: false,
+        error:
+          'Installed-mode auto-updates require Administrator privileges so update packages stay in an Admin-only staging folder. Relaunch DGC_RigPulse.exe as Administrator or download from GitHub Releases.',
+      };
+    }
+
+    // Always refresh metadata from GitHub before downloading (never reuse stale cachedCheck)
+    const latest = await performUpdateCheck({ force: true });
+    if (!latest || latest.state === 'error' || latest.state === 'offline') {
+      return {
+        ok: false,
+        error: latest?.message || 'Could not verify latest release metadata from GitHub.',
+      };
+    }
+    if (!latest.updateAvailable) {
+      return { ok: false, error: latest.message || 'DGC_RigPulse is already up to date.' };
+    }
+
+    const chosenAsset = latest._assets?.chosenAsset;
+    const checksumsAsset = latest._assets?.checksumsAsset;
+    if (!chosenAsset || !checksumsAsset) {
+      return {
+        ok: false,
+        error: 'This release does not include a verifiable Windows package + SHA256SUMS.txt. Download manually from GitHub Releases.',
+      };
+    }
+
+    targetVersion = latest.latestVersion;
+    startedDownload = true;
+    const userAgent = `DGC_RigPulse/${latest.currentVersion}`;
+    installState = {
+      phase: 'downloading',
+      targetVersion: latest.latestVersion,
+      progressPct: 0,
+      bytesDownloaded: 0,
+      totalBytes: chosenAsset.size || 0,
+      message: 'Fetching SHA256SUMS.txt verification manifest...',
+      error: null,
+    };
+
     // 1. Fetch & parse SHA256SUMS.txt (fail closed if missing/unlisted)
     const sumsAbort = createInactivityAbort(REQUEST_TIMEOUT_MS);
     let sumsText;
@@ -885,9 +1300,15 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     }
 
     // 2. Download target artifact & hash simultaneously into an Admin-only ACL directory when elevated
-    const updatesDir = isElevated
-      ? await ensureProtectedAdminDir('updates')
-      : path.join(getDataDir(), 'updates');
+    let updatesDir;
+    if (isElevated) {
+      updatesDir = await ensureProtectedAdminDir('updates');
+    } else {
+      const dataDir = getDataDir();
+      await assertNotReparsePoint(dataDir);
+      updatesDir = path.join(dataDir, 'updates');
+      await assertNotReparsePoint(updatesDir);
+    }
     const artifactPath = path.join(updatesDir, path.basename(chosenAsset.name));
     const actualHash = await downloadAndHashFile(
       chosenAsset.url,
@@ -925,27 +1346,36 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
           : `Verified! Applying portable update to v${latest.latestVersion} and restarting...`,
     };
 
-    await spawnWindowsUpdateHelper({
-      mode: installMode,
-      artifactPath,
-      expectedHash,
-      stagingRoot: updatesDir,
-      appDir: PROJECT_ROOT,
-      serverPid: process.pid,
-    });
+    try {
+      await spawnWindowsUpdateHelper({
+        mode: installMode,
+        artifactPath,
+        expectedHash,
+        stagingRoot: updatesDir,
+        appDir: PROJECT_ROOT,
+        serverPid: process.pid,
+      });
+    } catch (spawnErr) {
+      await fs.unlink(artifactPath).catch(() => {});
+      throw spawnErr;
+    }
 
-    // 5. Audit log only after helper spawn succeeds
-    await appendAuditEntry({
-      category: 'updater',
-      action: 'app_update',
-      target: chosenAsset.name,
-      summary: `Verified & launched DGC_RigPulse v${latest.latestVersion} update (${installMode})`,
-      before: { version: latest.currentVersion },
-      after: { version: latest.latestVersion, sha256: actualHash },
-      reversible: false,
-      status: 'applied',
-      details: `SHA-256 verified against GitHub Releases SHA256SUMS.txt`,
-    });
+    // 5. Audit log only after helper spawn succeeds (best-effort so errors cannot block shutdown)
+    try {
+      await appendAuditEntry({
+        category: 'updater',
+        action: 'app_update',
+        target: chosenAsset.name,
+        summary: `Verified & launched DGC_RigPulse v${latest.latestVersion} update (${installMode})`,
+        before: { version: latest.currentVersion },
+        after: { version: latest.latestVersion, sha256: actualHash },
+        reversible: false,
+        status: 'applied',
+        details: `SHA-256 verified against GitHub Releases SHA256SUMS.txt`,
+      });
+    } catch {
+      // Do not skip shutdown after the detached update helper has already launched
+    }
 
     stopTelemetryWorker();
     if (typeof onShutdownRequested === 'function') {
@@ -962,15 +1392,19 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Update installation failed.';
-    installState = {
-      phase: 'error',
-      targetVersion: latest.latestVersion,
-      progressPct: 0,
-      bytesDownloaded: 0,
-      totalBytes: 0,
-      message: null,
-      error: errMsg,
-    };
+    if (startedDownload) {
+      installState = {
+        phase: 'error',
+        targetVersion,
+        progressPct: 0,
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        message: null,
+        error: errMsg,
+      };
+    }
     return { ok: false, error: errMsg, installState };
+  } finally {
+    installInFlight = false;
   }
 }

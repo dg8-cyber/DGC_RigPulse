@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpDown,
@@ -26,6 +26,7 @@ import { RadialGauge, Sparkline } from './Sparkline';
 interface OverviewViewProps {
   profile: SystemProfile | null;
   onNavigate: (section: NavSection) => void;
+  appConnectionError?: string | null;
 }
 
 const PRIORITIES = ['Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High'] as const;
@@ -40,7 +41,11 @@ function formatVramUsage(usedMb: number, totalMb: number | null): string {
   return `${usedMb} MB${totalMb ? ` / ${totalMb} MB` : ''}`;
 }
 
-export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
+export function OverviewView({
+  profile,
+  onNavigate,
+  appConnectionError = null,
+}: OverviewViewProps) {
   const {
     telemetry,
     cpuHistory,
@@ -53,8 +58,21 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
     refreshSnapshot,
   } = useTelemetry();
   const [busyPid, setBusyPid] = useState<number | null>(null);
-  const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
+  const [confirmKillTarget, setConfirmKillTarget] = useState<{
+    pid: number;
+    name: string;
+    startTime?: string | null;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const procActionRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const cpuPct = telemetry?.cpu.totalPct ?? 0;
   const ramPct = telemetry?.memory.usedPct ?? 0;
@@ -78,46 +96,79 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
 
   async function handleRefreshClick() {
     const res = await refreshSnapshot();
+    if (!mountedRef.current) return;
     if (!res.ok) {
       setFeedback({ kind: 'err', text: res.error });
     }
   }
 
-  async function handlePriorityChange(pid: number, priority: string) {
+  async function handlePriorityChange(
+    pid: number,
+    priority: string,
+    expectedName?: string,
+    expectedStartTime?: string | null
+  ) {
+    if (busyPid !== null || procActionRef.current) return;
+    procActionRef.current = true;
     setBusyPid(pid);
     setFeedback(null);
     try {
+      const payload: {
+        pid: number;
+        priority: string;
+        expectedName?: string;
+        expectedStartTime?: string;
+      } = { pid, priority, expectedName };
+      if (expectedStartTime) payload.expectedStartTime = expectedStartTime;
       const res = await apiPost<{ ok: boolean; name: string; priority: string }>(
         '/api/processes/priority',
-        { pid, priority }
+        payload
       );
+      if (!mountedRef.current) return;
       setFeedback({ kind: 'ok', text: `Set ${res.name} (PID ${pid}) priority to ${res.priority}.` });
       await refreshSnapshot();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Priority update failed.' });
     } finally {
-      setBusyPid(null);
+      procActionRef.current = false;
+      if (mountedRef.current) setBusyPid(null);
     }
   }
 
-  async function handleTerminate(pid: number) {
+  async function handleTerminate(
+    pid: number,
+    expectedName?: string,
+    expectedStartTime?: string | null
+  ) {
+    if (busyPid !== null || procActionRef.current) return;
+    procActionRef.current = true;
     setBusyPid(pid);
     setFeedback(null);
     try {
-      const res = await apiPost<{ ok: boolean; name: string }>('/api/processes/terminate', { pid });
+      const payload: {
+        pid: number;
+        expectedName?: string;
+        expectedStartTime?: string;
+      } = { pid, expectedName };
+      if (expectedStartTime) payload.expectedStartTime = expectedStartTime;
+      const res = await apiPost<{ ok: boolean; name: string }>('/api/processes/terminate', payload);
+      if (!mountedRef.current) return;
       setFeedback({ kind: 'ok', text: `Terminated ${res.name} (PID ${pid}).` });
-      setConfirmKillPid(null);
+      setConfirmKillTarget(null);
       await refreshSnapshot();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Terminate failed.' });
     } finally {
-      setBusyPid(null);
+      procActionRef.current = false;
+      if (mountedRef.current) setBusyPid(null);
     }
   }
 
   return (
     <div className="flex flex-col gap-6">
-      {connectionError && (
+      {connectionError && !appConnectionError && (
         <div
           role="alert"
           className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
@@ -212,9 +263,9 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
       <section className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         {/* CPU Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start justify-between gap-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-ink-muted">
                 <Cpu size={14} strokeWidth={1.9} className="shrink-0" />
                 Processor Load
               </div>
@@ -222,7 +273,7 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
                 {cpuPct}%
               </div>
             </div>
-            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
+            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary numeric-table 2xl:px-2.5 2xl:py-1 2xl:text-[11px]">
               {profile?.cpuMaxMhz ? `${(profile.cpuMaxMhz / 1000).toFixed(2)} GHz` : '—'}
             </span>
           </div>
@@ -264,9 +315,9 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
 
         {/* Memory Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start justify-between gap-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-ink-muted">
                 <MemoryStick size={14} strokeWidth={1.9} className="shrink-0" />
                 Memory Pressure
               </div>
@@ -274,7 +325,7 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
                 {ramPct}%
               </div>
             </div>
-            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
+            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary numeric-table 2xl:px-2.5 2xl:py-1 2xl:text-[11px]">
               {telemetry
                 ? `${formatBytes(telemetry.memory.usedBytes)} / ${formatBytes(telemetry.memory.totalBytes, 0)}`
                 : '—'}
@@ -303,9 +354,9 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
 
         {/* GPU Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start justify-between gap-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-ink-muted">
                 <Monitor size={14} strokeWidth={1.9} className="shrink-0" />
                 Graphics Adapter
               </div>
@@ -316,13 +367,13 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
               </div>
             </div>
             {telemetry?.gpu.tempC !== null && telemetry?.gpu.tempC !== undefined ? (
-              <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-semibold text-ink numeric-table">
+              <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink numeric-table 2xl:px-2.5 2xl:py-1 2xl:text-[11px]">
                 {telemetry.gpu.tempC}°C
               </span>
             ) : (
               <span
                 title="DGC_RigPulse avoids third-party Ring-0 kernel sensor drivers to stay zero-bloat and anti-cheat safe."
-                className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-muted"
+                className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2 py-0.5 text-[10.5px] font-medium text-ink-muted 2xl:px-2.5 2xl:py-1 2xl:text-[11px]"
               >
                 No Ring-0
               </span>
@@ -464,7 +515,7 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
             </div>
             <button
               type="button"
-              disabled={refreshing}
+              disabled={refreshing || busyPid !== null}
               onClick={() => void handleRefreshClick()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-50"
             >
@@ -494,8 +545,12 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
                   </tr>
                 ) : (
                   telemetry!.processes.map((proc) => {
-                    const isBusy = busyPid === proc.pid;
-                    const isConfirming = confirmKillPid === proc.pid;
+                    const anyBusy = busyPid !== null;
+                    const isConfirming =
+                      confirmKillTarget !== null &&
+                      confirmKillTarget.pid === proc.pid &&
+                      confirmKillTarget.name === proc.name &&
+                      (confirmKillTarget.startTime ?? null) === (proc.startTime ?? null);
                     return (
                       <tr key={proc.pid} className="transition-colors hover:bg-elevated/70">
                         <td className="max-w-[180px] truncate py-2.5 pr-3 font-medium text-ink">
@@ -511,23 +566,34 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
                           {proc.cpuSeconds.toFixed(1)}s
                         </td>
                         <td className="px-2 py-2.5">
-                          <select
-                            aria-label={`Priority for ${proc.name}`}
-                            value={
-                              PRIORITIES.includes(proc.priority as (typeof PRIORITIES)[number])
-                                ? proc.priority
-                                : 'Normal'
-                            }
-                            disabled={isBusy || Boolean(proc.isProtected)}
-                            onChange={(e) => handlePriorityChange(proc.pid, e.target.value)}
-                            className="rounded-md border border-border bg-elevated px-2 py-1 text-[11.5px] font-medium text-ink disabled:opacity-50"
-                          >
-                            {PRIORITIES.map((p) => (
-                              <option key={p} value={p}>
-                                {p}
-                              </option>
-                            ))}
-                          </select>
+                          {(() => {
+                            const hasKnownPriority = PRIORITIES.includes(
+                              proc.priority as (typeof PRIORITIES)[number]
+                            );
+                            const currentVal = proc.priority || 'Unknown';
+                            return (
+                              <select
+                                aria-label={`Priority for ${proc.name}`}
+                                value={hasKnownPriority ? proc.priority : currentVal}
+                                disabled={anyBusy || Boolean(proc.isProtected)}
+                                onChange={(e) =>
+                                  handlePriorityChange(proc.pid, e.target.value, proc.name, proc.startTime)
+                                }
+                                className="rounded-md border border-border bg-elevated px-2 py-1 text-[11.5px] font-medium text-ink disabled:opacity-50"
+                              >
+                                {!hasKnownPriority && (
+                                  <option value={currentVal} disabled>
+                                    {currentVal}
+                                  </option>
+                                )}
+                                {PRIORITIES.map((p) => (
+                                  <option key={p} value={p}>
+                                    {p}
+                                  </option>
+                                ))}
+                              </select>
+                            );
+                          })()}
                         </td>
                         <td className="py-2.5 pl-2 text-right">
                           {proc.isProtected ? (
@@ -538,16 +604,24 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
                             <span className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                disabled={isBusy}
-                                onClick={() => handleTerminate(proc.pid)}
-                                className="rounded-md bg-coral-accent px-2 py-1 text-[11px] font-semibold text-white"
+                                disabled={anyBusy}
+                                onClick={() =>
+                                  confirmKillTarget &&
+                                  handleTerminate(
+                                    confirmKillTarget.pid,
+                                    confirmKillTarget.name,
+                                    confirmKillTarget.startTime
+                                  )
+                                }
+                                className="rounded-md bg-coral-accent px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
                               >
                                 Confirm
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmKillPid(null)}
-                                className="rounded-md border border-border px-2 py-1 text-[11px] font-medium text-ink-secondary"
+                                disabled={anyBusy}
+                                onClick={() => setConfirmKillTarget(null)}
+                                className="rounded-md border border-border px-2 py-1 text-[11px] font-medium text-ink-secondary disabled:opacity-50"
                               >
                                 Cancel
                               </button>
@@ -555,9 +629,15 @@ export function OverviewView({ profile, onNavigate }: OverviewViewProps) {
                           ) : (
                             <button
                               type="button"
-                              disabled={isBusy}
-                              onClick={() => setConfirmKillPid(proc.pid)}
-                              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-coral-accent/40 hover:text-coral-accent"
+                              disabled={anyBusy}
+                              onClick={() =>
+                                setConfirmKillTarget({
+                                  pid: proc.pid,
+                                  name: proc.name,
+                                  startTime: proc.startTime ?? null,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-coral-accent/40 hover:text-coral-accent disabled:opacity-50"
                             >
                               <OctagonX size={12} />
                               End

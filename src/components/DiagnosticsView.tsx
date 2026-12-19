@@ -27,11 +27,12 @@ import type {
 type DiagnosticsTab = 'integrity' | 'network';
 
 function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms} ms`;
-  const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const mins = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (Math.round(ms) < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSec = Math.round(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
   return `${mins}m ${rem}s`;
 }
 
@@ -86,170 +87,226 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const localIntegrityPostActiveRef = useRef(false);
+  const integrityPostTokenRef = useRef(0);
+  const probingNetworkRef = useRef(false);
+  const netActionActiveRef = useRef(false);
 
-  const loadAll = useCallback(async (signal?: AbortSignal) => {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    try {
-      const [intResult, netResult] = await Promise.allSettled([
-        apiGet<IntegrityOverview>('/api/diagnostics/integrity', signal),
-        apiGet<NetworkDiagSnapshot>('/api/diagnostics/network', signal),
-      ]);
-      if (signal?.aborted || !mountedRef.current || seq !== loadSeqRef.current) return;
+  const loadAll = useCallback(
+    async (signal?: AbortSignal, syncIntegrity = false): Promise<boolean> => {
+      let effectiveSignal = signal;
+      if (!effectiveSignal) {
+        loadAbortRef.current?.abort();
+        const controller = new AbortController();
+        loadAbortRef.current = controller;
+        effectiveSignal = controller.signal;
+      }
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      let integritySynced = false;
+      try {
+        const [intResult, netResult] = await Promise.allSettled([
+          apiGet<IntegrityOverview>('/api/diagnostics/integrity', effectiveSignal),
+          apiGet<NetworkDiagSnapshot>('/api/diagnostics/network', effectiveSignal),
+        ]);
+        if (effectiveSignal.aborted || !mountedRef.current || seq !== loadSeqRef.current) return false;
 
-      const errors: string[] = [];
+        const errors: string[] = [];
 
-      if (intResult.status === 'fulfilled') {
-        const intRes = intResult.value;
-        setIntegrity(intRes);
-        setRunningIntegrityId(intRes.runningJob?.actionId ?? null);
+        if (intResult.status === 'fulfilled') {
+          const intRes = intResult.value;
+          setIntegrity(intRes);
+          if (!localIntegrityPostActiveRef.current || syncIntegrity) {
+            setRunningIntegrityId(intRes.runningJob?.actionId ?? null);
+            integritySynced = true;
+          }
 
-        // Select most recent completed log if none is open yet
-        const latest = intRes.actions
-          .map((a) => a.lastResult)
-          .filter((r): r is IntegrityRunResult => Boolean(r))
-          .sort((a, b) => Date.parse(b.ranAt) - Date.parse(a.ranAt))[0];
-        if (latest) {
-          setSelectedLog((prev) => prev ?? latest);
+          // Select most recent completed log if none is open yet
+          const latest = intRes.actions
+            .map((a) => a.lastResult)
+            .filter((r): r is IntegrityRunResult => Boolean(r))
+            .sort((a, b) => Date.parse(b.ranAt) - Date.parse(a.ranAt))[0];
+          if (latest) {
+            setSelectedLog((prev) => prev ?? latest);
+          }
+        } else {
+          errors.push(
+            intResult.reason instanceof Error
+              ? intResult.reason.message
+              : 'Failed to load OS integrity state.'
+          );
         }
-      } else {
-        errors.push(
-          intResult.reason instanceof Error
-            ? intResult.reason.message
-            : 'Failed to load OS integrity state.'
-        );
-      }
 
-      if (netResult.status === 'fulfilled') {
-        setNetwork(netResult.value);
-      } else {
-        errors.push(
-          netResult.reason instanceof Error
-            ? netResult.reason.message
-            : 'Failed to load network diagnostics.'
-        );
-      }
+        if (netResult.status === 'fulfilled') {
+          setNetwork(netResult.value);
+        } else {
+          errors.push(
+            netResult.reason instanceof Error
+              ? netResult.reason.message
+              : 'Failed to load network diagnostics.'
+          );
+        }
 
-      if (errors.length > 0) {
-        setBanner({ kind: 'err', text: errors.join(' · ') });
+        if (errors.length > 0) {
+          setBanner({ kind: 'err', text: errors.join(' · ') });
+        }
+        return integritySynced;
+      } finally {
+        if (!effectiveSignal.aborted && mountedRef.current && seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
-    } finally {
-      if (!signal?.aborted && mountedRef.current && seq === loadSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
+    loadAbortRef.current = controller;
     void loadAll(controller.signal);
     return () => {
       mountedRef.current = false;
       controller.abort();
+      loadAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
     };
   }, [loadAll]);
 
-  // Poll integrity status every 2.5s while a DISM/SFC job is running
+  // Poll integrity status every 2.5s after each completed poll while a DISM/SFC job is running
   useEffect(() => {
     if (!runningIntegrityId) return;
     let active = true;
-    let pollController: AbortController | null = null;
+    let timer: number | null = null;
+    const pollController = new AbortController();
+
+    const scheduleNext = () => {
+      if (!active || pollController.signal.aborted || !mountedRef.current) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void poll();
+      }, 2500);
+    };
 
     const poll = async () => {
-      pollController?.abort();
-      const controller = new AbortController();
-      pollController = controller;
+      if (!active || pollController.signal.aborted || !mountedRef.current) return;
+      let keepPolling = true;
       try {
         const intRes = await apiGet<IntegrityOverview>(
           '/api/diagnostics/integrity',
-          controller.signal
+          pollController.signal
         );
-        if (!active || controller.signal.aborted || !mountedRef.current) return;
+        if (!active || pollController.signal.aborted || !mountedRef.current) return;
         setIntegrity(intRes);
 
         const nextRunning = intRes.runningJob?.actionId ?? null;
-        if (!nextRunning) {
+        if (!nextRunning && !localIntegrityPostActiveRef.current) {
+          keepPolling = false;
           setRunningIntegrityId(null);
           const latest = intRes.actions
             .map((a) => a.lastResult)
             .filter((r): r is IntegrityRunResult => Boolean(r))
             .sort((a, b) => Date.parse(b.ranAt) - Date.parse(a.ranAt))[0];
           if (latest) {
-            setSelectedLog(latest);
+            setSelectedLog((prev) => prev ?? latest);
           }
         }
       } catch {
         // ignore transient poll errors while background tool runs
+      } finally {
+        if (keepPolling) {
+          scheduleNext();
+        }
       }
     };
 
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 2500);
+    scheduleNext();
 
     return () => {
       active = false;
-      window.clearInterval(timer);
-      pollController?.abort();
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      pollController.abort();
     };
   }, [runningIntegrityId]);
 
   async function handleRunIntegrity(action: IntegrityActionItem) {
+    if (runningIntegrityId !== null || localIntegrityPostActiveRef.current) return;
     if (action.mode === 'repair' && confirmRepairId !== action.id) {
       setConfirmRepairId(action.id);
       return;
     }
     setConfirmRepairId(null);
+    const token = ++integrityPostTokenRef.current;
+    localIntegrityPostActiveRef.current = true;
     setRunningIntegrityId(action.id);
     setBanner(null);
+    let integritySynced = false;
     try {
       const res = await apiPost<{ ok: true; result: IntegrityRunResult }>(
         '/api/diagnostics/integrity/run',
         { actionId: action.id }
       );
+      if (!mountedRef.current) return;
       setSelectedLog(res.result);
       setBanner({
         kind: res.result.health === 'error' || res.result.health === 'corrupted' ? 'err' : 'ok',
         text: `${res.result.title}: ${res.result.summary}`,
       });
-      await loadAll();
+      integritySynced = await loadAll(undefined, true);
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : `${action.title} failed.`,
       });
     } finally {
-      setRunningIntegrityId(null);
+      if (integrityPostTokenRef.current === token) {
+        localIntegrityPostActiveRef.current = false;
+        if (mountedRef.current && !integritySynced) {
+          setRunningIntegrityId((prev) => (prev === action.id ? null : prev));
+        }
+      }
     }
   }
 
   async function handleRunNetworkProbe() {
+    if (probingNetwork || probingNetworkRef.current) return;
+    probingNetworkRef.current = true;
     setProbingNetwork(true);
     setBanner(null);
     try {
       const res = await apiPost<NetworkProbeResult>('/api/diagnostics/network/probe', {});
+      if (!mountedRef.current) return;
       setProbe(res);
+      if (res.pingError) {
+        setBanner({ kind: 'err', text: `Ping probe failed: ${res.pingError}` });
+      }
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Network latency & DNS probe failed.',
       });
     } finally {
-      setProbingNetwork(false);
+      probingNetworkRef.current = false;
+      if (mountedRef.current) setProbingNetwork(false);
     }
   }
 
   async function handleRunNetworkAction(action: NetworkActionMeta) {
+    if (runningNetActionId !== null || netActionActiveRef.current) return;
     if (action.rebootRequired && confirmNetActionId !== action.id) {
       setConfirmNetActionId(action.id);
       return;
     }
     setConfirmNetActionId(null);
+    netActionActiveRef.current = true;
     setRunningNetActionId(action.id);
     setBanner(null);
     try {
@@ -259,6 +316,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         rebootRequired: boolean;
         output: string;
       }>('/api/diagnostics/network/action', { actionId: action.id });
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'ok',
         text:
@@ -267,12 +325,14 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
       });
       await loadAll();
     } catch (err) {
+      if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : `${action.title} failed.`,
       });
     } finally {
-      setRunningNetActionId(null);
+      netActionActiveRef.current = false;
+      if (mountedRef.current) setRunningNetActionId(null);
     }
   }
 
@@ -280,6 +340,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     if (!selectedLog?.output) return;
     try {
       await navigator.clipboard.writeText(selectedLog.output);
+      if (!mountedRef.current) return;
       setCopiedLog(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -331,7 +392,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           type="button"
           disabled={loading}
           onClick={() => void loadAll()}
-          className="inline-flex items-center gap-2 self-start rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong sm:self-auto"
+          className="inline-flex shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50 sm:self-auto"
         >
           <RefreshCw size={14} className={cn(loading && 'animate-spin')} />
           Refresh State
@@ -771,7 +832,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   <span className="ml-1 font-sans text-sm font-medium text-ink-muted">ms</span>
                 </div>
                 <div className="mt-2 font-mono text-xs text-ink-secondary numeric-table">
-                  {network?.dnsCacheCount && network.dnsCacheCount > 0
+                  {network?.dnsCacheCount !== null && network?.dnsCacheCount !== undefined
                     ? `${network.dnsCacheCount} cached DNS records`
                     : 'System DNS resolver'}
                 </div>
@@ -1062,7 +1123,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                             )}
                             <button
                               type="button"
-                              disabled={locked || isRunning}
+                              disabled={locked || runningNetActionId !== null}
                               onClick={() => void handleRunNetworkAction(action)}
                               className={cn(
                                 'rounded-lg px-3 py-1 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-40',

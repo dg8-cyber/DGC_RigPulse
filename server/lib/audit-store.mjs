@@ -4,49 +4,104 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { checkIsAdmin, runExe } from './ps.mjs';
+import { checkIsAdmin, checkIsAdminStrict, escapePsSingleQuoted, runExe, runPowerShell } from './ps.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const LEGACY_DATA_DIR = path.join(PROJECT_ROOT, 'data');
+const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
+const ICACLS_EXE =
+  process.platform === 'win32' ? path.join(SYSTEM_ROOT, 'System32', 'icacls.exe') : 'icacls.exe';
+const TRUSTED_ADMIN_SIDS = new Set(['S-1-5-32-544', 'S-1-5-18']);
+const MAX_CORRUPT_BACKUPS = 5;
+
+function getAdminDirOverride() {
+  const raw = process.env.DGC_RIGPULSE_ADMIN_DIR;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function hasAdminDirOverride() {
+  return Boolean(getAdminDirOverride());
+}
 
 export function resolveProtectedAdminRoot() {
-  const envOverride = process.env.DGC_RIGPULSE_ADMIN_DIR;
-  if (envOverride && envOverride.trim()) {
-    return path.resolve(envOverride.trim());
+  const customAdminDir = getAdminDirOverride();
+  if (customAdminDir) {
+    return path.resolve(customAdminDir);
   }
   if (process.platform === 'win32') {
-    const programData = process.env.ProgramData || 'C:\\ProgramData';
+    const programData = (process.env.ProgramData || '').trim() || 'C:\\ProgramData';
     return path.join(programData, 'DGC_RigPulse', 'secure');
   }
   return path.join(resolveDataDir(), 'secure');
 }
 
-async function assertNotReparsePoint(targetPath) {
+export async function assertNotReparsePoint(targetPath, { rejectHardlinks = false } = {}) {
   try {
     const st = await fs.lstat(targetPath);
     if (st.isSymbolicLink()) {
       throw new Error(`Refusing symbolic link / reparse point at ${targetPath}`);
+    }
+    if (rejectHardlinks && st.isFile() && st.nlink > 1) {
+      throw new Error(`Refusing hardlinked security file at ${targetPath}`);
     }
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
 }
 
+async function verifyWindowsAdminOwner(targetPath) {
+  if (process.platform !== 'win32' || hasAdminDirOverride()) return true;
+  try {
+    await fs.lstat(targetPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return true;
+    throw err;
+  }
+  const safePath = escapePsSingleQuoted(targetPath);
+  const res = await runPowerShell(
+    `$acl = Get-Acl -LiteralPath '${safePath}'; ` +
+      `$sid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; ` +
+      `Write-Output $sid`,
+    { timeoutMs: 8_000 }
+  );
+  if (!res.ok) {
+    throw new Error(`Unable to verify owner SID of ${targetPath}: ${res.stderr || 'Get-Acl failed'}`);
+  }
+  return TRUSTED_ADMIN_SIDS.has(res.stdout.trim());
+}
+
 async function lockWindowsAdminDirectory(dirPath) {
-  const ownRes = await runExe('icacls.exe', [dirPath, '/setowner', '*S-1-5-32-544'], {
+  await assertNotReparsePoint(dirPath);
+  // Use /L (operate on link itself, never traverse) and omit /T so ownership changes never walk untrusted subtrees
+  const ownRes = await runExe(ICACLS_EXE, [dirPath, '/setowner', '*S-1-5-32-544', '/L'], {
     timeoutMs: 10_000,
   });
   if (!ownRes.ok) {
     throw new Error(`Failed to set Administrator ownership on ${dirPath}: ${ownRes.stderr || 'icacls failed'}`);
   }
-  const aclRes = await runExe(
-    'icacls.exe',
-    [dirPath, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F'],
+  // Rebuild DACL cleanly from a fresh DirectorySecurity so no pre-existing explicit non-admin ACEs survive
+  const safePath = escapePsSingleQuoted(dirPath);
+  const aclRes = await runPowerShell(
+    `$p = '${safePath}'; ` +
+      `$item = Get-Item -LiteralPath $p -Force; ` +
+      `if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing reparse point: $p" }; ` +
+      `$sec = New-Object System.Security.AccessControl.DirectorySecurity; ` +
+      `$admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); ` +
+      `$system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18'); ` +
+      `$sec.SetOwner($admins); ` +
+      `$sec.SetAccessRuleProtection($true, $false); ` +
+      `$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit; ` +
+      `$prop = [System.Security.AccessControl.PropagationFlags]::None; ` +
+      `$allow = [System.Security.AccessControl.AccessControlType]::Allow; ` +
+      `$full = [System.Security.AccessControl.FileSystemRights]::FullControl; ` +
+      `$sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, $full, $inherit, $prop, $allow))); ` +
+      `$sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, $full, $inherit, $prop, $allow))); ` +
+      `[System.IO.Directory]::SetAccessControl($p, $sec)`,
     { timeoutMs: 10_000 }
   );
   if (!aclRes.ok) {
-    throw new Error(`Failed to lock Administrator ACL on ${dirPath}: ${aclRes.stderr || 'icacls failed'}`);
+    throw new Error(`Failed to lock Administrator ACL on ${dirPath}: ${aclRes.stderr || 'SetAccessControl failed'}`);
   }
 }
 
@@ -57,49 +112,174 @@ async function lockWindowsAdminDirectory(dirPath) {
 export async function ensureProtectedAdminDir(subdir = '') {
   const root = resolveProtectedAdminRoot();
   const parent = path.dirname(root);
-  await assertNotReparsePoint(parent);
-  await fs.mkdir(parent, { recursive: true });
-  await assertNotReparsePoint(root);
-  await fs.mkdir(root, { recursive: true });
+  const enforceAcl = process.platform === 'win32' && !hasAdminDirOverride();
 
-  if (process.platform === 'win32' && !process.env.DGC_RIGPULSE_ADMIN_DIR) {
+  let full = null;
+  const subdirChain = [];
+  if (subdir) {
+    full = path.resolve(root, subdir);
+    const rel = path.relative(root, full);
+    const relSegments = rel.split(/[\\/]/).filter(Boolean);
+    if (!rel || rel === '.' || relSegments.includes('..') || path.isAbsolute(rel)) {
+      throw new Error(`Invalid protected admin subdirectory: ${subdir}`);
+    }
+    let current = root;
+    for (const seg of relSegments) {
+      current = path.join(current, seg);
+      subdirChain.push(current);
+    }
+  }
+
+  // Verify reparse safety and existing owner on parent, root, every cumulative subdir segment,
+  // and core security files BEFORE mutating any ACLs or creating directories so pre-planted
+  // non-admin items and intermediate junctions are rejected.
+  const dirsToVerify = [parent, root, ...subdirChain];
+  for (const dir of dirsToVerify) {
+    await assertNotReparsePoint(dir);
+    if (enforceAcl && !(await verifyWindowsAdminOwner(dir))) {
+      throw new Error(
+        `Refusing untrusted protected directory not owned by Administrators/SYSTEM at ${dir}.`
+      );
+    }
+  }
+  for (const secFile of [path.join(root, 'audit-key.bin'), path.join(root, 'reverted-ids.json')]) {
+    await assertNotReparsePoint(secFile, { rejectHardlinks: true });
+    if (enforceAcl && !(await verifyWindowsAdminOwner(secFile))) {
+      throw new Error(
+        `Refusing untrusted security file not owned by Administrators/SYSTEM at ${secFile}.`
+      );
+    }
+  }
+
+  await fs.mkdir(parent, { recursive: true });
+  await assertNotReparsePoint(parent);
+  if (enforceAcl) {
     await lockWindowsAdminDirectory(parent);
+  }
+
+  await fs.mkdir(root, { recursive: true });
+  await assertNotReparsePoint(root);
+  if (enforceAcl) {
     await lockWindowsAdminDirectory(root);
   }
 
-  if (!subdir) return root;
-  const full = path.join(root, subdir);
-  await assertNotReparsePoint(full);
-  await fs.mkdir(full, { recursive: true });
+  if (!full) return root;
+  for (const dir of subdirChain) {
+    await fs.mkdir(dir, { recursive: true });
+    await assertNotReparsePoint(dir);
+    if (enforceAcl) {
+      await lockWindowsAdminDirectory(dir);
+    }
+  }
   return full;
 }
 
 let cachedAuditHmacKey = null;
 
-async function getAuditHmacKey() {
-  if (cachedAuditHmacKey) return cachedAuditHmacKey;
-  const secureDir = await ensureProtectedAdminDir();
-  const keyPath = path.join(secureDir, 'audit-key.bin');
-  await assertNotReparsePoint(keyPath);
+async function readKeyFingerprint(keyPath) {
   try {
-    const existing = await fs.readFile(keyPath);
-    if (existing.length >= 32) {
-      cachedAuditHmacKey = existing.subarray(0, 32);
-      return cachedAuditHmacKey;
+    const st = await fs.lstat(keyPath, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1n) {
+      return null;
     }
+    return {
+      dev: st.dev,
+      ino: st.ino,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isSameKeyFingerprint(a, b) {
+  return (
+    Boolean(a && b) &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
+}
+
+async function cacheAuditHmacKey(keyPath, key) {
+  const fingerprint = await readKeyFingerprint(keyPath);
+  if (fingerprint) {
+    cachedAuditHmacKey = { keyPath, key, fingerprint };
+  } else {
+    cachedAuditHmacKey = null;
+  }
+}
+
+async function getAuditHmacKey() {
+  const root = resolveProtectedAdminRoot();
+  const keyPath = path.join(root, 'audit-key.bin');
+  if (cachedAuditHmacKey && cachedAuditHmacKey.keyPath === keyPath) {
+    const currentFp = await readKeyFingerprint(keyPath);
+    if (isSameKeyFingerprint(cachedAuditHmacKey.fingerprint, currentFp)) {
+      return cachedAuditHmacKey.key;
+    }
+    cachedAuditHmacKey = null;
+  } else if (cachedAuditHmacKey) {
+    cachedAuditHmacKey = null;
+  }
+
+  // Verify pre-existing key owner BEFORE taking ownership via icacls so a standard user
+  // cannot pre-plant a known key in %ProgramData% prior to first elevated launch.
+  await assertNotReparsePoint(keyPath, { rejectHardlinks: true });
+  if (!(await verifyWindowsAdminOwner(keyPath))) {
+    throw new Error(
+      `Refusing untrusted audit-key.bin not owned by Administrators/SYSTEM at ${keyPath}.`
+    );
+  }
+
+  const secureDir = await ensureProtectedAdminDir();
+  const lockedKeyPath = path.join(secureDir, 'audit-key.bin');
+  // Re-verify reparse/hardlink safety and owner AFTER directory locking to close the pre-lock TOCTOU window
+  await assertNotReparsePoint(lockedKeyPath, { rejectHardlinks: true });
+  if (!(await verifyWindowsAdminOwner(lockedKeyPath))) {
+    throw new Error(
+      `Refusing untrusted audit-key.bin not owned by Administrators/SYSTEM at ${lockedKeyPath}.`
+    );
+  }
+  try {
+    const existing = await fs.readFile(lockedKeyPath);
+    if (existing.length >= 32) {
+      const key = existing.subarray(0, 32);
+      await cacheAuditHmacKey(lockedKeyPath, key);
+      return key;
+    }
+    throw new Error(
+      `Corrupted or truncated audit-key.bin (${existing.length} bytes) at ${lockedKeyPath}; refusing weak HMAC key.`
+    );
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
   const key = crypto.randomBytes(32);
   try {
-    await fs.writeFile(keyPath, key, { flag: 'wx', mode: 0o600 });
-    cachedAuditHmacKey = key;
-    return cachedAuditHmacKey;
+    await fs.writeFile(lockedKeyPath, key, { flag: 'wx', mode: 0o600 });
+    await cacheAuditHmacKey(lockedKeyPath, key);
+    return key;
   } catch (err) {
     if (err?.code === 'EEXIST') {
-      const existing = await fs.readFile(keyPath);
-      cachedAuditHmacKey = existing.subarray(0, 32);
-      return cachedAuditHmacKey;
+      await assertNotReparsePoint(lockedKeyPath, { rejectHardlinks: true });
+      if (!(await verifyWindowsAdminOwner(lockedKeyPath))) {
+        throw new Error(
+          `Refusing untrusted audit-key.bin not owned by Administrators/SYSTEM at ${lockedKeyPath}.`
+        );
+      }
+      const existing = await fs.readFile(lockedKeyPath);
+      if (existing.length < 32) {
+        throw new Error(
+          `Corrupted or truncated audit-key.bin (${existing.length} bytes) at ${lockedKeyPath}; refusing weak HMAC key.`
+        );
+      }
+      const existingKey = existing.subarray(0, 32);
+      await cacheAuditHmacKey(lockedKeyPath, existingKey);
+      return existingKey;
     }
     throw err;
   }
@@ -119,37 +299,85 @@ export function computeAuditRecordHmac(record, keyBuffer) {
   return crypto.createHmac('sha256', keyBuffer).update(canonical, 'utf8').digest('hex');
 }
 
-async function readProtectedRevertedIds() {
+async function readProtectedRevertedIdsWithDir() {
+  const enforceAcl = process.platform === 'win32' && !hasAdminDirOverride();
+  const root = resolveProtectedAdminRoot();
+  const prePath = path.join(root, 'reverted-ids.json');
+  await assertNotReparsePoint(prePath, { rejectHardlinks: true });
+  if (enforceAcl && !(await verifyWindowsAdminOwner(prePath))) {
+    throw new Error(
+      `Refusing untrusted reverted-ids.json not owned by Administrators/SYSTEM at ${prePath}.`
+    );
+  }
   const secureDir = await ensureProtectedAdminDir();
   const filePath = path.join(secureDir, 'reverted-ids.json');
-  await assertNotReparsePoint(filePath);
+  await assertNotReparsePoint(filePath, { rejectHardlinks: true });
+  if (enforceAcl && !(await verifyWindowsAdminOwner(filePath))) {
+    throw new Error(
+      `Refusing untrusted reverted-ids.json not owned by Administrators/SYSTEM at ${filePath}.`
+    );
+  }
   try {
     const raw = await fs.readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw);
-    return new Set(Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : []);
+    if (!Array.isArray(parsed)) {
+      throw new Error('Corrupted reverted-ids.json: expected JSON array.');
+    }
+    return { secureDir, ids: new Set(parsed.filter((v) => typeof v === 'string')) };
   } catch (err) {
-    if (err?.code === 'ENOENT') return new Set();
+    if (err?.code === 'ENOENT') return { secureDir, ids: new Set() };
     throw err;
   }
 }
 
-export async function recordProtectedRevertedId(id) {
-  if (!id || typeof id !== 'string') return;
-  const secureDir = await ensureProtectedAdminDir();
-  const filePath = path.join(secureDir, 'reverted-ids.json');
-  await assertNotReparsePoint(filePath);
-  const existing = await readProtectedRevertedIds();
-  existing.add(id);
-  // Retain up to 2000 most recent reverted entry IDs
-  const list = Array.from(existing).slice(-2000);
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  try {
-    await fs.writeFile(tmp, JSON.stringify(list) + '\n', { encoding: 'utf8', mode: 0o600 });
-    await fs.rename(tmp, filePath);
-  } catch (err) {
-    await fs.unlink(tmp).catch(() => {});
-    throw err;
+async function readProtectedRevertedIds() {
+  const { ids } = await readProtectedRevertedIdsWithDir();
+  return ids;
+}
+
+let revertedWriteQueue = Promise.resolve();
+
+async function renameWithRetry(src, dest) {
+  const delays = [25, 50, 100, 200];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(src, dest);
+      return;
+    } catch (err) {
+      const code = err?.code;
+      if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      throw err;
+    }
   }
+}
+
+export function recordProtectedRevertedId(id) {
+  if (!id || typeof id !== 'string') return Promise.resolve();
+  const next = revertedWriteQueue.then(async () => {
+    // Verify pre-existing reverted-ids.json owner & reparse safety BEFORE locking directories
+    const { secureDir, ids: existing } = await readProtectedRevertedIdsWithDir();
+    const filePath = path.join(secureDir, 'reverted-ids.json');
+    await assertNotReparsePoint(filePath, { rejectHardlinks: true });
+    existing.add(id);
+    const list = Array.from(existing);
+    const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await fs.writeFile(tmp, JSON.stringify(list) + '\n', { encoding: 'utf8', mode: 0o600 });
+      await renameWithRetry(tmp, filePath);
+    } catch (err) {
+      await fs.unlink(tmp).catch(() => {});
+      throw err;
+    }
+  });
+  revertedWriteQueue = next.catch(() => {});
+  return next;
+}
+
+export function hasAuditIntegritySignature(entry) {
+  return typeof entry?.integrity === 'string' && /^[a-f0-9]{64}$/i.test(entry.integrity);
 }
 
 export async function verifyAuditEntryIntegrity(entry) {
@@ -157,7 +385,7 @@ export async function verifyAuditEntryIntegrity(entry) {
     return { ok: false, error: 'Invalid audit entry.' };
   }
   const sig = typeof entry.integrity === 'string' ? entry.integrity : '';
-  if (!/^[a-f0-9]{64}$/i.test(sig)) {
+  if (!hasAuditIntegritySignature(entry)) {
     return {
       ok: false,
       error:
@@ -215,13 +443,35 @@ const AUDIT_FILE = path.join(DATA_DIR, 'audit-log.json');
 let writeQueue = Promise.resolve();
 let migratedLegacy = false;
 
-async function ensureStore() {
+async function pruneCorruptBackups(dir, baseName) {
+  try {
+    const prefix = `${baseName}.corrupt.`;
+    const names = (await fs.readdir(dir)).filter((n) => n.startsWith(prefix)).sort().reverse();
+    for (const stale of names.slice(MAX_CORRUPT_BACKUPS)) {
+      await fs.unlink(path.join(dir, stale)).catch(() => {});
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+async function ensureStoreUnlocked() {
+  await assertNotReparsePoint(DATA_DIR);
   await fs.mkdir(DATA_DIR, { recursive: true });
+  await assertNotReparsePoint(AUDIT_FILE);
   try {
     await fs.access(AUDIT_FILE);
-  } catch {
+    return;
+  } catch (accessErr) {
+    if (accessErr?.code !== 'ENOENT') {
+      throw accessErr;
+    }
     // One-time non-destructive migration from legacy RigPulse app data or repo-local data/audit-log.json
-    if (!migratedLegacy) {
+    // Skip legacy migration when an explicit data dir env override is configured (e.g., tests/custom paths).
+    const hasEnvOverride = Boolean(
+      (process.env.DGC_RIGPULSE_DATA_DIR || process.env.RIGPULSE_DATA_DIR || '').trim()
+    );
+    if (!migratedLegacy && !hasEnvOverride) {
       migratedLegacy = true;
       const legacyCandidates = [];
       if (process.platform === 'win32') {
@@ -234,46 +484,102 @@ async function ensureStore() {
       for (const candidate of legacyCandidates) {
         if (path.resolve(candidate) === path.resolve(AUDIT_FILE)) continue;
         try {
-          await fs.copyFile(candidate, AUDIT_FILE);
+          await assertNotReparsePoint(candidate);
+          await fs.copyFile(candidate, AUDIT_FILE, fsSync.constants.COPYFILE_EXCL);
           return;
-        } catch {
+        } catch (copyErr) {
+          if (copyErr?.code === 'EEXIST') {
+            return;
+          }
           // Try next legacy path
         }
       }
     }
-    await fs.writeFile(AUDIT_FILE, '[]\n', 'utf8');
+    try {
+      await fs.writeFile(AUDIT_FILE, '[]\n', { encoding: 'utf8', flag: 'wx' });
+    } catch (writeErr) {
+      if (writeErr?.code !== 'EEXIST') {
+        throw writeErr;
+      }
+    }
   }
 }
 
-export async function readAuditEntries() {
-  await ensureStore();
+async function ensureStore({ insideWriteQueue = false } = {}) {
+  await assertNotReparsePoint(DATA_DIR);
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await assertNotReparsePoint(AUDIT_FILE);
+  try {
+    await fs.access(AUDIT_FILE);
+    return;
+  } catch (accessErr) {
+    if (accessErr?.code !== 'ENOENT') {
+      throw accessErr;
+    }
+  }
+  if (insideWriteQueue) {
+    await ensureStoreUnlocked();
+    return;
+  }
+  const next = writeQueue.then(() => ensureStoreUnlocked());
+  writeQueue = next.catch(() => {});
+  await next;
+}
+
+async function quarantineCorruptAuditFileUnlocked() {
   let raw = '';
   try {
     raw = await fs.readFile(AUDIT_FILE, 'utf8');
-  } catch {
-    return [];
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    throw err;
   }
   if (!raw.trim()) return [];
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
-    const backupPath = `${AUDIT_FILE}.corrupt.${Date.now()}`;
+    const backupPath = `${AUDIT_FILE}.corrupt.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
     try {
-      await fs.rename(AUDIT_FILE, backupPath);
+      await renameWithRetry(AUDIT_FILE, backupPath);
     } catch {
       await fs.copyFile(AUDIT_FILE, backupPath).catch(() => {});
     }
+    await pruneCorruptBackups(DATA_DIR, path.basename(AUDIT_FILE));
     return [];
   }
 }
 
+export async function readAuditEntries({ insideWriteQueue = false } = {}) {
+  await ensureStore({ insideWriteQueue });
+  let raw = '';
+  try {
+    raw = await fs.readFile(AUDIT_FILE, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    throw err;
+  }
+  if (!raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    if (insideWriteQueue) {
+      return quarantineCorruptAuditFileUnlocked();
+    }
+    const next = writeQueue.then(() => quarantineCorruptAuditFileUnlocked());
+    writeQueue = next.catch(() => {});
+    return next;
+  }
+}
+
 async function writeAuditEntries(entries) {
-  await ensureStore();
+  await ensureStore({ insideWriteQueue: true });
+  await assertNotReparsePoint(AUDIT_FILE);
   const tempFile = `${AUDIT_FILE}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     await fs.writeFile(tempFile, JSON.stringify(entries, null, 2) + '\n', 'utf8');
-    await fs.rename(tempFile, AUDIT_FILE);
+    await renameWithRetry(tempFile, AUDIT_FILE);
   } catch (err) {
     await fs.unlink(tempFile).catch(() => {});
     throw err;
@@ -305,7 +611,7 @@ export function appendAuditEntry(entry) {
     } catch {
       // Non-admin or inaccessible ProgramData — leave unsigned for standard-user log
     }
-    const entries = await readAuditEntries();
+    const entries = await readAuditEntries({ insideWriteQueue: true });
     entries.unshift(record);
     // Keep up to 500 most recent entries
     await writeAuditEntries(entries.slice(0, 500));
@@ -322,15 +628,13 @@ export async function getAuditEntry(id) {
 
 export function markAuditReverted(id, details = null) {
   const next = writeQueue.then(async () => {
-    try {
-      if (await checkIsAdmin()) {
-        await recordProtectedRevertedId(id);
-      }
-    } catch {
-      // Non-admin or inaccessible ProgramData
-    }
-    const entries = await readAuditEntries();
+    const isAdmin = await checkIsAdminStrict();
+    const entries = await readAuditEntries({ insideWriteQueue: true });
     const target = entries.find((e) => e.id === id);
+    const hasIntegritySig = hasAuditIntegritySignature(target);
+    if (isAdmin || hasIntegritySig) {
+      await recordProtectedRevertedId(id);
+    }
     if (target) {
       target.revertedAt = new Date().toISOString();
       target.status = 'reverted';

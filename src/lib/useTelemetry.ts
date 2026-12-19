@@ -1,10 +1,11 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import { apiGet, getSessionToken, resetSessionToken } from './api';
+import { ApiRequestError, apiGet, getSessionToken, resetSessionToken } from './api';
 import type { TelemetrySnapshot } from '../types/rigpulse';
 
 const HISTORY_LIMIT = 28;
 const INITIAL_RETRY_MS = 1500;
 const MAX_RETRY_MS = 15000;
+const PROBE_TIMEOUT_MS = 5000;
 
 export interface TelemetryStoreState {
   telemetry: TelemetrySnapshot | null;
@@ -54,9 +55,17 @@ function getSnapshot(): TelemetryStoreState {
 
 let refCount = 0;
 let activeSource: EventSource | null = null;
+let probeController: AbortController | null = null;
 let retryTimer: number | null = null;
 let reconnectAttempt = 0;
 let connectGeneration = 0;
+
+function abortActiveProbe() {
+  if (probeController) {
+    probeController.abort();
+    probeController = null;
+  }
+}
 
 function clearRetryTimer() {
   if (retryTimer !== null) {
@@ -87,6 +96,7 @@ async function openStream(generation: number) {
     const token = await getSessionToken();
     if (generation !== connectGeneration || refCount <= 0) return;
 
+    abortActiveProbe();
     activeSource?.close();
     const es = new EventSource(`/api/telemetry/stream?token=${encodeURIComponent(token)}`);
     activeSource = es;
@@ -130,20 +140,32 @@ async function openStream(generation: number) {
         if (activeSource === es) activeSource = null;
         // Only discard the cached/sessionStorage token if the server explicitly rejects it with HTTP 401
         // (avoids wiping strict-auth launcher tokens on transient 502/503/network disconnects).
+        abortActiveProbe();
+        const controller = new AbortController();
+        probeController = controller;
+        const probeTimer = window.setTimeout(() => {
+          controller.abort();
+        }, PROBE_TIMEOUT_MS);
+
         void fetch('/api/profile', {
           headers: { 'X-RigPulse-Token': token },
           cache: 'no-store',
+          signal: controller.signal,
         })
           .then((res) => {
             if (generation !== connectGeneration || refCount <= 0) return;
             if (res.status === 401) {
-              resetSessionToken();
+              resetSessionToken(token);
             }
           })
           .catch(() => {
-            // Network/server temporarily unreachable — preserve token for reconnect
+            // Network/server temporarily unreachable or probe timed out — preserve token for reconnect
           })
           .finally(() => {
+            window.clearTimeout(probeTimer);
+            if (probeController === controller) {
+              probeController = null;
+            }
             if (generation !== connectGeneration || refCount <= 0) return;
             scheduleReconnect(generation);
           });
@@ -151,6 +173,14 @@ async function openStream(generation: number) {
     };
   } catch (err) {
     if (generation !== connectGeneration || refCount <= 0) return;
+    if (err instanceof ApiRequestError && (err.status === 401 || err.status === 403)) {
+      clearRetryTimer();
+      setState({
+        connected: false,
+        connectionError: err.message || 'Session authorization expired. Relaunch DGC_RigPulse.exe.',
+      });
+      return;
+    }
     scheduleReconnect(generation, err instanceof Error ? err.message : 'Telemetry stream error.');
   }
 }
@@ -173,6 +203,7 @@ export function startTelemetryStream(): () => void {
     if (refCount === 0) {
       connectGeneration += 1;
       clearRetryTimer();
+      abortActiveProbe();
       activeSource?.close();
       activeSource = null;
     }

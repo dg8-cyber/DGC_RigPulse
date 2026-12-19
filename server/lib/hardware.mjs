@@ -3,6 +3,8 @@ import { runPowerShellJson } from './ps.mjs';
 import { scoreGpuPriority } from './telemetry.mjs';
 
 let cachedHardware = null;
+let cachedHardwareGen = 0;
+let hardwareGen = 0;
 let hardwareInFlight = null;
 
 const SMBIOS_MEM_TYPES = {
@@ -33,10 +35,19 @@ export function cleanSmbiosValue(value) {
 }
 
 function toNonNegativeInt(value) {
-  if (value === null || value === undefined || value === '') return null;
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'boolean' ||
+    typeof value === 'object'
+  ) {
+    return null;
+  }
+  if (typeof value === 'string' && value.trim() === '') return null;
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0) return null;
-  return Math.trunc(num);
+  const truncated = Math.trunc(num);
+  return truncated === 0 ? 0 : truncated;
 }
 
 function toValidTempC(value) {
@@ -78,13 +89,16 @@ export function normalizeStorageSmart(raw, { isAdmin = true, error = null } = {}
 
   const hasMetrics =
     temperatureC !== null ||
+    temperatureMaxC !== null ||
     wearPct !== null ||
     powerOnHours !== null ||
     uncorrectedErrors !== null ||
     readErrorsTotal !== null ||
     writeErrorsTotal !== null ||
     readLatencyMaxMs !== null ||
-    writeLatencyMaxMs !== null;
+    writeLatencyMaxMs !== null ||
+    flushLatencyMaxMs !== null ||
+    startStopCycleCount !== null;
 
   const isAccessError =
     /access\s+(?:is\s+)?denied|access to a cim resource was not available/i.test(
@@ -136,10 +150,55 @@ export function normalizeStorageSmart(raw, { isAdmin = true, error = null } = {}
   };
 }
 
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+export function hasUsefulHardwareData(data) {
+  if (!isPlainObject(data)) return false;
+  const cpuName = cleanSmbiosValue(data.cpu?.name);
+  const cpuManufacturer = cleanSmbiosValue(data.cpu?.manufacturer);
+  const boardProduct = cleanSmbiosValue(data.motherboard?.product);
+  const boardManufacturer = cleanSmbiosValue(data.motherboard?.manufacturer);
+  const osCaption = typeof data.os?.caption === 'string' && data.os.caption.trim().length > 0;
+  const gpuList = Array.isArray(data.gpus) ? data.gpus : data.gpus ? [data.gpus] : [];
+  const memList = Array.isArray(data.memory) ? data.memory : data.memory ? [data.memory] : [];
+  const storageList = Array.isArray(data.storage) ? data.storage : data.storage ? [data.storage] : [];
+  const netList = Array.isArray(data.network) ? data.network : data.network ? [data.network] : [];
+  const hasGpus = gpuList.some((g) => isPlainObject(g) && Boolean(cleanSmbiosValue(g.name)));
+  const hasMemory = memList.some(
+    (m) =>
+      isPlainObject(m) &&
+      (Number(m.capacityBytes) > 0 ||
+        Boolean(cleanSmbiosValue(m.partNumber)) ||
+        Boolean(cleanSmbiosValue(m.manufacturer)))
+  );
+  const hasStorage = storageList.some(
+    (s) => isPlainObject(s) && (Boolean(cleanSmbiosValue(s.model)) || Number(s.sizeBytes) > 0)
+  );
+  const hasNetwork = netList.some(
+    (n) =>
+      isPlainObject(n) &&
+      (Boolean(cleanSmbiosValue(n.name)) || Boolean(cleanSmbiosValue(n.description)))
+  );
+  return Boolean(
+    cpuName ||
+      cpuManufacturer ||
+      boardProduct ||
+      boardManufacturer ||
+      osCaption ||
+      hasGpus ||
+      hasMemory ||
+      hasStorage ||
+      hasNetwork
+  );
+}
+
 export async function getHardwareInventory(forceRefresh = false) {
   if (cachedHardware && !forceRefresh) return cachedHardware;
   if (hardwareInFlight && !forceRefresh) return hardwareInFlight;
 
+  const gen = ++hardwareGen;
   const run = (async () => {
     const script = `
     $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -155,30 +214,45 @@ export async function getHardwareInventory(forceRefresh = false) {
       ForEach-Object {
         $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
         if ($p -and $p.DriverDesc) {
-          $qw = $p.'HardwareInformation.qwMemorySize'
-          if ($null -ne $qw) {
-            try {
-              $bytesVal = if ($qw -is [byte[]] -and $qw.Length -ge 8) {
-                [BitConverter]::ToInt64($qw, 0)
-              } else {
-                [int64]$qw
-              }
-              if ($bytesVal -gt 0) {
-                $regVramMap[$p.DriverDesc.Trim()] = $bytesVal
-              }
-            } catch {}
+          $descKey = ([string]$p.DriverDesc).Trim()
+          if ($descKey) {
+            $qw = $p.'HardwareInformation.qwMemorySize'
+            if ($null -ne $qw) {
+              try {
+                $bytesVal = if ($qw -is [byte[]] -and $qw.Length -ge 8) {
+                  [BitConverter]::ToInt64($qw, 0)
+                } else {
+                  [int64]$qw
+                }
+                if ($bytesVal -gt 0) {
+                  $regVramMap[$descKey] = $bytesVal
+                }
+              } catch {}
+            }
           }
         }
       }
 
+    function Format-IsoDate($v) {
+      if ($v -is [datetime]) {
+        return $v.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+      }
+      if ($null -ne $v) {
+        try {
+          return ([datetime]$v).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        } catch {}
+      }
+      return $null
+    }
+
     $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
-      $name = ($_.Name -as [string]).Trim()
-      $vram = if ($regVramMap.ContainsKey($name)) { [int64]$regVramMap[$name] } elseif ($_.AdapterRAM) { [int64]$_.AdapterRAM } else { 0 }
+      $name = if ($null -ne $_.Name) { ([string]$_.Name).Trim() } else { '' }
+      $vram = if ($name -and $regVramMap.ContainsKey($name)) { [int64]$regVramMap[$name] } elseif ($_.AdapterRAM) { [int64]$_.AdapterRAM } else { 0 }
       [PSCustomObject]@{
         name = $name
         vendor = $_.AdapterCompatibility
         driverVersion = $_.DriverVersion
-        driverDate = if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { $null }
+        driverDate = (Format-IsoDate $_.DriverDate)
         vramBytes = $vram
         resolution = if ($_.CurrentHorizontalResolution -and $_.CurrentVerticalResolution) { "$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" } else { $null }
         refreshRateHz = if ($_.CurrentRefreshRate) { [int]$_.CurrentRefreshRate } else { $null }
@@ -192,7 +266,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         slot = $_.DeviceLocator
         bank = $_.BankLabel
         manufacturer = ($_.Manufacturer -as [string])
-        partNumber = if ($_.PartNumber) { $_.PartNumber.Trim() } else { $null }
+        partNumber = if ($null -ne $_.PartNumber) { ([string]$_.PartNumber).Trim() } else { $null }
         capacityBytes = [int64]$_.Capacity
         speedMhz = if ($_.ConfiguredClockSpeed) { [int]$_.ConfiguredClockSpeed } elseif ($_.Speed) { [int]$_.Speed } else { $null }
         smbiosType = [int]$_.SMBIOSMemoryType
@@ -284,7 +358,7 @@ export async function getHardwareInventory(forceRefresh = false) {
     [PSCustomObject]@{
       isAdmin = $isAdmin
       cpu = [PSCustomObject]@{
-        name = if ($cpu.Name) { $cpu.Name.Trim() } else { $null }
+        name = if ($cpu -and $cpu.Name) { ([string]$cpu.Name).Trim() } else { $null }
         manufacturer = $cpu.Manufacturer
         socket = $cpu.SocketDesignation
         cores = $cpu.NumberOfCores
@@ -301,7 +375,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         systemModel = $cs.Model
         biosVendor = $bios.Manufacturer
         biosVersion = $bios.SMBIOSBIOSVersion
-        biosDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { $null }
+        biosDate = (Format-IsoDate $bios.ReleaseDate)
         secureBoot = $secureBoot
         tpmPresent = $tpmPresent
         tpmReady = $tpmReady
@@ -311,7 +385,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         version = $os.Version
         build = $os.BuildNumber
         architecture = $os.OSArchitecture
-        installDate = if ($os.InstallDate) { $os.InstallDate.ToString('yyyy-MM-dd') } else { $null }
+        installDate = (Format-IsoDate $os.InstallDate)
       }
       gpus = $gpus
       memory = $dimms
@@ -321,13 +395,26 @@ export async function getHardwareInventory(forceRefresh = false) {
   `;
 
     const res = await runPowerShellJson(script, { timeoutMs: 18000 });
+    const hasUseful = res.ok && hasUsefulHardwareData(res.data);
     const data = res.ok && res.data ? res.data : {};
+    const errorMessage = !res.ok
+      ? res.error || 'Hardware inventory query failed.'
+      : !res.data
+        ? 'Hardware inventory query returned empty data.'
+        : !hasUseful
+          ? 'Hardware inventory query returned no hardware details.'
+          : null;
 
-    const gpus = (Array.isArray(data.gpus) ? data.gpus : data.gpus ? [data.gpus] : []).sort(
-      (a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)
+    const normalizeDateString = (val) => (typeof val === 'string' && val.trim() ? val.trim() : null);
+
+    const gpus = (Array.isArray(data.gpus) ? data.gpus : data.gpus ? [data.gpus] : [])
+      .filter(isPlainObject)
+      .map((g) => ({ ...g, driverDate: normalizeDateString(g.driverDate) }))
+      .sort((a, b) => scoreGpuPriority(b) - scoreGpuPriority(a));
+
+    const dimmsRaw = (Array.isArray(data.memory) ? data.memory : data.memory ? [data.memory] : []).filter(
+      isPlainObject
     );
-
-    const dimmsRaw = Array.isArray(data.memory) ? data.memory : data.memory ? [data.memory] : [];
     const memoryModules = dimmsRaw.map((m) => ({
       ...m,
       manufacturer: cleanSmbiosValue(m.manufacturer),
@@ -340,11 +427,9 @@ export async function getHardwareInventory(forceRefresh = false) {
       memoryModules.reduce((sum, m) => sum + (Number(m.capacityBytes) || 0), 0) || os.totalmem();
 
     const isAdmin = Boolean(data.isAdmin);
-    const storageRaw = Array.isArray(data.storage)
-      ? data.storage
-      : data.storage
-        ? [data.storage]
-        : [];
+    const storageRaw = (
+      Array.isArray(data.storage) ? data.storage : data.storage ? [data.storage] : []
+    ).filter(isPlainObject);
     const storage = storageRaw.map((d) => ({
       deviceId: d.deviceId ?? null,
       model: d.model || 'Unknown Drive',
@@ -363,6 +448,7 @@ export async function getHardwareInventory(forceRefresh = false) {
     const inventory = {
       scannedAt: new Date().toISOString(),
       isAdmin,
+      error: errorMessage,
       cpu: {
         name: data.cpu?.name || os.cpus()[0]?.model || 'Unknown Processor',
         manufacturer: data.cpu?.manufacturer || '',
@@ -374,14 +460,18 @@ export async function getHardwareInventory(forceRefresh = false) {
         l3CacheKb: data.cpu?.l3CacheKb ?? null,
         virtualizationEnabled: Boolean(data.cpu?.virtualizationEnabled),
       },
-      motherboard: data.motherboard || {},
-      os: data.os || {
-        caption: `Windows (${os.release()})`,
-        version: os.release(),
-        build: '',
-        architecture: os.arch(),
-        installDate: null,
-      },
+      motherboard: isPlainObject(data.motherboard)
+        ? { ...data.motherboard, biosDate: normalizeDateString(data.motherboard.biosDate) }
+        : {},
+      os: isPlainObject(data.os)
+        ? { ...data.os, installDate: normalizeDateString(data.os.installDate) }
+        : {
+            caption: `Windows (${os.release()})`,
+            version: os.release(),
+            build: '',
+            architecture: os.arch(),
+            installDate: null,
+          },
       gpus,
       memory: {
         totalInstalledBytes: totalInstalledRamBytes,
@@ -389,11 +479,26 @@ export async function getHardwareInventory(forceRefresh = false) {
         modules: memoryModules,
       },
       storage,
-      network: Array.isArray(data.network) ? data.network : data.network ? [data.network] : [],
+      network: (
+        Array.isArray(data.network) ? data.network : data.network ? [data.network] : []
+      ).filter(isPlainObject),
     };
 
-    if (res.ok && res.data) {
+    if (hasUseful && gen >= cachedHardwareGen) {
       cachedHardware = inventory;
+      cachedHardwareGen = gen;
+      return inventory;
+    }
+
+    if (hasUseful && cachedHardware) {
+      return cachedHardware;
+    }
+
+    if (cachedHardware) {
+      return {
+        ...cachedHardware,
+        error: errorMessage || 'Hardware inventory refresh failed; showing cached data.',
+      };
     }
 
     return inventory;

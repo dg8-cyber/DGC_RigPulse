@@ -1,14 +1,19 @@
 export function formatBytes(bytes: number | null | undefined, decimals = 1): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
-  if (bytes === 0) return '0 B';
+  if (bytes <= 0) return '0 B';
+  const safeDecimals = Number.isFinite(decimals) ? Math.max(0, Math.min(20, Math.trunc(decimals))) : 1;
   const k = 1024;
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const idx = Math.max(
+  let idx = Math.max(
     0,
-    Math.min(units.length - 1, Math.floor(Math.log(Math.abs(bytes)) / Math.log(k)))
+    Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(k)))
   );
-  const val = bytes / Math.pow(k, idx);
-  return `${val.toFixed(idx === 0 ? 0 : decimals)} ${units[idx]}`;
+  let val = bytes / Math.pow(k, idx);
+  while (idx < units.length - 1 && Number(val.toFixed(idx === 0 ? 0 : safeDecimals)) >= k) {
+    idx += 1;
+    val = bytes / Math.pow(k, idx);
+  }
+  return `${val.toFixed(idx === 0 ? 0 : safeDecimals)} ${units[idx]}`;
 }
 
 export function formatTransferRate(bytesPerSec: number | null | undefined): string {
@@ -17,8 +22,10 @@ export function formatTransferRate(bytesPerSec: number | null | undefined): stri
   }
   const safe = Math.max(0, bytesPerSec);
   if (safe < 1024) return '0.0 MB/s';
-  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(0)} KB/s`;
-  if (safe < 1024 * 1024 * 1024) return `${(safe / (1024 * 1024)).toFixed(1)} MB/s`;
+  const kb = safe / 1024;
+  if (Math.round(kb) < 1024) return `${kb.toFixed(0)} KB/s`;
+  const mb = safe / (1024 * 1024);
+  if (Number(mb.toFixed(1)) < 1024) return `${mb.toFixed(1)} MB/s`;
   return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
 }
 
@@ -28,8 +35,10 @@ export function formatBitrate(bitsPerSec: number | null | undefined): string {
   }
   const safe = Math.max(0, bitsPerSec);
   if (safe < 1000) return '0.0 Mbps';
-  if (safe < 1_000_000) return `${(safe / 1000).toFixed(0)} Kbps`;
-  if (safe < 1_000_000_000) return `${(safe / 1_000_000).toFixed(1)} Mbps`;
+  const kbps = safe / 1000;
+  if (Math.round(kbps) < 1000) return `${kbps.toFixed(0)} Kbps`;
+  const mbps = safe / 1_000_000;
+  if (Number(mbps.toFixed(1)) < 1000) return `${mbps.toFixed(1)} Mbps`;
   return `${(safe / 1_000_000_000).toFixed(2)} Gbps`;
 }
 
@@ -37,21 +46,32 @@ export function formatLinkSpeed(bitsPerSec: number | null | undefined): string {
   if (bitsPerSec === null || bitsPerSec === undefined || !Number.isFinite(bitsPerSec) || bitsPerSec <= 0) {
     return '—';
   }
-  if (bitsPerSec >= 1_000_000_000) {
-    const gbps = bitsPerSec / 1_000_000_000;
-    return `${Number.isInteger(gbps) ? gbps.toFixed(0) : gbps.toFixed(1)} Gbps`;
+  if (bitsPerSec < 1000) {
+    const bps = Math.round(bitsPerSec);
+    if (bps < 1000) {
+      return bps < 1 ? '< 1 bps' : `${bps} bps`;
+    }
+    return '1 Kbps';
   }
-  if (bitsPerSec >= 1_000_000) {
-    return `${Math.round(bitsPerSec / 1_000_000)} Mbps`;
+  const kbps = Math.round(bitsPerSec / 1000);
+  if (kbps < 1000) {
+    return `${kbps} Kbps`;
   }
-  return `${Math.round(bitsPerSec / 1000)} Kbps`;
+  const mbps = Math.round(bitsPerSec / 1_000_000);
+  if (mbps < 1000) {
+    return `${mbps} Mbps`;
+  }
+  const gbps = bitsPerSec / 1_000_000_000;
+  const roundedGbps = Number(gbps.toFixed(1));
+  return `${Number.isInteger(roundedGbps) ? roundedGbps.toFixed(0) : roundedGbps.toFixed(1)} Gbps`;
 }
 
 export function formatUptime(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—';
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
+  const safe = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(safe / 86400);
+  const hours = Math.floor((safe % 86400) / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
   if (days > 0) return `${days}d ${hours}h ${mins}m`;
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
@@ -68,4 +88,17 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   const days = Math.floor(diffSec / 86400);
   if (days < 30) return `${days}d ago`;
   return new Date(ms).toLocaleDateString();
+}
+
+export function safeHttpsUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }

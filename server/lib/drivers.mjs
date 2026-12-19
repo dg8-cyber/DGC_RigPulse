@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { checkIsAdmin, runExe, runPowerShellJson } from './ps.mjs';
-import { appendAuditEntry, getDataDir } from './audit-store.mjs';
+import crypto from 'node:crypto';
+import { checkIsAdminStrict, runExe, runPowerShellJson } from './ps.mjs';
+import {
+  appendAuditEntry,
+  assertNotReparsePoint,
+  ensureProtectedAdminDir,
+} from './audit-store.mjs';
 
 const WINGET_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._+-]{1,119}$/;
 
@@ -38,7 +43,7 @@ export function buildOfficialVendorLinks(drivers, gpus = []) {
     .toLowerCase();
 
   const links = [];
-  if (combinedText.includes('nvidia')) {
+  if (/\bnvidia\b/i.test(combinedText)) {
     links.push({
       vendor: 'NVIDIA',
       category: 'GPU',
@@ -46,7 +51,7 @@ export function buildOfficialVendorLinks(drivers, gpus = []) {
       url: 'https://www.nvidia.com/en-us/drivers/',
     });
   }
-  if (combinedText.includes('amd') || combinedText.includes('radeon')) {
+  if (/\b(?:amd|radeon)\b/i.test(combinedText)) {
     links.push({
       vendor: 'AMD',
       category: 'GPU / Chipset',
@@ -54,7 +59,7 @@ export function buildOfficialVendorLinks(drivers, gpus = []) {
       url: 'https://www.amd.com/en/support/download/drivers.html',
     });
   }
-  if (combinedText.includes('intel')) {
+  if (/\bintel\b/i.test(combinedText)) {
     links.push({
       vendor: 'Intel',
       category: 'CPU / Wi-Fi / GPU',
@@ -62,7 +67,7 @@ export function buildOfficialVendorLinks(drivers, gpus = []) {
       url: 'https://www.intel.com/content/www/us/en/support/detect.html',
     });
   }
-  if (combinedText.includes('realtek')) {
+  if (/\brealtek\b/i.test(combinedText)) {
     links.push({
       vendor: 'Realtek',
       category: 'Audio / Ethernet',
@@ -80,7 +85,7 @@ export async function getDriverInventory() {
       ForEach-Object {
         $dDate = $null
         if ($_.DriverDate) {
-          try { $dDate = $_.DriverDate.ToString('yyyy-MM-dd') } catch {}
+          try { $dDate = $_.DriverDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } catch {}
         }
         [PSCustomObject]@{
           deviceName = $_.DeviceName
@@ -151,6 +156,10 @@ export async function getDriverInventory() {
         existing.problemCode = problemCode;
         existing.health = 'error';
       }
+      if (!d.isSigned && existing.isSigned) {
+        existing.isSigned = false;
+        if (!existing.hasProblem) existing.health = 'unsigned';
+      }
       continue;
     }
 
@@ -201,7 +210,7 @@ export async function getDriverInventory() {
     healthy: enriched.filter((d) => d.health === 'healthy').length,
     aging: enriched.filter((d) => d.health === 'aging').length,
     unsigned: enriched.filter((d) => d.health === 'unsigned').length,
-    errors: enriched.filter((d) => d.health === 'error').length,
+    errors: Math.max(enriched.filter((d) => d.health === 'error').length, problems.length),
   };
 
   return {
@@ -215,7 +224,18 @@ export async function getDriverInventory() {
 }
 
 export async function backupThirdPartyDrivers() {
-  const isAdmin = await checkIsAdmin();
+  let isAdmin = false;
+  try {
+    isAdmin = await checkIsAdminStrict();
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify Administrator privileges for driver backup.',
+    };
+  }
   if (!isAdmin) {
     return {
       ok: false,
@@ -224,12 +244,23 @@ export async function backupThirdPartyDrivers() {
   }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const backupDir = path.join(getDataDir(), 'driver-backups', `drivers-${stamp}`);
-  await fs.mkdir(backupDir, { recursive: true });
+  const suffix = crypto.randomBytes(3).toString('hex');
+  const backupRoot = await ensureProtectedAdminDir('driver-backups');
+  await assertNotReparsePoint(backupRoot);
+  const backupDir = path.join(backupRoot, `drivers-${stamp}-${suffix}`);
+  await assertNotReparsePoint(backupDir);
+  await fs.mkdir(backupDir);
 
   const res = await runExe('pnputil', ['/export-driver', '*', backupDir], { timeoutMs: 120000 });
-  if (!res.ok) {
-    await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+  const exportOk = res.ok || (!res.timedOut && res.exitCode === 3010);
+  if (!exportOk) {
+    const safeToRemove = await assertNotReparsePoint(backupDir).then(
+      () => true,
+      () => false
+    );
+    if (safeToRemove) {
+      await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+    }
     return {
       ok: false,
       error: res.timedOut
@@ -239,12 +270,13 @@ export async function backupThirdPartyDrivers() {
   }
 
   const exportedFolders = await fs.readdir(backupDir).catch(() => []);
+  const rebootSuffix = res.exitCode === 3010 ? ' (Windows reboot pending)' : '';
   await appendAuditEntry({
     category: 'drivers',
     action: 'backup-drivers',
     target: backupDir,
-    summary: `Exported ${exportedFolders.length} third-party driver packages to ${backupDir}`,
-    after: { backupDir, count: exportedFolders.length },
+    summary: `Exported ${exportedFolders.length} third-party driver packages to ${backupDir}${rebootSuffix}`,
+    after: { backupDir, count: exportedFolders.length, exitCode: res.exitCode },
     reversible: false,
   });
 
@@ -256,8 +288,24 @@ export async function backupThirdPartyDrivers() {
   };
 }
 
+function normalizeDateString(val) {
+  return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
+
 export async function scanWindowsUpdateDrivers() {
   const script = `
+    $ErrorActionPreference = 'Stop'
+    function Format-IsoDate($v) {
+      if ($v -is [datetime]) {
+        return $v.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+      }
+      if ($null -ne $v) {
+        try {
+          return ([datetime]$v).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        } catch {}
+      }
+      return $null
+    }
     $session = New-Object -ComObject Microsoft.Update.Session
     $searcher = $session.CreateUpdateSearcher()
     $result = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
@@ -268,7 +316,7 @@ export async function scanWindowsUpdateDrivers() {
         driverClass = $u.DriverClass
         manufacturer = $u.DriverManufacturer
         model = $u.DriverModel
-        versionDate = if ($u.DriverVerDate) { $u.DriverVerDate.ToString('yyyy-MM-dd') } else { $null }
+        versionDate = (Format-IsoDate $u.DriverVerDate)
         maxDownloadBytes = [int64]$u.MaxDownloadSize
         isOptional = (-not [bool]$u.AutoSelectOnWebSites)
         rebootRequired = [bool]$u.RebootRequired
@@ -289,11 +337,17 @@ export async function scanWindowsUpdateDrivers() {
     };
   }
 
-  const updates = Array.isArray(res.data?.updates)
+  const rawUpdates = Array.isArray(res.data?.updates)
     ? res.data.updates
     : res.data?.updates
       ? [res.data.updates]
       : [];
+  const updates = rawUpdates
+    .filter((u) => u && typeof u === 'object' && !Array.isArray(u))
+    .map((u) => ({
+      ...u,
+      versionDate: normalizeDateString(u.versionDate),
+    }));
 
   return {
     ok: true,
@@ -302,73 +356,262 @@ export async function scanWindowsUpdateDrivers() {
   };
 }
 
+const KNOWN_WINGET_SOURCES_RE = /^(?:winget|msstore)$/i;
+
+function charDisplayWidth(codePoint) {
+  if (
+    (codePoint >= 0x1100 && codePoint <= 0x115f) ||
+    codePoint === 0x2329 ||
+    codePoint === 0x232a ||
+    (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint !== 0x303f) ||
+    (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+    (codePoint >= 0xfe10 && codePoint <= 0xfe19) ||
+    (codePoint >= 0xfe30 && codePoint <= 0xfe6f) ||
+    (codePoint >= 0xff00 && codePoint <= 0xff60) ||
+    (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+    (codePoint >= 0x20000 && codePoint <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function displayWidthOf(str, uptoIndex = str.length) {
+  let width = 0;
+  for (let i = 0; i < uptoIndex && i < str.length; ) {
+    const cp = str.codePointAt(i);
+    width += charDisplayWidth(cp);
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return width;
+}
+
+function sliceByDisplayWidth(str, startCol, endCol = Infinity) {
+  let col = 0;
+  let out = '';
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i);
+    const step = cp > 0xffff ? 2 : 1;
+    const w = charDisplayWidth(cp);
+    if (col >= endCol) break;
+    if (col + w > startCol) {
+      out += str.slice(i, i + step);
+    }
+    col += w;
+    i += step;
+  }
+  return out;
+}
+
+function findWordBoundaryPos(str, word, startIndex = 0) {
+  const safeStart = Math.max(0, startIndex);
+  const match = str.slice(safeStart).match(new RegExp(`\\b${word}\\b`));
+  return match ? safeStart + match.index : -1;
+}
+
+function inferSrcColFromLastCol(header, multiSpaceCols, rawLines, sepIdx, availCol) {
+  const lastCol = multiSpaceCols[3][0];
+  const splitLast = lastCol.match(/^(.+) (\S+)$/);
+  if (!splitLast) return -1;
+  const candidateSrcIdx = multiSpaceCols[3].index + splitLast[1].length + 1;
+  const candidateSrcCol = displayWidthOf(header, candidateSrcIdx);
+  if (candidateSrcCol <= availCol) return -1;
+  let matchedRows = 0;
+  for (let i = sepIdx + 1; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (matchedRows > 0) break;
+      continue;
+    }
+    if (/^-{10,}$/.test(trimmed)) break;
+    if (/^\d+\s+upgrades?\s+available/i.test(trimmed) || /^The following packages/i.test(trimmed)) {
+      break;
+    }
+    const lineWidth = displayWidthOf(line);
+    if (/^\d+\s+[\p{L}]+\s+/u.test(trimmed) && lineWidth < availCol) break;
+    if (lineWidth < availCol && matchedRows > 0) break;
+    if (lineWidth <= candidateSrcCol) return -1;
+    const availPart = sliceByDisplayWidth(line, availCol, candidateSrcCol);
+    const srcPart = sliceByDisplayWidth(line, candidateSrcCol).trim();
+    if (
+      availPart.trim().length > 0 &&
+      /\s$/.test(availPart) &&
+      KNOWN_WINGET_SOURCES_RE.test(srcPart)
+    ) {
+      matchedRows += 1;
+      continue;
+    }
+    return -1;
+  }
+  return matchedRows > 0 ? candidateSrcCol : -1;
+}
+
 /**
  * Parses `winget upgrade` fixed-width table output cleanly across Windows locales.
  */
 export function parseWingetUpgradeOutput(stdout) {
-  const lines = String(stdout || '')
+  const rawLines = String(stdout || '')
+    .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim().length > 0);
+    .map((l) => l.trimEnd());
 
-  const sepIdx = lines.findIndex((l) => /^-{10,}$/.test(l.trim()));
+  const sepIdx = rawLines.findIndex((l) => /^-{10,}$/.test(l.trim()));
   if (sepIdx <= 0) return [];
 
-  const header = lines[sepIdx - 1];
-  let idPos = header.indexOf('Id');
-  let verPos = header.indexOf('Version');
-  let availPos = header.indexOf('Available');
-  let srcPos = header.indexOf('Source');
+  let headerIdx = sepIdx - 1;
+  while (headerIdx >= 0 && !rawLines[headerIdx].trim()) headerIdx -= 1;
+  if (headerIdx < 0) return [];
+  const header = rawLines[headerIdx];
 
-  // Fallback for non-English Windows locales (e.g. German/French/Spanish fixed-width headers)
-  if (idPos < 0 || verPos < 0 || availPos < 0) {
-    const headerCols = [...header.matchAll(/\S+/g)];
-    if (headerCols.length >= 4 && headerCols.length <= 5) {
-      idPos = headerCols[1].index;
-      verPos = headerCols[2].index;
-      availPos = headerCols[3].index;
-      srcPos = headerCols.length === 5 ? headerCols[4].index : -1;
+  const namePos = findWordBoundaryPos(header, 'Name', 0);
+  let idPos = namePos >= 0 ? findWordBoundaryPos(header, 'Id', namePos + 4) : findWordBoundaryPos(header, 'Id', 0);
+  let verPos = idPos >= 0 ? findWordBoundaryPos(header, 'Version', idPos + 2) : findWordBoundaryPos(header, 'Version', 0);
+  let availPos = verPos >= 0 ? findWordBoundaryPos(header, 'Available', verPos + 7) : findWordBoundaryPos(header, 'Available', 0);
+  let srcPos = availPos >= 0 ? findWordBoundaryPos(header, 'Source', availPos + 9) : findWordBoundaryPos(header, 'Source', 0);
+
+  const englishOrderOk =
+    namePos >= 0 &&
+    idPos > namePos &&
+    verPos > idPos &&
+    availPos > verPos &&
+    (srcPos < 0 || srcPos > availPos);
+
+  let idCol = idPos >= 0 ? displayWidthOf(header, idPos) : -1;
+  let verCol = verPos >= 0 ? displayWidthOf(header, verPos) : -1;
+  let availCol = availPos >= 0 ? displayWidthOf(header, availPos) : -1;
+  let srcCol = srcPos >= 0 ? displayWidthOf(header, srcPos) : -1;
+
+  // Fallback for non-English Windows locales: split on 2+ spaces first so multi-word
+  // column names (e.g. "Nome do   Id   Versão   Disponível") keep exact column boundaries.
+  if (!englishOrderOk) {
+    if (
+      /\bName\b/.test(header) &&
+      /\bId\b/.test(header) &&
+      /\bVersion\b/.test(header) &&
+      /\bAvailable\b/.test(header)
+    ) {
+      return [];
+    }
+    const multiSpaceCols = [...header.matchAll(/\S+(?: \S+)*/g)];
+    if (multiSpaceCols.length === 5) {
+      idCol = displayWidthOf(header, multiSpaceCols[1].index);
+      verCol = displayWidthOf(header, multiSpaceCols[2].index);
+      availCol = displayWidthOf(header, multiSpaceCols[3].index);
+      srcCol = displayWidthOf(header, multiSpaceCols[4].index);
+    } else if (multiSpaceCols.length === 4) {
+      idCol = displayWidthOf(header, multiSpaceCols[1].index);
+      verCol = displayWidthOf(header, multiSpaceCols[2].index);
+      availCol = displayWidthOf(header, multiSpaceCols[3].index);
+      srcCol = inferSrcColFromLastCol(header, multiSpaceCols, rawLines, sepIdx, availCol);
+      if (srcCol < 0) {
+        const splitVer = multiSpaceCols[2][0].match(/^(\S+) (.+)$/);
+        if (splitVer) {
+          const candAvailCol = displayWidthOf(header, multiSpaceCols[2].index + splitVer[1].length + 1);
+          const candSrcCol = displayWidthOf(header, multiSpaceCols[3].index);
+          let matched = 0;
+          let ok = true;
+          for (let j = sepIdx + 1; j < rawLines.length; j += 1) {
+            const row = rawLines[j];
+            const t = row.trim();
+            if (!t) {
+              if (matched > 0) break;
+              continue;
+            }
+            if (/^-{10,}$/.test(t)) break;
+            if (displayWidthOf(row) <= candSrcCol) {
+              if (matched > 0) break;
+              ok = false;
+              break;
+            }
+            const aPart = sliceByDisplayWidth(row, candAvailCol, candSrcCol);
+            const sPart = sliceByDisplayWidth(row, candSrcCol).trim();
+            if (aPart.trim().length > 0 && KNOWN_WINGET_SOURCES_RE.test(sPart)) {
+              matched += 1;
+              continue;
+            }
+            ok = false;
+            break;
+          }
+          if (ok && matched > 0) {
+            availCol = candAvailCol;
+            srcCol = candSrcCol;
+          }
+        }
+      }
+    } else if (multiSpaceCols.length < 4) {
+      const singleCols = [...header.matchAll(/\S+/g)];
+      if (singleCols.length >= 4 && singleCols.length <= 5) {
+        idCol = displayWidthOf(header, singleCols[1].index);
+        verCol = displayWidthOf(header, singleCols[2].index);
+        availCol = displayWidthOf(header, singleCols[3].index);
+        srcCol = singleCols.length === 5 ? displayWidthOf(header, singleCols[4].index) : -1;
+      }
     }
   }
 
-  if (idPos < 0 || verPos < 0 || availPos < 0) return [];
+  if (idCol <= 0 || verCol <= idCol || availCol <= verCol) return [];
 
+  const headerTrimmed = header.trim();
   const items = [];
-  for (let i = sepIdx + 1; i < lines.length; i += 1) {
-    const line = lines[i];
+  for (let i = sepIdx + 1; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
     const trimmed = line.trim();
+    if (!trimmed) {
+      if (items.length > 0) break;
+      continue;
+    }
+    if (/^-{10,}$/.test(trimmed)) break;
+    if (trimmed === headerTrimmed) break;
+    let nextNonEmptyIdx = i + 1;
+    while (nextNonEmptyIdx < rawLines.length && !rawLines[nextNonEmptyIdx].trim()) {
+      nextNonEmptyIdx += 1;
+    }
+    if (nextNonEmptyIdx < rawLines.length && /^-{10,}$/.test(rawLines[nextNonEmptyIdx].trim())) {
+      break;
+    }
+    const lineWidth = displayWidthOf(line);
+    if (/^\d+\s+[\p{L}]+\s+/u.test(trimmed) && lineWidth < availCol) break;
     if (/^\d+\s+upgrades?\s+available/i.test(trimmed)) break;
     if (/^The following packages/i.test(trimmed)) break;
-    if (line.length < availPos) continue;
+    if (lineWidth < availCol) {
+      if (items.length > 0) break;
+      continue;
+    }
 
-    const name = line.slice(0, idPos).trim();
-    const id = line.slice(idPos, verPos).trim();
-    const currentVersion = line.slice(verPos, availPos).trim();
+    const name = sliceByDisplayWidth(line, 0, idCol).trim();
+    const id = sliceByDisplayWidth(line, idCol, verCol).trim();
+    const currentVersion = sliceByDisplayWidth(line, verCol, availCol).trim();
     const availableVersion =
-      srcPos > availPos ? line.slice(availPos, srcPos).trim() : line.slice(availPos).trim();
-    const source = srcPos > availPos ? line.slice(srcPos).trim() : 'winget';
+      srcCol > availCol
+        ? sliceByDisplayWidth(line, availCol, srcCol).trim()
+        : sliceByDisplayWidth(line, availCol).trim();
+    const source = srcCol > availCol ? sliceByDisplayWidth(line, srcCol).trim() : 'winget';
 
     if (!id || !availableVersion || !WINGET_ID_REGEX.test(id)) continue;
 
-    const lower = `${name} ${id}`.toLowerCase();
+    const lowerId = id.toLowerCase();
+    const lowerName = name.toLowerCase();
     const isRuntimeOrHardware =
-      lower.includes('vcredist') ||
-      lower.includes('dotnet') ||
-      lower.includes('directx') ||
-      lower.includes('vulkan') ||
-      lower.includes('nvidia') ||
-      lower.includes('amd') ||
-      lower.includes('intel') ||
-      lower.includes('python') ||
-      lower.includes('nodejs') ||
-      lower.includes('git.') ||
-      lower.includes('webview');
+      lowerId.includes('vcredist') ||
+      lowerId.includes('dotnet') ||
+      lowerId.includes('directx') ||
+      lowerId.includes('vulkan') ||
+      lowerId.includes('webview') ||
+      lowerId.startsWith('nvidia.') ||
+      lowerId.startsWith('amd.') ||
+      lowerId.startsWith('intel.') ||
+      lowerId.startsWith('python.') ||
+      lowerId.startsWith('openjs.nodejs') ||
+      lowerId.startsWith('git.') ||
+      /\b(?:visual c\+\+|directx|vulkan|nvidia|radeon|intel|python|node\.js|webview2)(?!\w)/i.test(lowerName);
 
     const upgradeStrategy =
-      id === 'Microsoft.Edge'
+      lowerId === 'microsoft.edge'
         ? 'self-updated'
-        : id === 'KhronosGroup.VulkanSDK'
+        : lowerId === 'khronosgroup.vulkansdk'
           ? 'side-by-side'
           : 'upgrade';
 
@@ -386,19 +629,26 @@ export function parseWingetUpgradeOutput(stdout) {
   return items;
 }
 
+let activeWingetJob = null;
+
+export function getActiveWingetJob() {
+  return activeWingetJob ? { ...activeWingetJob } : null;
+}
+
 export async function scanWingetUpgrades() {
   const res = await runExe(
     'winget',
-    ['upgrade', '--accept-source-agreements', '--disable-interactivity'],
+    ['upgrade', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity'],
     { timeoutMs: 45000 }
   );
 
   const errText = `${res.stderr || ''} ${res.stdout || ''}`.toLowerCase();
   if (
     !res.ok &&
-    (errText.includes('enoent') ||
-      errText.includes('not recognized') ||
-      errText.includes('cannot find the file'))
+    (res.code === 'ENOENT' ||
+      errText.includes('spawn winget enoent') ||
+      errText.includes('is not recognized as an internal or external command') ||
+      errText.includes('the system cannot find the file specified'))
   ) {
     return {
       ok: true,
@@ -406,17 +656,25 @@ export async function scanWingetUpgrades() {
       installUrl: 'https://apps.microsoft.com/detail/9NBLGGH4NNS1',
       scannedAt: new Date().toISOString(),
       upgrades: [],
+      runningJob: getActiveWingetJob(),
     };
   }
 
-  // winget returns non-zero in some cases even with valid output; parse stdout if present
-  const items = parseWingetUpgradeOutput(res.stdout);
-  if (!res.ok && items.length === 0 && !res.stdout.includes('No installed package found')) {
+  // winget returns non-zero in some cases even with valid output or "no update found"
+  const items = parseWingetUpgradeOutput(res.stdout).filter(
+    (item) => !item.source || item.source.toLowerCase() === 'winget'
+  );
+  const unsignedCode = Number.isFinite(Number(res.exitCode)) ? Number(res.exitCode) >>> 0 : 0;
+  const isNoUpdates =
+    unsignedCode === 0x8a15002b ||
+    /no (?:installed package|applicable update|available upgrade) found/i.test(errText);
+  if (!res.ok && items.length === 0 && !isNoUpdates) {
     return {
       ok: false,
       wingetAvailable: true,
-      error: res.stderr || res.stdout || 'winget upgrade scan failed.',
+      error: [res.stderr, res.stdout].filter(Boolean).join('\n').trim() || 'winget upgrade scan failed.',
       upgrades: [],
+      runningJob: getActiveWingetJob(),
     };
   }
 
@@ -425,6 +683,7 @@ export async function scanWingetUpgrades() {
     wingetAvailable: true,
     scannedAt: new Date().toISOString(),
     upgrades: items,
+    runningJob: getActiveWingetJob(),
   };
 }
 
@@ -439,7 +698,7 @@ function explainWingetFailure(packageId, exitCode, rawOutput) {
     lower.includes('0x8a15008e') ||
     lower.includes('install technology is different')
   ) {
-    if (packageId === 'Microsoft.Edge') {
+    if (String(packageId || '').toLowerCase() === 'microsoft.edge') {
       return "Microsoft Edge uses Windows' built-in EdgeUpdate rather than Winget's MSI installer. Open edge://settings/help inside Edge to update cleanly.";
     }
     return `Winget cannot upgrade "${packageId}" in-place because the installed copy uses a different installer type (EXE vs MSI). Uninstall it first, then install the latest version.`;
@@ -466,44 +725,58 @@ export async function runWingetUpgrade(packageId) {
   if (!WINGET_ID_REGEX.test(cleanId)) {
     return { ok: false, error: 'Invalid Winget package ID format.' };
   }
+  if (activeWingetJob) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Another Winget ${activeWingetJob.action} ("${activeWingetJob.packageId}") is already running.`,
+    };
+  }
 
-  const res = await runExe(
-    'winget',
-    [
-      'upgrade',
-      '--id',
-      cleanId,
-      '--exact',
-      '--silent',
-      '--accept-package-agreements',
-      '--accept-source-agreements',
-      '--disable-interactivity',
-    ],
-    { timeoutMs: 180000 }
-  );
+  activeWingetJob = { action: 'upgrade', packageId: cleanId, startedAt: new Date().toISOString() };
+  try {
+    const res = await runExe(
+      'winget',
+      [
+        'upgrade',
+        '--id',
+        cleanId,
+        '--exact',
+        '--source',
+        'winget',
+        '--silent',
+        '--accept-package-agreements',
+        '--accept-source-agreements',
+        '--disable-interactivity',
+      ],
+      { timeoutMs: 180000 }
+    );
 
-  const output = (res.stdout || res.stderr || '').trim();
-  const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
+    const output = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim();
+    const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
 
-  await appendAuditEntry({
-    category: 'drivers',
-    action: 'winget-upgrade',
-    target: cleanId,
-    summary: res.ok
-      ? `Upgraded package "${cleanId}" via official Winget repository`
-      : `Attempted Winget upgrade for "${cleanId}" (exit ${res.exitCode})`,
-    status: res.ok ? 'applied' : 'failed',
-    reversible: false,
-    details: output.slice(-800),
-  });
+    await appendAuditEntry({
+      category: 'drivers',
+      action: 'winget-upgrade',
+      target: cleanId,
+      summary: res.ok
+        ? `Upgraded package "${cleanId}" via official Winget repository`
+        : `Attempted Winget upgrade for "${cleanId}" (exit ${res.exitCode})`,
+      status: res.ok ? 'applied' : 'failed',
+      reversible: false,
+      details: output.slice(-800),
+    });
 
-  return {
-    ok: res.ok,
-    packageId: cleanId,
-    exitCode: res.exitCode,
-    error,
-    output,
-  };
+    return {
+      ok: res.ok,
+      packageId: cleanId,
+      exitCode: res.exitCode,
+      error,
+      output,
+    };
+  } finally {
+    activeWingetJob = null;
+  }
 }
 
 export async function runWingetInstall(packageId) {
@@ -511,51 +784,69 @@ export async function runWingetInstall(packageId) {
   if (!WINGET_ID_REGEX.test(cleanId)) {
     return { ok: false, error: 'Invalid Winget package ID format.' };
   }
+  if (activeWingetJob) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Another Winget ${activeWingetJob.action} ("${activeWingetJob.packageId}") is already running.`,
+    };
+  }
 
-  const res = await runExe(
-    'winget',
-    [
-      'install',
-      '--id',
-      cleanId,
-      '--exact',
-      '--force',
-      '--silent',
-      '--accept-package-agreements',
-      '--accept-source-agreements',
-      '--disable-interactivity',
-    ],
-    { timeoutMs: 240000 }
-  );
+  activeWingetJob = { action: 'install', packageId: cleanId, startedAt: new Date().toISOString() };
+  try {
+    const res = await runExe(
+      'winget',
+      [
+        'install',
+        '--id',
+        cleanId,
+        '--exact',
+        '--source',
+        'winget',
+        '--force',
+        '--silent',
+        '--accept-package-agreements',
+        '--accept-source-agreements',
+        '--disable-interactivity',
+      ],
+      { timeoutMs: 240000 }
+    );
 
-  const output = (res.stdout || res.stderr || '').trim();
-  const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
+    const output = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim();
+    const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
 
-  await appendAuditEntry({
-    category: 'drivers',
-    action: 'winget-install',
-    target: cleanId,
-    summary: res.ok
-      ? `Installed latest "${cleanId}" via official Winget repository`
-      : `Attempted Winget install for "${cleanId}" (exit ${res.exitCode})`,
-    status: res.ok ? 'applied' : 'failed',
-    reversible: false,
-    details: output.slice(-800),
-  });
+    await appendAuditEntry({
+      category: 'drivers',
+      action: 'winget-install',
+      target: cleanId,
+      summary: res.ok
+        ? `Installed latest "${cleanId}" via official Winget repository`
+        : `Attempted Winget install for "${cleanId}" (exit ${res.exitCode})`,
+      status: res.ok ? 'applied' : 'failed',
+      reversible: false,
+      details: output.slice(-800),
+    });
 
-  return {
-    ok: res.ok,
-    packageId: cleanId,
-    exitCode: res.exitCode,
-    error,
-    output,
-  };
+    return {
+      ok: res.ok,
+      packageId: cleanId,
+      exitCode: res.exitCode,
+      error,
+      output,
+    };
+  } finally {
+    activeWingetJob = null;
+  }
 }
 
 const PROTECTED_UNINSTALL_PREFIXES = [
   'microsoft.vcredist.',
   'microsoft.dotnet.',
   'microsoft.windowsdesktop.',
+  'microsoft.edgewebview2runtime',
+  'microsoft.vclibs.',
+  'microsoft.windowsappruntime.',
+  'microsoft.desktopappinstaller',
 ];
 
 export async function runWingetUninstall(packageId) {
@@ -576,41 +867,53 @@ export async function runWingetUninstall(packageId) {
       error: `Refused: "${cleanId}" is a critical shared Windows runtime required by installed applications and cannot be uninstalled via DGC_RigPulse.`,
     };
   }
+  if (activeWingetJob) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Another Winget ${activeWingetJob.action} ("${activeWingetJob.packageId}") is already running.`,
+    };
+  }
 
-  const res = await runExe(
-    'winget',
-    [
-      'uninstall',
-      '--id',
-      cleanId,
-      '--exact',
-      '--silent',
-      '--accept-source-agreements',
-      '--disable-interactivity',
-    ],
-    { timeoutMs: 180000 }
-  );
+  activeWingetJob = { action: 'uninstall', packageId: cleanId, startedAt: new Date().toISOString() };
+  try {
+    const res = await runExe(
+      'winget',
+      [
+        'uninstall',
+        '--id',
+        cleanId,
+        '--exact',
+        '--silent',
+        '--accept-source-agreements',
+        '--disable-interactivity',
+      ],
+      { timeoutMs: 180000 }
+    );
 
-  const output = (res.stdout || res.stderr || '').trim();
-  const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
+    const output = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim();
+    const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
 
-  await appendAuditEntry({
-    category: 'drivers',
-    action: 'winget-uninstall',
-    target: cleanId,
-    summary: res.ok
-      ? `Uninstalled package "${cleanId}" via Winget`
-      : `Attempted Winget uninstall for "${cleanId}" (exit ${res.exitCode})`,
-    status: res.ok ? 'applied' : 'failed',
-    reversible: false,
-    details: output.slice(-800),
-  });
+    await appendAuditEntry({
+      category: 'drivers',
+      action: 'winget-uninstall',
+      target: cleanId,
+      summary: res.ok
+        ? `Uninstalled package "${cleanId}" via Winget`
+        : `Attempted Winget uninstall for "${cleanId}" (exit ${res.exitCode})`,
+      status: res.ok ? 'applied' : 'failed',
+      reversible: false,
+      details: output.slice(-800),
+    });
 
-  return {
-    ok: res.ok,
-    packageId: cleanId,
-    exitCode: res.exitCode,
-    error,
-    output,
-  };
+    return {
+      ok: res.ok,
+      packageId: cleanId,
+      exitCode: res.exitCode,
+      error,
+      output,
+    };
+  } finally {
+    activeWingetJob = null;
+  }
 }

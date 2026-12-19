@@ -3,6 +3,7 @@ const SESSION_STORAGE_KEY = 'rigpulse:session-token';
 let cachedToken: string | null = null;
 let pendingBootstrapNonce: string | null = null;
 let inFlightToken: Promise<string> | null = null;
+let tokenGeneration = 0;
 let skipMetaToken = false;
 
 function readBootstrapFromLocation(): void {
@@ -37,7 +38,11 @@ function readMetaToken(): string | null {
   return null;
 }
 
-export function resetSessionToken(): void {
+export function resetSessionToken(expectedToken?: string): void {
+  if (expectedToken !== undefined && cachedToken !== expectedToken) {
+    return;
+  }
+  tokenGeneration += 1;
   cachedToken = null;
   pendingBootstrapNonce = null;
   inFlightToken = null;
@@ -65,8 +70,8 @@ export async function getSessionToken(): Promise<string> {
   // Exchange single-use launcher bootstrap nonce for the session bearer token
   if (pendingBootstrapNonce) {
     const nonce = pendingBootstrapNonce;
-    pendingBootstrapNonce = null;
-    inFlightToken = (async () => {
+    const gen = tokenGeneration;
+    const reqPromise = (async () => {
       const res = await fetch('/api/session/exchange', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -75,10 +80,24 @@ export async function getSessionToken(): Promise<string> {
       });
       const text = await res.text();
       const data = parseJsonSafe(text) as { ok?: boolean; token?: string; error?: string } | null;
+      // Consume single-use nonce only on valid token receipt or explicit server rejection (preserve across 5xx, network errors, and 200-without-token)
+      if (
+        pendingBootstrapNonce === nonce &&
+        ((res.ok && Boolean(data?.token)) ||
+          res.status === 400 ||
+          res.status === 401 ||
+          res.status === 403)
+      ) {
+        pendingBootstrapNonce = null;
+      }
       if (!res.ok || !data?.token) {
-        throw new Error(
-          data?.error || `Could not exchange DGC_RigPulse launch nonce (${res.status}).`
+        throw new ApiRequestError(
+          data?.error || `Could not exchange DGC_RigPulse launch nonce (${res.status}).`,
+          res.status
         );
+      }
+      if (gen !== tokenGeneration) {
+        return getSessionToken();
       }
       cachedToken = data.token;
       try {
@@ -86,12 +105,15 @@ export async function getSessionToken(): Promise<string> {
       } catch {
         // ignore storage restrictions
       }
-      return cachedToken;
+      return data.token;
     })();
+    inFlightToken = reqPromise;
     try {
-      return await inFlightToken;
+      return await reqPromise;
     } finally {
-      inFlightToken = null;
+      if (inFlightToken === reqPromise) {
+        inFlightToken = null;
+      }
     }
   }
 
@@ -101,35 +123,50 @@ export async function getSessionToken(): Promise<string> {
     return fromMeta;
   }
 
-  inFlightToken = (async () => {
+  const gen = tokenGeneration;
+  const reqPromise = (async () => {
     const res = await fetch('/api/session', { cache: 'no-store' });
     const text = await res.text();
     const data = parseJsonSafe(text) as { ok?: boolean; token?: string; error?: string } | null;
     if (!res.ok || !data?.token) {
-      throw new Error(
-        data?.error || `Could not authenticate local DGC_RigPulse session (${res.status}).`
+      throw new ApiRequestError(
+        data?.error || `Could not authenticate local DGC_RigPulse session (${res.status}).`,
+        res.status
       );
     }
+    if (gen !== tokenGeneration) {
+      return getSessionToken();
+    }
     cachedToken = data.token;
-    return cachedToken;
+    return data.token;
   })();
+  inFlightToken = reqPromise;
 
   try {
-    return await inFlightToken;
+    return await reqPromise;
   } finally {
-    inFlightToken = null;
+    if (inFlightToken === reqPromise) {
+      inFlightToken = null;
+    }
   }
 }
 
 export class ApiRequestError extends Error {
   output?: string;
   status: number;
+  payload?: Record<string, unknown>;
 
-  constructor(message: string, status: number, output?: string) {
+  constructor(
+    message: string,
+    status: number,
+    output?: string,
+    payload?: Record<string, unknown>
+  ) {
     super(message);
     this.name = 'ApiRequestError';
     this.status = status;
     this.output = output;
+    this.payload = payload;
   }
 }
 
@@ -149,34 +186,58 @@ async function fetchWithToken(
   });
 
   if (res.status === 401 && !retried) {
-    resetSessionToken();
+    resetSessionToken(token);
     return fetchWithToken(path, init, true);
   }
 
   const rawText = await res.text();
   const parsed = parseJsonSafe(rawText);
   const data =
-    parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   return { res, data, rawText };
 }
 
-export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const { res, data, rawText } = await fetchWithToken(path, { method: 'GET', signal });
+function extractErrorMessage(
+  data: Record<string, unknown> | null,
+  rawText: string,
+  status: number
+): string {
+  const candidates = [data?.error, data?.pingError, data?.message];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate;
+    }
+  }
+  if (rawText && !data) {
+    return rawText.slice(0, 200);
+  }
+  return `Request failed (${status})`;
+}
+
+function unwrapApiResponse<T>(
+  res: Response,
+  data: Record<string, unknown> | null,
+  rawText: string
+): T {
   if (!res.ok || data?.ok === false) {
-    const errMsg =
-      (typeof data?.error === 'string' && data.error) ||
-      (rawText && !data ? rawText.slice(0, 200) : '') ||
-      `Request failed (${res.status})`;
     throw new ApiRequestError(
-      errMsg,
+      extractErrorMessage(data, rawText, res.status),
       res.status,
-      typeof data?.output === 'string' ? data.output : undefined
+      typeof data?.output === 'string' ? data.output : undefined,
+      data ?? undefined
     );
   }
   if (!data) {
     throw new ApiRequestError(`Invalid JSON response (${res.status})`, res.status);
   }
   return data as T;
+}
+
+export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const { res, data, rawText } = await fetchWithToken(path, { method: 'GET', signal });
+  return unwrapApiResponse<T>(res, data, rawText);
 }
 
 export async function apiPost<T>(
@@ -190,19 +251,5 @@ export async function apiPost<T>(
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok || data?.ok === false) {
-    const errMsg =
-      (typeof data?.error === 'string' && data.error) ||
-      (rawText && !data ? rawText.slice(0, 200) : '') ||
-      `Request failed (${res.status})`;
-    throw new ApiRequestError(
-      errMsg,
-      res.status,
-      typeof data?.output === 'string' ? data.output : undefined
-    );
-  }
-  if (!data) {
-    throw new ApiRequestError(`Invalid JSON response (${res.status})`, res.status);
-  }
-  return data as T;
+  return unwrapApiResponse<T>(res, data, rawText);
 }
