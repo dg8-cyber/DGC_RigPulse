@@ -32,5 +32,5 @@ jobs:
         run: npm test
 
       - name: Compile native Windows launcher (RigPulse.exe)
-        shell: pwsh
+        shell: powershell
         run: ./scripts/build-exe.ps1

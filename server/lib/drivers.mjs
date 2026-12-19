@@ -3,7 +3,7 @@ import path from 'node:path';
 import { checkIsAdmin, runExe, runPowerShellJson } from './ps.mjs';
 import { appendAuditEntry, getDataDir } from './audit-store.mjs';
 
-const WINGET_ID_REGEX = /^[A-Za-z0-9._+-]{2,120}$/;
+const WINGET_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._+-]{1,119}$/;
 
 const RELEVANT_CLASSES = new Set([
   'DISPLAY',
@@ -293,18 +293,30 @@ export function parseWingetUpgradeOutput(stdout) {
   if (sepIdx <= 0) return [];
 
   const header = lines[sepIdx - 1];
-  const idPos = header.indexOf('Id');
-  const verPos = header.indexOf('Version');
-  const availPos = header.indexOf('Available');
-  const srcPos = header.indexOf('Source');
+  let idPos = header.indexOf('Id');
+  let verPos = header.indexOf('Version');
+  let availPos = header.indexOf('Available');
+  let srcPos = header.indexOf('Source');
+
+  // Fallback for non-English Windows locales (e.g. German/French/Spanish fixed-width headers)
+  if (idPos < 0 || verPos < 0 || availPos < 0) {
+    const headerCols = [...header.matchAll(/\S+/g)];
+    if (headerCols.length >= 4 && headerCols.length <= 5) {
+      idPos = headerCols[1].index;
+      verPos = headerCols[2].index;
+      availPos = headerCols[3].index;
+      srcPos = headerCols.length === 5 ? headerCols[4].index : -1;
+    }
+  }
 
   if (idPos < 0 || verPos < 0 || availPos < 0) return [];
 
   const items = [];
   for (let i = sepIdx + 1; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\d+\s+upgrades?\s+available/i.test(line.trim())) break;
-    if (/^The following packages/i.test(line.trim())) break;
+    const trimmed = line.trim();
+    if (/^\d+\s+upgrades?\s+available/i.test(trimmed)) break;
+    if (/^The following packages/i.test(trimmed)) break;
     if (line.length < availPos) continue;
 
     const name = line.slice(0, idPos).trim();
@@ -358,11 +370,28 @@ export async function scanWingetUpgrades() {
     { timeoutMs: 45000 }
   );
 
+  const errText = `${res.stderr || ''} ${res.stdout || ''}`.toLowerCase();
+  if (
+    !res.ok &&
+    (errText.includes('enoent') ||
+      errText.includes('not recognized') ||
+      errText.includes('cannot find the file'))
+  ) {
+    return {
+      ok: true,
+      wingetAvailable: false,
+      installUrl: 'https://apps.microsoft.com/detail/9NBLGGH4NNS1',
+      scannedAt: new Date().toISOString(),
+      upgrades: [],
+    };
+  }
+
   // winget returns non-zero in some cases even with valid output; parse stdout if present
   const items = parseWingetUpgradeOutput(res.stdout);
   if (!res.ok && items.length === 0 && !res.stdout.includes('No installed package found')) {
     return {
       ok: false,
+      wingetAvailable: true,
       error: res.stderr || res.stdout || 'winget upgrade scan failed.',
       upgrades: [],
     };
@@ -370,6 +399,7 @@ export async function scanWingetUpgrades() {
 
   return {
     ok: true,
+    wingetAvailable: true,
     scannedAt: new Date().toISOString(),
     upgrades: items,
   };

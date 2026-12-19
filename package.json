@@ -2,6 +2,15 @@
   "name": "rigpulse",
   "version": "1.0.0",
   "license": "MIT",
+  "author": "RigPulse Contributors",
+  "homepage": "https://github.com/dg8-cyber/RigPulse#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dg8-cyber/RigPulse.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dg8-cyber/RigPulse/issues"
+  },
   "type": "module",
   "description": "Transparent, zero-bloat Windows performance optimizer, hardware inspector, dry-run deep cleaner, and official driver health studio.",
   "engines": {
@@ -23,6 +32,7 @@
     "dev:ui": "vite",
     "build": "tsc --noEmit && vite build",
     "build:exe": "npm run build && powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-exe.ps1",
+    "build:release": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
     "start": "node server/index.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test server/test/*.test.mjs"

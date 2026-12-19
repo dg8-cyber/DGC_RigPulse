@@ -1,23 +1,46 @@
 import { useEffect, useState } from 'react';
-import { History, Lock, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  History,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+} from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
-import { formatRelativeDate } from '../lib/format';
-import type { AuditEntry } from '../types/rigpulse';
+import { formatBytes, formatRelativeDate } from '../lib/format';
+import type { AuditEntry, UpdaterStatus } from '../types/rigpulse';
 
-export function SafetyView({ isAdmin }: { isAdmin: boolean }) {
+interface SafetyViewProps {
+  isAdmin: boolean;
+  updater: UpdaterStatus | null;
+  onUpdaterChange: (status: UpdaterStatus) => void;
+}
+
+export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProps) {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [dataDir, setDataDir] = useState<string>('%LOCALAPPDATA%\\RigPulse');
   const [loading, setLoading] = useState(true);
   const [restoreDesc, setRestoreDesc] = useState('RigPulse Pre-Optimization Checkpoint');
   const [creatingRestore, setCreatingRestore] = useState(false);
   const [revertingId, setRevertingId] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [togglingAutoCheck, setTogglingAutoCheck] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   async function loadAudit(signal?: AbortSignal) {
     setLoading(true);
     try {
-      const res = await apiGet<{ ok: true; entries: AuditEntry[] }>('/api/safety/audit', signal);
+      const res = await apiGet<{ ok: true; entries: AuditEntry[]; dataDir?: string }>(
+        '/api/safety/audit',
+        signal
+      );
       setEntries(res.entries);
+      if (res.dataDir) setDataDir(res.dataDir);
     } catch (err) {
       if (signal?.aborted) return;
       setBanner({
@@ -32,8 +55,84 @@ export function SafetyView({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     const controller = new AbortController();
     void loadAudit(controller.signal);
+    if (!updater) {
+      apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) onUpdaterChange(res);
+        })
+        .catch(() => {
+          // ignore
+        });
+    }
     return () => controller.abort();
   }, []);
+
+  async function handleCheckUpdates() {
+    setCheckingUpdate(true);
+    setBanner(null);
+    try {
+      const res = await apiPost<UpdaterStatus>('/api/updater/check', {});
+      onUpdaterChange(res);
+      if (res.updateAvailable && res.latestVersion) {
+        setBanner({ kind: 'ok', text: `RigPulse v${res.latestVersion} is ready to install.` });
+      }
+    } catch (err) {
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to check for updates.',
+      });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleToggleAutoCheck() {
+    if (!updater) return;
+    setTogglingAutoCheck(true);
+    try {
+      const nextValue = !updater.autoCheckUpdates;
+      await apiPost('/api/updater/settings', { autoCheckUpdates: nextValue });
+      onUpdaterChange({ ...updater, autoCheckUpdates: nextValue });
+    } catch (err) {
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to update preference.',
+      });
+    } finally {
+      setTogglingAutoCheck(false);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    setInstallingUpdate(true);
+    setBanner(null);
+
+    const pollTimer = window.setInterval(() => {
+      apiGet<UpdaterStatus>('/api/updater/status')
+        .then((res) => onUpdaterChange(res))
+        .catch(() => {
+          // Expected briefly when server hands off to installer/restarts
+        });
+    }, 500);
+
+    try {
+      const res = await apiPost<{ ok: true; message?: string }>('/api/updater/install', {});
+      setBanner({
+        kind: 'ok',
+        text:
+          res.message ||
+          'Update verified via SHA-256 and launched. RigPulse will restart automatically.',
+      });
+    } catch (err) {
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Update installation failed.',
+      });
+    } finally {
+      window.clearInterval(pollTimer);
+      setInstallingUpdate(false);
+    }
+  }
 
   async function handleCreateRestorePoint(e: React.FormEvent) {
     e.preventDefault();
@@ -74,14 +173,15 @@ export function SafetyView({ isAdmin }: { isAdmin: boolean }) {
     <div className="flex flex-col gap-6">
       <section className="surface-card-crafted rounded-[20px] p-6">
         <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-          Safety & Rollback Center
+          Safety, Updates & Rollback
         </h1>
         <p className="mt-1 text-sm text-ink-secondary">
-          Every power plan switch, startup toggle, and registry tweak is logged locally to{' '}
+          Manage RigPulse versions with mandatory SHA-256 verification, create Windows System
+          Restore Points, and review or revert actions logged to{' '}
           <code className="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs text-ink">
-            data/audit-log.json
-          </code>{' '}
-          with its exact previous value for one-click rollback.
+            {dataDir}\audit-log.json
+          </code>
+          .
         </p>
       </section>
 
@@ -170,6 +270,164 @@ export function SafetyView({ isAdmin }: { isAdmin: boolean }) {
             </button>
           </form>
         </article>
+      </section>
+
+      {/* App Version Control & Verified Auto-Updater */}
+      <section className="surface-card-crafted rounded-[20px] p-5">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-bold text-ink">
+                App Version & Automatic Updates
+              </h2>
+              <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                v{updater?.currentVersion ?? '1.0.0'}
+              </span>
+              {updater && (
+                <span className="rounded-md border border-border bg-elevated px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+                  {updater.installMode === 'installed'
+                    ? 'Windows Installer'
+                    : updater.installMode === 'portable'
+                      ? 'Portable Mode'
+                      : 'Source Checkout'}
+                </span>
+              )}
+              {updater?.state === 'up-to-date' && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-accent/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-strong dark:text-emerald-accent">
+                  <CheckCircle2 size={12} />
+                  Up to date
+                </span>
+              )}
+              {updater?.updateAvailable && updater.latestVersion && (
+                <span className="rounded-md bg-emerald-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-white dark:text-anchor">
+                  v{updater.latestVersion} available
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
+              {updater?.message ??
+                'Checks GitHub Releases for newer versions and verifies every download against SHA256SUMS.txt before applying. Zero telemetry or machine identifiers are sent.'}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-ink-muted">
+              <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                <input
+                  type="checkbox"
+                  checked={updater?.autoCheckUpdates ?? true}
+                  disabled={!updater || togglingAutoCheck}
+                  onChange={() => void handleToggleAutoCheck()}
+                  className="h-3.5 w-3.5 rounded border-border accent-emerald-accent"
+                />
+                <span>Check GitHub Releases automatically on launch</span>
+              </label>
+              {updater?.lastCheckedAt && (
+                <span className="font-mono">
+                  Last checked {formatRelativeDate(updater.lastCheckedAt)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate || installingUpdate}
+              onClick={() => void handleCheckUpdates()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
+            >
+              <RefreshCw size={13} className={cn(checkingUpdate && 'animate-spin')} />
+              {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+            </button>
+            {updater?.releaseUrl && (
+              <a
+                href={updater.releaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+              >
+                Releases
+                <ExternalLink size={12} />
+              </a>
+            )}
+          </div>
+        </div>
+
+        {/* Update Available Action Panel */}
+        {updater?.updateAvailable && updater.latestVersion && (
+          <div className="mt-4 rounded-2xl border border-emerald-accent/30 bg-emerald-accent/5 p-4">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div>
+                <div className="font-display text-sm font-bold text-ink">
+                  {updater.releaseName || `RigPulse v${updater.latestVersion}`}
+                </div>
+                <div className="mt-0.5 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
+                  {updater.assetName && <span>Package: {updater.assetName}</span>}
+                  {updater.assetSize > 0 && <span>Size: {formatBytes(updater.assetSize)}</span>}
+                  {updater.hasChecksums && (
+                    <span className="text-emerald-strong dark:text-emerald-accent">
+                      SHA-256 manifest verified
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {updater.canAutoInstall ? (
+                <button
+                  type="button"
+                  disabled={installingUpdate}
+                  onClick={() => void handleInstallUpdate()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
+                >
+                  <Download size={14} />
+                  {installingUpdate
+                    ? 'Updating...'
+                    : `Download & Install v${updater.latestVersion}`}
+                </button>
+              ) : updater.installMode === 'source' ? (
+                <code className="rounded-lg border border-border bg-elevated px-2.5 py-1.5 font-mono text-[11px] text-ink">
+                  git pull &amp;&amp; npm.cmd run build:exe
+                </code>
+              ) : (
+                <a
+                  href={updater.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+                >
+                  Download on GitHub
+                  <ExternalLink size={13} />
+                </a>
+              )}
+            </div>
+
+            {updater.releaseNotes && (
+              <pre className="mt-3 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-card p-3 font-sans text-xs leading-relaxed text-ink-secondary">
+                {updater.releaseNotes}
+              </pre>
+            )}
+
+            {(installingUpdate ||
+              updater.installState.phase === 'downloading' ||
+              updater.installState.phase === 'verifying' ||
+              updater.installState.phase === 'installing') && (
+              <div className="mt-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-medium text-ink-secondary">
+                  <span>{updater.installState.message || 'Preparing update...'}</span>
+                  <span className="font-mono tabular-nums">
+                    {updater.installState.totalBytes > 0
+                      ? `${formatBytes(updater.installState.bytesDownloaded)} / ${formatBytes(updater.installState.totalBytes)} (${updater.installState.progressPct}%)`
+                      : `${updater.installState.progressPct}%`}
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-elevated">
+                  <div
+                    className="h-full rounded-full bg-emerald-accent transition-all duration-300"
+                    style={{ width: `${Math.max(4, updater.installState.progressPct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Audit & Rollback Log */}

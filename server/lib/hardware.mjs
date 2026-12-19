@@ -54,7 +54,7 @@ export async function getHardwareInventory(forceRefresh = false) {
 
     # Read 64-bit VRAM sizes from Display class registry (bypasses 32-bit 4GB Win32_VideoController.AdapterRAM cap)
     $regVramMap = @{}
-    Get-ChildItem 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+    Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
       Where-Object { $_.PSChildName -match '^\\d{4}$' } |
       ForEach-Object {
         $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue

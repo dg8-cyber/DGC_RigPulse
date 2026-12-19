@@ -1,14 +1,17 @@
 # Security Policy
 
-RigPulse is a local-only Windows system utility that interacts with Windows APIs, PowerShell, `powercfg`, `pnputil`, and `winget`. Security and transparency are core design principles.
+RigPulse is a local-only Windows system utility that interacts with Windows APIs, PowerShell CIM, `powercfg`, `pnputil`, and `winget`. Security and transparency are core design principles.
 
 ## Security Architecture
 
-- **Loopback-only binding:** The local HTTP server binds strictly to `127.0.0.1:4780` (never `0.0.0.0`) and never transmits telemetry or hardware data off your machine.
-- **Per-session authentication:** Every launch generates a random 24-byte hex session token (`X-RigPulse-Token`), combined with local `Origin` and `Sec-Fetch-Site` verification so external websites cannot call local endpoints.
-- **Strict input allowlists:** Cleaner paths, curated registry tweaks, power plan GUIDs, process priorities, and Winget package IDs are validated against strict server-side allowlists and regexes. Critical Windows kernel processes cannot be terminated.
-- **Reversible changes:** Power plan switches, startup toggles (`StartupApproved\Run`), and registry tweaks record their exact prior state locally in `data/audit-log.json` for one-click rollback.
+- **Loopback-only binding & DNS rebinding defense:** The local HTTP server binds strictly to `127.0.0.1` (default port `4780`, auto-probing `4780–4799` when busy — never `0.0.0.0`), rejects requests with non-local `Host` headers, and never transmits telemetry or hardware data off your machine.
+- **Per-session authentication & hardening headers:** Every launch generates a random 24-byte hex session token (`X-RigPulse-Token`) verified via constant-time comparison, combined with local `Origin` and `Sec-Fetch-Site` verification, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict Content Security Policy so external websites cannot call or embed local endpoints.
+- **Privilege-separated app window:** `RigPulse.exe` requests UAC elevation (`requireAdministrator`) for the local Node backend daemon, then launches the Chromium/Edge `--app` window **de-elevated** at standard user integrity (duplicating the Windows Shell medium-IL primary token via `CreateProcessWithTokenW`) with a lean isolated profile (`%LOCALAPPDATA%\RigPulse\app-profile`, or `data\app-profile` in portable mode). External vendor portal links therefore never open in an Administrator browser.
+- **Zero Ring-0 kernel drivers:** RigPulse deliberately does not install kernel-mode hardware sensor drivers (`WinRing0`, etc.), avoiding kernel attack surface and anti-cheat conflicts.
+- **Strict input allowlists:** Cleaner paths (with symlink/junction guards), curated registry tweaks, power plan GUIDs, process priorities, and Winget package IDs (blocking leading-hyphen flags) are validated against strict server-side allowlists and regexes. Critical Windows kernel processes cannot be terminated.
+- **Reversible changes:** Power plan switches, startup toggles (`StartupApproved\Run`), and registry tweaks record their exact prior state locally in `%LOCALAPPDATA%\RigPulse\audit-log.json` (or `data\audit-log.json` in portable mode) for one-click rollback.
 - **Official software sources only:** RigPulse never scrapes third-party driver download sites; updates come solely from Microsoft's Windows Update COM API (WHQL), Microsoft's official Winget catalog, and direct vendor support portals.
+- **Cryptographically verified app updates:** The built-in updater checks only `https://api.github.com/repos/<owner>/<repo>/releases/latest` (read-only, zero telemetry/machine identifiers, and can be disabled in **Safety & Updates** for fully offline use). Before applying an update, RigPulse validates trusted HTTPS GitHub asset hosts, downloads `SHA256SUMS.txt`, streams the package while computing its SHA-256 digest, verifies it in constant time (`timingSafeEqual`), deletes any mismatched file immediately, and never auto-installs without user confirmation or a valid checksum manifest.
 
 ## Reporting a Vulnerability
 

@@ -6,7 +6,8 @@ $IconPath = Join-Path $LauncherDir 'rigpulse.ico'
 $CsPath = Join-Path $LauncherDir 'RigPulseLauncher.cs'
 $ManifestPath = Join-Path $LauncherDir 'app.manifest'
 $OutExe = Join-Path $Root 'RigPulse.exe'
-$CscExe = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$SystemRoot = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
+$CscExe = Join-Path $SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 if (-not (Test-Path $CscExe)) {
   throw "C# compiler not found at $CscExe"
@@ -98,22 +99,46 @@ foreach ($blob in $pngBlobs) {
 $bw.Dispose()
 $fs.Dispose()
 
-# 2. Compile native Windows winexe with UAC requireAdministrator manifest & embedded icon
-& $CscExe `
-  /nologo `
-  /target:winexe `
-  /platform:x64 `
-  /optimize+ `
-  "/out:$OutExe" `
-  "/win32manifest:$ManifestPath" `
-  "/win32icon:$IconPath" `
-  /reference:System.dll `
-  /reference:System.Windows.Forms.dll `
-  $CsPath
+# 2. Generate AssemblyVersion.g.cs from package.json so RigPulse.exe metadata always stays in sync
+$PkgPath = Join-Path $Root 'package.json'
+$AppVersion = '1.0.0'
+if (Test-Path $PkgPath) {
+  $Pkg = Get-Content $PkgPath -Raw | ConvertFrom-Json
+  if ($Pkg.version) { $AppVersion = [string]$Pkg.version }
+}
+$WinVersion = '1.0.0.0'
+if ($AppVersion -match '^(\d+)\.(\d+)\.(\d+)') {
+  $WinVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+}
+$VersionCsPath = Join-Path $LauncherDir 'AssemblyVersion.g.cs'
+@"
+using System.Reflection;
+[assembly: AssemblyVersion("$WinVersion")]
+[assembly: AssemblyFileVersion("$WinVersion")]
+[assembly: AssemblyInformationalVersion("$AppVersion")]
+"@ | Set-Content -Path $VersionCsPath -Encoding UTF8
 
-if ($LASTEXITCODE -ne 0) {
-  throw "csc.exe failed with exit code $LASTEXITCODE"
+# 3. Compile native Windows winexe with UAC requireAdministrator manifest & embedded icon
+try {
+  & $CscExe `
+    /nologo `
+    /target:winexe `
+    /platform:x64 `
+    /optimize+ `
+    "/out:$OutExe" `
+    "/win32manifest:$ManifestPath" `
+    "/win32icon:$IconPath" `
+    /reference:System.dll `
+    /reference:System.Windows.Forms.dll `
+    $CsPath `
+    $VersionCsPath
+
+  if ($LASTEXITCODE -ne 0) {
+    throw "csc.exe failed with exit code $LASTEXITCODE"
+  }
+} finally {
+  if (Test-Path $VersionCsPath) { Remove-Item $VersionCsPath -Force -ErrorAction SilentlyContinue }
 }
 
 $info = Get-Item $OutExe
-Write-Output ("Built {0} ({1:N1} KB)" -f $info.FullName, ($info.Length / 1KB))
+Write-Output ("Built {0} v{1} ({2:N1} KB)" -f $info.FullName, $AppVersion, ($info.Length / 1KB))

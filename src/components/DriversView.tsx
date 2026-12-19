@@ -44,6 +44,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   const [wingetState, setWingetState] = useState<
     | { status: 'idle' }
     | { status: 'loading' }
+    | { status: 'unavailable'; installUrl: string }
     | { status: 'error'; error: string }
     | { status: 'ready'; upgrades: WingetUpgradeItem[]; scannedAt: string }
   >({ status: 'idle' });
@@ -118,9 +119,20 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
     setSubTab('winget');
     setWingetState({ status: 'loading' });
     try {
-      const res = await apiGet<{ ok: true; upgrades: WingetUpgradeItem[]; scannedAt: string }>(
-        '/api/drivers/winget'
-      );
+      const res = await apiGet<{
+        ok: true;
+        wingetAvailable?: boolean;
+        installUrl?: string;
+        upgrades: WingetUpgradeItem[];
+        scannedAt: string;
+      }>('/api/drivers/winget');
+      if (res.wingetAvailable === false) {
+        setWingetState({
+          status: 'unavailable',
+          installUrl: res.installUrl || 'https://apps.microsoft.com/detail/9NBLGGH4NNS1',
+        });
+        return;
+      }
       setWingetState({ status: 'ready', upgrades: res.upgrades, scannedAt: res.scannedAt });
     } catch (err) {
       setWingetState({
@@ -566,6 +578,26 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
           ) : wingetState.status === 'loading' ? (
             <div className="py-10 text-center text-sm text-ink-muted">
               Running winget upgrade check...
+            </div>
+          ) : wingetState.status === 'unavailable' ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+              <PackageCheck size={28} className="text-amber-accent" />
+              <div className="font-display text-base font-bold text-ink">
+                Winget (App Installer) Is Not Installed
+              </div>
+              <p className="max-w-md text-xs text-ink-secondary">
+                Windows Package Manager is built into Windows 11 and available as an official free
+                update for Windows 10 via Microsoft App Installer.
+              </p>
+              <a
+                href={wingetState.installUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
+              >
+                Get Microsoft App Installer
+                <ExternalLink size={13} />
+              </a>
             </div>
           ) : wingetState.status === 'error' ? (
             <div className="py-10 text-center text-sm text-coral-accent">{wingetState.error}</div>

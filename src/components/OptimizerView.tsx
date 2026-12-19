@@ -14,7 +14,13 @@ import type { CuratedTweak, PowerPlan, StartupItem } from '../types/rigpulse';
 
 type OptimizerTab = 'tweaks' | 'startup';
 
-export function OptimizerView({ isAdmin }: { isAdmin: boolean }) {
+export function OptimizerView({
+  isAdmin,
+  hasBattery = false,
+}: {
+  isAdmin: boolean;
+  hasBattery?: boolean;
+}) {
   const [tab, setTab] = useState<OptimizerTab>('tweaks');
   const [plans, setPlans] = useState<PowerPlan[]>([]);
   const [tweaks, setTweaks] = useState<CuratedTweak[]>([]);
@@ -289,6 +295,14 @@ export function OptimizerView({ isAdmin }: { isAdmin: boolean }) {
                       {tweak.risk === 'moderate' && (
                         <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
                           Moderate
+                        </span>
+                      )}
+                      {tweak.desktopOnly && hasBattery && (
+                        <span
+                          title="Battery detected on this device — skipping this tweak preserves laptop battery life."
+                          className="rounded-md bg-amber-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent"
+                        >
+                          Laptop Detected · Skip
                         </span>
                       )}
                       {tweak.rebootRequired && (

@@ -5,6 +5,7 @@ import { runPowerShell, runPowerShellJson } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 
 const HOME = os.homedir();
+const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const USER_TEMP = process.env.TEMP || path.join(LOCAL_APPDATA, 'Temp');
 
@@ -24,8 +25,8 @@ export const CLEANER_TARGETS = [
     category: 'system',
     risk: 'safe',
     requiresAdmin: true,
-    description: 'System-level temporary files in C:\\Windows\\Temp.',
-    paths: ['C:\\Windows\\Temp'],
+    description: 'System-level temporary files in %SystemRoot%\\Temp.',
+    paths: [path.join(SYSTEM_ROOT, 'Temp')],
   },
   {
     id: 'wu-cache',
@@ -34,7 +35,7 @@ export const CLEANER_TARGETS = [
     risk: 'safe',
     requiresAdmin: true,
     description: 'Cached Windows Update installer payloads in SoftwareDistribution\\Download.',
-    paths: ['C:\\Windows\\SoftwareDistribution\\Download'],
+    paths: [path.join(SYSTEM_ROOT, 'SoftwareDistribution', 'Download')],
   },
   {
     id: 'crash-dumps',
@@ -251,6 +252,15 @@ async function cleanDirectoryContents(dirPath) {
   let bytesFreed = 0;
   let filesDeleted = 0;
   let skipped = 0;
+
+  try {
+    const rootStat = await fs.lstat(dirPath);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+      return { bytesFreed, filesDeleted, skipped };
+    }
+  } catch {
+    return { bytesFreed, filesDeleted, skipped };
+  }
 
   let entries;
   try {

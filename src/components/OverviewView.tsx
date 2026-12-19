@@ -258,9 +258,16 @@ export function OverviewView({
                   : 'Ready'}
               </div>
             </div>
-            {telemetry?.gpu.tempC !== null && telemetry?.gpu.tempC !== undefined && (
+            {telemetry?.gpu.tempC !== null && telemetry?.gpu.tempC !== undefined ? (
               <span className="rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-semibold text-ink numeric-table">
                 {telemetry.gpu.tempC}°C
+              </span>
+            ) : (
+              <span
+                title="RigPulse avoids third-party Ring-0 kernel sensor drivers to stay zero-bloat and anti-cheat safe."
+                className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-muted"
+              >
+                No Ring-0 driver
               </span>
             )}
           </div>

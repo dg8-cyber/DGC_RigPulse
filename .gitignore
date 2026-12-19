@@ -1,8 +1,10 @@
 node_modules/
 dist/
 data/
+release/
 RigPulse.exe
 launcher/rigpulse.ico
+launcher/AssemblyVersion.g.cs
 *.log
 .env
 .env.*

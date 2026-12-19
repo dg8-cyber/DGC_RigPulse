@@ -1,6 +1,14 @@
 import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { checkIsAdmin, runExe, runPowerShellJson, runPowerShell } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const TELEMETRY_WORKER_SCRIPT = path.join(__dirname, 'telemetry-worker.ps1');
+const JSON_PREFIX = '@@RIGPULSE_JSON@@';
+const ERR_PREFIX = '@@RIGPULSE_ERR@@';
 
 const PROTECTED_PROCESS_NAMES = new Set([
   'system',
@@ -49,6 +57,145 @@ let cachedHeavy = {
   },
 };
 let heavyInFlight = false;
+let workerProc = null;
+let workerStdoutBuf = '';
+let workerPending = null;
+
+export function stopTelemetryWorker() {
+  if (workerPending) {
+    clearTimeout(workerPending.timer);
+    workerPending.resolve({ ok: false, data: null, error: 'Telemetry worker stopped.' });
+    workerPending = null;
+  }
+  if (workerProc) {
+    try {
+      workerProc.stdin.write('EXIT\n');
+      workerProc.stdin.end();
+    } catch {
+      // ignore
+    }
+    const procToKill = workerProc;
+    workerProc = null;
+    workerStdoutBuf = '';
+    setTimeout(() => {
+      try {
+        if (!procToKill.killed) procToKill.kill();
+      } catch {
+        // ignore
+      }
+    }, 300).unref();
+  }
+}
+
+function ensureTelemetryWorker() {
+  if (workerProc && !workerProc.killed && workerProc.exitCode === null) {
+    return workerProc;
+  }
+
+  workerStdoutBuf = '';
+  const child = spawn(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      TELEMETRY_WORKER_SCRIPT,
+    ],
+    {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }
+  );
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    workerStdoutBuf += chunk;
+    let nlIdx;
+    while ((nlIdx = workerStdoutBuf.indexOf('\n')) !== -1) {
+      const line = workerStdoutBuf.slice(0, nlIdx).replace(/\r$/, '');
+      workerStdoutBuf = workerStdoutBuf.slice(nlIdx + 1);
+      if (!workerPending) continue;
+
+      if (line.startsWith(JSON_PREFIX)) {
+        const pending = workerPending;
+        workerPending = null;
+        clearTimeout(pending.timer);
+        try {
+          pending.resolve({ ok: true, data: JSON.parse(line.slice(JSON_PREFIX.length)), error: null });
+        } catch (err) {
+          pending.resolve({ ok: false, data: null, error: `Telemetry JSON parse error: ${err.message}` });
+        }
+      } else if (line.startsWith(ERR_PREFIX)) {
+        const pending = workerPending;
+        workerPending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ ok: false, data: null, error: line.slice(ERR_PREFIX.length) });
+      }
+    }
+  });
+
+  child.on('exit', () => {
+    if (workerProc === child) {
+      workerProc = null;
+      workerStdoutBuf = '';
+    }
+    if (workerPending) {
+      const pending = workerPending;
+      workerPending = null;
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, data: null, error: 'Telemetry worker exited unexpectedly.' });
+    }
+  });
+
+  child.on('error', (err) => {
+    if (workerProc === child) {
+      workerProc = null;
+      workerStdoutBuf = '';
+    }
+    if (workerPending) {
+      const pending = workerPending;
+      workerPending = null;
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, data: null, error: err.message });
+    }
+  });
+
+  workerProc = child;
+  return child;
+}
+
+function queryTelemetryWorker(includeGpuFallback, timeoutMs = 12000) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = ensureTelemetryWorker();
+    } catch (err) {
+      resolve({ ok: false, data: null, error: err?.message || 'Failed to launch telemetry worker.' });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (workerPending && workerPending.timer === timer) {
+        workerPending = null;
+        stopTelemetryWorker();
+        resolve({ ok: false, data: null, error: 'Telemetry worker timed out.' });
+      }
+    }, timeoutMs);
+    timer.unref();
+
+    workerPending = { resolve, timer };
+    try {
+      child.stdin.write(includeGpuFallback ? 'SAMPLE_FULL\n' : 'SAMPLE_NO_GPU\n');
+    } catch (err) {
+      clearTimeout(timer);
+      workerPending = null;
+      stopTelemetryWorker();
+      resolve({ ok: false, data: null, error: err?.message || 'Failed to write to telemetry worker.' });
+    }
+  });
+}
 
 function computeCpuUsage() {
   const current = os.cpus();
@@ -102,8 +249,9 @@ export async function getStaticProfile() {
     $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
     $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
     $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
+    $batteries = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
     $regVramMap = @{}
-    Get-ChildItem 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+    Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
       Where-Object { $_.PSChildName -match '^\\d{4}$' } |
       ForEach-Object {
         $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
@@ -137,6 +285,7 @@ export async function getStaticProfile() {
       boardProduct = $board.Product
       biosVersion = $bios.SMBIOSBIOSVersion
       biosDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { $null }
+      hasBattery = ($batteries.Count -gt 0)
       gpus = $gpus
     } | ConvertTo-Json -Depth 4 -Compress
   `;
@@ -161,6 +310,7 @@ export async function getStaticProfile() {
     boardProduct: info.boardProduct || '',
     biosVersion: info.biosVersion || '',
     biosDate: info.biosDate || null,
+    hasBattery: Boolean(info.hasBattery),
     gpus: (Array.isArray(info.gpus) ? info.gpus : info.gpus ? [info.gpus] : []).sort(
       (a, b) => scoreGpuPriority(b) - scoreGpuPriority(a)
     ),
@@ -198,72 +348,8 @@ export async function refreshHeavyMetrics() {
   heavyInFlight = true;
 
   try {
-    const [nvResult, psResult] = await Promise.all([
-      tryNvidiaSmi(),
-      runPowerShellJson(
-        `
-        $procs = @(Get-Process -ErrorAction SilentlyContinue |
-          Sort-Object WorkingSet64 -Descending |
-          Select-Object -First 14 |
-          ForEach-Object {
-            $prio = 'Normal'
-            try { $prio = $_.PriorityClass.ToString() } catch {}
-            [PSCustomObject]@{
-              pid = $_.Id
-              name = $_.ProcessName
-              memoryBytes = [int64]$_.WorkingSet64
-              cpuSeconds = if ($null -ne $_.CPU) { [math]::Round($_.CPU, 1) } else { 0 }
-              threads = $_.Threads.Count
-              priority = $prio
-            }
-          })
-
-        $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue |
-          ForEach-Object {
-            [PSCustomObject]@{
-              drive = $_.DeviceID
-              label = $_.VolumeName
-              totalBytes = [int64]$_.Size
-              freeBytes = [int64]$_.FreeSpace
-            }
-          })
-
-        $memPerf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue | Select-Object -First 1
-        $gpuUtil = $null
-        try {
-          $samples = (Get-Counter '\\GPU Engine(*engtype_3D)\\Utilization Percentage' -ErrorAction Stop).CounterSamples
-          if ($samples) {
-            $sum = ($samples | Measure-Object -Property CookedValue -Sum).Sum
-            $gpuUtil = [math]::Min(100, [math]::Round($sum, 0))
-          }
-        } catch {}
-
-        $gpuVramMb = $null
-        try {
-          $memSamples = (Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage' -ErrorAction Stop).CounterSamples
-          if ($memSamples) {
-            $maxBytes = ($memSamples | Measure-Object -Property CookedValue -Maximum).Maximum
-            $gpuVramMb = [math]::Round($maxBytes / 1MB, 0)
-          }
-        } catch {}
-
-        [PSCustomObject]@{
-          processes = $procs
-          disks = $disks
-          memoryDetail = [PSCustomObject]@{
-            cachedBytes = if ($memPerf) { [int64]$memPerf.StandbyCacheNormalPriorityBytes + [int64]$memPerf.StandbyCacheCoreBytes } else { $null }
-            committedBytes = if ($memPerf) { [int64]$memPerf.CommittedBytes } else { $null }
-            commitLimitBytes = if ($memPerf) { [int64]$memPerf.CommitLimit } else { $null }
-          }
-          gpuFallback = [PSCustomObject]@{
-            utilizationPct = $gpuUtil
-            vramUsedMb = $gpuVramMb
-          }
-        } | ConvertTo-Json -Depth 4 -Compress
-        `,
-        { timeoutMs: 9000 }
-      ),
-    ]);
+    const nvResult = await tryNvidiaSmi();
+    const psResult = await queryTelemetryWorker(!nvResult, 12000);
 
     const profile = cachedStaticProfile;
     const primaryGpu = profile?.gpus?.[0];
@@ -297,7 +383,7 @@ export async function refreshHeavyMetrics() {
               ? rawVramTotalMb
               : null,
           tempC: null,
-          source: d.gpuFallback?.utilizationPct !== null ? 'windows-perf-counter' : 'wmi',
+          source: d.gpuFallback?.utilizationPct !== null ? 'cim-gpu-counters' : 'wmi',
         },
       };
     } else if (nvResult) {

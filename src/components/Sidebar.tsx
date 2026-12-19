@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowUpCircle,
   CircuitBoard,
   Cpu,
   Maximize2,
@@ -11,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
-import type { NavSection } from '../types/rigpulse';
+import type { NavSection, UpdaterStatus } from '../types/rigpulse';
 import { RigPulseMark } from './Sparkline';
 
 interface SidebarProps {
@@ -23,6 +24,7 @@ interface SidebarProps {
   fullscreen: boolean;
   onToggleFullscreen: () => void;
   hostname?: string;
+  updater: UpdaterStatus | null;
 }
 
 const NAV_ITEMS: Array<{
@@ -35,7 +37,7 @@ const NAV_ITEMS: Array<{
   { id: 'cleaner', label: 'Deep Cleaner', icon: Trash2 },
   { id: 'optimizer', label: 'Optimizer', icon: SlidersHorizontal },
   { id: 'drivers', label: 'Drivers & Apps', icon: Cpu },
-  { id: 'safety', label: 'Safety & Rollback', icon: ShieldCheck },
+  { id: 'safety', label: 'Safety & Updates', icon: ShieldCheck },
 ];
 
 export function Sidebar({
@@ -47,6 +49,7 @@ export function Sidebar({
   fullscreen,
   onToggleFullscreen,
   hostname,
+  updater,
 }: SidebarProps) {
   return (
     <aside className="sticky top-0 flex h-screen w-[236px] shrink-0 flex-col border-r border-border bg-card px-4 py-5">
@@ -97,8 +100,34 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Bottom privilege & theme controls */}
+      {/* Bottom version, privilege & theme controls */}
       <div className="mt-4 flex flex-col gap-2.5 border-t border-border pt-4">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+            Version
+          </span>
+          {updater?.updateAvailable && updater.latestVersion ? (
+            <button
+              type="button"
+              onClick={() => onSelect('safety')}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+              title={`RigPulse v${updater.latestVersion} is available`}
+            >
+              <ArrowUpCircle size={12} />
+              v{updater.latestVersion}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onSelect('safety')}
+              className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary transition-colors hover:text-ink"
+              title="Check for RigPulse updates"
+            >
+              v{updater?.currentVersion ?? '1.0.0'}
+            </button>
+          )}
+        </div>
+
         <div className="flex items-center justify-between gap-2 px-1">
           <span className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
             Privilege

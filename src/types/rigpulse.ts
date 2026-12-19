@@ -31,6 +31,7 @@ export interface SystemProfile {
   boardProduct: string;
   biosVersion: string;
   biosDate: string | null;
+  hasBattery?: boolean;
   gpus: GpuStaticInfo[];
 }
 
@@ -121,6 +122,7 @@ export interface CuratedTweak {
   risk: 'safe' | 'moderate';
   requiresAdmin: boolean;
   rebootRequired: boolean;
+  desktopOnly?: boolean;
   description: string;
   registryPath: string;
   valueName: string;
@@ -285,4 +287,36 @@ export interface HardwareInventory {
     linkSpeed: string | null;
     mac: string | null;
   }>;
+}
+
+export interface UpdaterInstallState {
+  phase: 'idle' | 'downloading' | 'verifying' | 'installing' | 'error';
+  targetVersion: string | null;
+  progressPct: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  message: string | null;
+  error: string | null;
+}
+
+export interface UpdaterStatus {
+  ok: true;
+  currentVersion: string;
+  repo: string;
+  installMode: 'installed' | 'portable' | 'source';
+  autoCheckUpdates: boolean;
+  lastCheckedAt: string | null;
+  state: 'up-to-date' | 'update-available' | 'no-release' | 'disabled' | 'offline' | 'error';
+  updateAvailable: boolean;
+  latestVersion: string | null;
+  releaseName: string | null;
+  releaseUrl: string;
+  publishedAt: string | null;
+  releaseNotes: string;
+  canAutoInstall: boolean;
+  hasChecksums: boolean;
+  assetName: string | null;
+  assetSize: number;
+  installState: UpdaterInstallState;
+  message: string;
 }

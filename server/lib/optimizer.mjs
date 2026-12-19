@@ -129,6 +129,7 @@ export const CURATED_TWEAKS = [
     risk: 'moderate',
     requiresAdmin: true,
     rebootRequired: true,
+    desktopOnly: true,
     description:
       'Ideal for plugged-in desktops: stops Windows from down-clocking background audio/build/render threads. Skip on battery laptops.',
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling',
@@ -145,7 +146,7 @@ export function parsePowerCfgList(stdout) {
   const lines = String(stdout || '').split(/\r?\n/);
   for (const line of lines) {
     const match = line.match(
-      /Power Scheme GUID:\s*([0-9a-f-]{36})\s+\((.+?)\)(\s*\*)?$/i
+      /:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+\((.+)\)\s*(\*)?\s*$/i
     );
     if (match) {
       plans.push({

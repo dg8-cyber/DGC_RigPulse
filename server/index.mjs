@@ -11,6 +11,7 @@ import {
   getStaticProfile,
   refreshHeavyMetrics,
   setProcessPriority,
+  stopTelemetryWorker,
 } from './lib/telemetry.mjs';
 import { getHardwareInventory } from './lib/hardware.mjs';
 import { cleanSelectedTargets, scanCleanerTargets } from './lib/cleaner.mjs';
@@ -33,7 +34,14 @@ import {
   scanWindowsUpdateDrivers,
   scanWingetUpgrades,
 } from './lib/drivers.mjs';
-import { readAuditEntries } from './lib/audit-store.mjs';
+import { getDataDir, readAuditEntries } from './lib/audit-store.mjs';
+import {
+  checkForUpdates,
+  downloadAndInstallUpdate,
+  getAppVersion,
+  getUpdaterStatus,
+  updateUpdaterSettings,
+} from './lib/updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '../dist');
@@ -52,12 +60,53 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
+const BASE_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
+const HTML_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function resolveSafeDistPath(distDir, reqPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(String(reqPath || '/'));
+  } catch {
+    return { ok: false, status: 400, error: 'Malformed URL path.' };
+  }
+  if (decoded.includes('\0')) {
+    return { ok: false, status: 400, error: 'Invalid path.' };
+  }
+  const normalizedRoot = path.resolve(distDir);
+  const safeRel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const fullPath = path.resolve(normalizedRoot, safeRel);
+  const relative = path.relative(normalizedRoot, fullPath);
+  const isInside =
+    fullPath === normalizedRoot ||
+    (fullPath.startsWith(normalizedRoot + path.sep) &&
+      !relative.startsWith('..') &&
+      !path.isAbsolute(relative));
+  if (!isInside) {
+    return { ok: false, status: 403, error: 'Forbidden path.' };
+  }
+  return { ok: true, fullPath };
+}
+
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
+    ...BASE_SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
   });
   res.end(body);
 }
@@ -68,24 +117,22 @@ async function readJsonBody(req) {
   for await (const chunk of req) {
     total += chunk.length;
     if (total > 256 * 1024) {
-      throw new Error('Request payload too large');
+      throw new HttpError(413, 'Request payload too large.');
     }
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
-  return JSON.parse(raw);
-}
-
-function isLocalOrigin(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  return (
-    origin === `http://127.0.0.1:${PORT}` ||
-    origin === `http://localhost:${PORT}` ||
-    origin === 'http://127.0.0.1:5173' ||
-    origin === 'http://localhost:5173'
-  );
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON request body.');
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(400, 'JSON request body must be an object.');
+  }
+  return parsed;
 }
 
 export function createRigPulseServer(options = {}) {
@@ -132,6 +179,7 @@ export function createRigPulseServer(options = {}) {
         clearInterval(heavyTimer);
         fastTimer = null;
         heavyTimer = null;
+        stopTelemetryWorker();
         return;
       }
       const snapshot = buildLiveTelemetrySnapshot();
@@ -148,13 +196,53 @@ export function createRigPulseServer(options = {}) {
     }, 5000);
   }
 
+  function getActivePort() {
+    const addr = server.address();
+    return typeof addr === 'object' && addr && addr.port ? addr.port : PORT;
+  }
+
+  function isLocalHostHeader(req) {
+    const host = String(req.headers.host || '').trim().toLowerCase();
+    if (!host) return false;
+    const activePort = getActivePort();
+    if (
+      host === `127.0.0.1:${activePort}` ||
+      host === `localhost:${activePort}` ||
+      host === '127.0.0.1:5173' ||
+      host === 'localhost:5173'
+    ) {
+      return true;
+    }
+    return activePort === 80 && (host === '127.0.0.1' || host === 'localhost');
+  }
+
+  function isLocalOrigin(req) {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    const activePort = getActivePort();
+    return (
+      origin === `http://127.0.0.1:${activePort}` ||
+      origin === `http://localhost:${activePort}` ||
+      origin === 'http://127.0.0.1:5173' ||
+      origin === 'http://localhost:5173'
+    );
+  }
+
+  function isValidSessionToken(provided) {
+    if (typeof provided !== 'string') return false;
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(sessionToken, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
   function requireAuth(req, res) {
     if (!isLocalOrigin(req)) {
       sendJson(res, 403, { ok: false, error: 'Cross-origin request rejected.' });
       return false;
     }
     const provided = req.headers['x-rigpulse-token'];
-    if (provided !== sessionToken) {
+    if (!isValidSessionToken(provided)) {
       sendJson(res, 401, { ok: false, error: 'Invalid or missing RigPulse session token.' });
       return false;
     }
@@ -162,12 +250,12 @@ export function createRigPulseServer(options = {}) {
   }
 
   async function serveStatic(reqPath, res) {
-    const safeRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
-    const fullPath = path.resolve(DIST_DIR, safeRel);
-    if (!fullPath.startsWith(DIST_DIR)) {
-      sendJson(res, 403, { ok: false, error: 'Forbidden path.' });
+    const resolved = resolveSafeDistPath(DIST_DIR, reqPath);
+    if (!resolved.ok) {
+      sendJson(res, resolved.status, { ok: false, error: resolved.error });
       return;
     }
+    const { fullPath } = resolved;
 
     try {
       const stat = await fs.stat(fullPath);
@@ -177,6 +265,8 @@ export function createRigPulseServer(options = {}) {
           let html = await fs.readFile(fullPath, 'utf8');
           html = html.replace('__RIGPULSE_TOKEN__', sessionToken);
           res.writeHead(200, {
+            ...BASE_SECURITY_HEADERS,
+            'Content-Security-Policy': HTML_CSP,
             'Content-Type': MIME_TYPES['.html'],
             'Cache-Control': 'no-store',
           });
@@ -185,6 +275,7 @@ export function createRigPulseServer(options = {}) {
         }
         const buf = await fs.readFile(fullPath);
         res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
           'Cache-Control': ext === '.js' || ext === '.css' ? 'public, max-age=31536000, immutable' : 'no-cache',
         });
@@ -197,6 +288,8 @@ export function createRigPulseServer(options = {}) {
         let html = await fs.readFile(path.join(DIST_DIR, 'index.html'), 'utf8');
         html = html.replace('__RIGPULSE_TOKEN__', sessionToken);
         res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
+          'Content-Security-Policy': HTML_CSP,
           'Content-Type': MIME_TYPES['.html'],
           'Cache-Control': 'no-store',
         });
@@ -213,7 +306,11 @@ export function createRigPulseServer(options = {}) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+      if (!isLocalHostHeader(req)) {
+        return sendJson(res, 403, { ok: false, error: 'Invalid Host header rejected.' });
+      }
+
+      const url = new URL(req.url || '/', `http://${HOST}:${getActivePort()}`);
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
@@ -228,15 +325,23 @@ export function createRigPulseServer(options = {}) {
 
       if (method === 'GET' && pathname === '/api/health') {
         const isAdmin = await checkIsAdmin();
-        return sendJson(res, 200, { ok: true, service: 'rigpulse', pid: process.pid, isAdmin });
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'rigpulse',
+          version: getAppVersion(),
+          pid: process.pid,
+          port: getActivePort(),
+          isAdmin,
+        });
       }
 
       // SSE Telemetry Stream (token via query param since EventSource cannot set headers)
       if (method === 'GET' && pathname === '/api/telemetry/stream') {
-        if (!isLocalOrigin(req) || url.searchParams.get('token') !== sessionToken) {
+        if (!isLocalOrigin(req) || !isValidSessionToken(url.searchParams.get('token'))) {
           return sendJson(res, 401, { ok: false, error: 'Unauthorized telemetry stream.' });
         }
         res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
           Connection: 'keep-alive',
@@ -381,7 +486,7 @@ export function createRigPulseServer(options = {}) {
         // Safety & Rollback
         if (method === 'GET' && pathname === '/api/safety/audit') {
           const entries = await readAuditEntries();
-          return sendJson(res, 200, { ok: true, entries });
+          return sendJson(res, 200, { ok: true, entries, dataDir: getDataDir() });
         }
 
         if (method === 'POST' && pathname === '/api/safety/restore-point') {
@@ -396,6 +501,36 @@ export function createRigPulseServer(options = {}) {
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
+        // App Version Control & SHA-256 Verified Self-Updater
+        if (method === 'GET' && pathname === '/api/updater/status') {
+          const status = await getUpdaterStatus();
+          return sendJson(res, 200, status);
+        }
+
+        if (method === 'POST' && pathname === '/api/updater/check') {
+          const status = await checkForUpdates({ force: true });
+          return sendJson(res, 200, status);
+        }
+
+        if (method === 'POST' && pathname === '/api/updater/settings') {
+          const body = await readJsonBody(req);
+          if (typeof body.autoCheckUpdates !== 'boolean') {
+            return sendJson(res, 400, { ok: false, error: 'autoCheckUpdates must be a boolean.' });
+          }
+          const settings = await updateUpdaterSettings({ autoCheckUpdates: body.autoCheckUpdates });
+          return sendJson(res, 200, { ok: true, settings });
+        }
+
+        if (method === 'POST' && pathname === '/api/updater/install') {
+          const result = await downloadAndInstallUpdate({
+            onShutdownRequested: () => {
+              server.close(() => process.exit(0));
+              setTimeout(() => process.exit(0), 500).unref();
+            },
+          });
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
         return sendJson(res, 404, { ok: false, error: `Unknown API route: ${pathname}` });
       }
 
@@ -406,13 +541,15 @@ export function createRigPulseServer(options = {}) {
 
       sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
     } catch (err) {
-      sendJson(res, 500, { ok: false, error: err?.message || 'Internal server error.' });
+      const status = err instanceof HttpError ? err.status : 500;
+      sendJson(res, status, { ok: false, error: err?.message || 'Internal server error.' });
     }
   });
 
   server.on('close', () => {
     if (fastTimer) clearInterval(fastTimer);
     if (heavyTimer) clearInterval(heavyTimer);
+    stopTelemetryWorker();
     for (const c of sseClients) c.end();
     sseClients.clear();
   });

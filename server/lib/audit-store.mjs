@@ -1,19 +1,51 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.resolve(__dirname, '../../data');
+const PROJECT_ROOT = path.resolve(__dirname, '../..');
+const LEGACY_DATA_DIR = path.join(PROJECT_ROOT, 'data');
+
+export function resolveDataDir() {
+  if (process.env.RIGPULSE_DATA_DIR && process.env.RIGPULSE_DATA_DIR.trim()) {
+    return path.resolve(process.env.RIGPULSE_DATA_DIR.trim());
+  }
+  // Portable mode marker beside RigPulse.exe keeps all state self-contained in ./data
+  if (fsSync.existsSync(path.join(PROJECT_ROOT, 'portable.txt'))) {
+    return LEGACY_DATA_DIR;
+  }
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(localAppData, 'RigPulse');
+  }
+  return LEGACY_DATA_DIR;
+}
+
+const DATA_DIR = resolveDataDir();
 const AUDIT_FILE = path.join(DATA_DIR, 'audit-log.json');
 
 let writeQueue = Promise.resolve();
+let migratedLegacy = false;
 
 async function ensureStore() {
   await fs.mkdir(DATA_DIR, { recursive: true });
   try {
     await fs.access(AUDIT_FILE);
   } catch {
+    // One-time non-destructive migration from legacy repo-local data/audit-log.json
+    if (!migratedLegacy && path.resolve(DATA_DIR) !== path.resolve(LEGACY_DATA_DIR)) {
+      migratedLegacy = true;
+      const legacyAudit = path.join(LEGACY_DATA_DIR, 'audit-log.json');
+      try {
+        await fs.copyFile(legacyAudit, AUDIT_FILE);
+        return;
+      } catch {
+        // No legacy file to migrate
+      }
+    }
     await fs.writeFile(AUDIT_FILE, '[]\n', 'utf8');
   }
 }

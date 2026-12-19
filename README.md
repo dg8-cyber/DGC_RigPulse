@@ -2,25 +2,40 @@
 
 **A transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, and official driver/runtime health studio.**
 
-Built as a fast local web dashboard + tiny native Windows Administrator launcher (`RigPulse.exe`, ~16 KB) with zero background bloat, zero telemetry, and zero snake oil.
+Built as a fast local web dashboard + tiny native Windows launcher (`RigPulse.exe`, ~21 KB) with zero background bloat, zero Ring-0 kernel drivers (anti-cheat safe), zero telemetry, built-in SHA-256 verified self-updates, and zero snake oil.
+
+---
+
+## Screenshots
+
+### Telemetry Overview — Charcoal Dark
+![RigPulse Telemetry Overview in Charcoal Dark](docs/screenshots/overview-dark.png)
+
+### Telemetry Overview — Alabaster Light
+![RigPulse Telemetry Overview in Alabaster Light](docs/screenshots/overview-light.png)
+
+### Safety, Updates & Rollback Center
+![RigPulse Safety, Updates & Rollback](docs/screenshots/safety-updates.png)
 
 ---
 
 ## Features
 
-- **Live Telemetry & Process Radar** — Real-time CPU (overall + per-thread bars), Memory pressure (Active / Free / Standby), GPU utilization & 64-bit VRAM tracking, Storage volumes, and Top Memory Processes with priority controls and kernel-process protection.
+- **Live Telemetry & Process Radar** — Real-time CPU (overall + per-thread bars), Memory pressure (Active / Free / Standby), GPU utilization & 64-bit VRAM tracking (locale-invariant CIM GPU counters + `nvidia-smi`), Storage volumes, and Top Memory Processes with priority controls and kernel-process protection. Powered by a lightweight persistent worker (no repeated PowerShell spawning).
 - **Hardware Specifications** — Deep WMI/CIM + 64-bit Display registry inventory: CPU socket & L2/L3 caches, full GPU VRAM (bypasses Windows' 32-bit `4095 MB` WMI cap), populated RAM DIMMs & MT/s speeds, Motherboard/BIOS/Secure Boot/TPM 2.0, physical NVMe/SSD/HDD drives, network adapters (with MAC privacy toggle), and one-click **Copy Specs (Markdown)**.
 - **Smart Deep Cleaner *(Dry-Run First)*** — Scans and previews exact sizes across verified Windows, GPU shader (`DirectX`, `NVIDIA`, `AMD`), Recycle Bin, and developer caches (`npm`, `pnpm`, `pip`, `uv`, `NuGet`) with two-step deletion confirmation. Never follows symlinks or touches personal folders.
-- **Safe Windows Optimizer & Startup Manager** — One-click `powercfg` Power Plan switching, 8 curated reversible Windows registry tweaks (showing exact keys, current/target values, and risk/reboot badges), and non-destructive `StartupApproved\Run` toggles.
-- **Official Driver & Runtime Health Center** — Multi-class signed PnP driver audit (recognizes Microsoft `2006-06-21` OS Inbox drivers cleanly without false "20y+ aging" scare warnings), one-click `pnputil` third-party driver backup, official Microsoft Windows Update (WHQL) scanner, Winget upgrade/install/uninstall manager with live output logs, and auto-detected official vendor links.
-- **Safety & Rollback Center** — Clear Standard vs. Administrator elevation status, one-click Windows System Restore Point creator, and persistent local `data/audit-log.json` rollback history.
+- **Safe Windows Optimizer & Startup Manager** — One-click `powercfg` Power Plan switching, 8 curated reversible Windows registry tweaks (showing exact keys, current/target values, risk/reboot badges, and automatic laptop/battery detection), and non-destructive `StartupApproved\Run` toggles.
+- **Official Driver & Runtime Health Center** — Multi-class signed PnP driver audit (recognizes Microsoft `2006-06-21` OS Inbox drivers cleanly without false "20y+ aging" warnings), one-click `pnputil` third-party driver backup, official Microsoft Windows Update (WHQL) scanner, Winget upgrade/install/uninstall manager with live output logs (and graceful App Installer prompt on older Windows 10), and auto-detected official vendor links.
+- **Safety, Updates & Rollback Center** — Clear Standard vs. Administrator elevation status, one-click Windows System Restore Point creator, persistent local `%LOCALAPPDATA%\RigPulse\audit-log.json` rollback history (or `.\data\audit-log.json` in portable mode), and a built-in **GitHub Releases Auto-Updater** with mandatory `SHA256SUMS.txt` verification (supports both Windows Installer and Portable ZIP upgrades while preserving user data, with an opt-out toggle for offline/air-gapped use).
 - **Full-Bleed Ultrawide Studio UI** — Adapts edge-to-edge from laptops to `4K` and ultrawide monitors with Light (`Alabaster Light`) and Dark (`Charcoal Dark`) themes plus `F11` fullscreen mode.
 
 ---
 
 ## Security & Transparency
 
-- **100% Local:** Binds strictly to `127.0.0.1:4780` with a random per-session auth token (`X-RigPulse-Token`) and local-origin checks.
+- **100% Local & Opt-In Updates:** Binds strictly to `127.0.0.1` (auto-probing ports `4780–4799` if `4780` is busy) with strict `Host` header validation (DNS rebinding protection), a random per-session auth token (`X-RigPulse-Token`), local-origin checks, and strict CSP/framing headers. The built-in updater only performs a read-only check against GitHub Releases (sending zero machine IDs or telemetry, and toggleable off in **Safety & Updates**) and requires a matching `SHA256SUMS.txt` checksum before applying any update.
+- **Privilege Separation:** `RigPulse.exe` elevates only the local backend daemon for HKLM/driver/restore-point operations, then launches the Chromium/Edge app window **de-elevated** (standard user integrity) via the Windows Shell token so external vendor links never open in an Administrator browser.
+- **Zero Ring-0 Kernel Drivers:** RigPulse intentionally avoids installing unsigned or vulnerable kernel sensor drivers (`WinRing0` etc.) so it stays lightweight and 100% safe alongside Vanguard, Easy Anti-Cheat, and BattlEye.
 - **No Third-Party Driver Scrapers:** All software and driver checks use built-in Windows APIs (`Win32_PnPSignedDriver`, `Microsoft.Update.Session`, `pnputil`, `powercfg`) and Microsoft's official `winget` catalog.
 - **Reversible Tweaks:** Every power plan switch, startup toggle, and registry change logs its exact prior value for one-click rollback.
 
@@ -28,14 +43,19 @@ See [SECURITY.md](./SECURITY.md) for the full security model.
 
 ---
 
-## Quick Start (Windows 10 / 11)
+## Quick Start (Windows 10 / 11 x64)
 
-### Requirements
-- **Windows 10 or 11 (x64)**
-- **Node.js 20+** (Node 24 recommended)
-- **Winget** (built into Windows 11 App Installer)
+### Option A — One-Click Release (Zero Prerequisites)
+Download the latest release from **GitHub Releases** (no Node.js or Git required):
+- **Windows Installer:** `RigPulse-v1.0.0-win-x64-Setup.exe` (installs cleanly to `Program Files\RigPulse`, stores user data in `%LOCALAPPDATA%\RigPulse`, includes Add/Remove Programs uninstaller)
+- **Portable ZIP:** `RigPulse-v1.0.0-win-x64-portable.zip` (extract anywhere and double-click `RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
+- Verify downloads against `SHA256SUMS.txt`.
 
-### Install & Build
+> **Note on Windows SmartScreen:** Until an Authenticode code-signing certificate is attached to public releases, Windows SmartScreen may show an "Unknown publisher" prompt on first run of downloaded binaries. You can inspect the source and build locally in ~10 seconds using Option B below.
+
+### Option B — Build From Source
+
+Requirements: **Windows 10/11 (x64)** and **Node.js 20+**.
 
 ```powershell
 git clone https://github.com/dg8-cyber/RigPulse.git
@@ -44,16 +64,17 @@ cd RigPulse
 # Install dependencies (use npm.cmd if PowerShell execution policy blocks npm.ps1)
 npm.cmd install
 
-# Build the production frontend + compile the native Administrator launcher (RigPulse.exe)
+# Build production frontend + compile native launcher (RigPulse.exe)
 npm.cmd run build:exe
+
+# Optional: build self-contained zero-prerequisite portable ZIP (+ Setup.exe if Inno Setup 6 is installed)
+npm.cmd run build:release
 ```
 
-### Run as a Standalone Administrator App
 Double-click **`RigPulse.exe`** inside the `RigPulse` folder:
-- Automatically triggers Windows UAC so HKLM tweaks, machine-wide startup items, `pnputil` driver backups, Windows Update cache cleanup, and System Restore Points are unlocked.
-- Launches maximized in a dedicated app window (Chrome or Edge `--app` mode) with zero flashing console window.
-- Automatically shuts down the local Node server 6 seconds after you close the window.
-- Right-click `RigPulse.exe` → **Pin to Start** or **Pin to taskbar** for instant access.
+- Triggers UAC for the local backend daemon so HKLM tweaks, machine-wide startup items, `pnputil` driver backups, Windows Update cache cleanup, and System Restore Points are unlocked.
+- Opens a de-elevated, maximized app window (Chrome, Edge, or Brave `--app` mode) with a lightweight isolated profile and zero flashing console window.
+- Automatically shuts down the local backend and telemetry worker 6 seconds after you close the window.
 
 ### Run in Browser / Dev Mode
 
@@ -65,7 +86,7 @@ npm.cmd start
 # Hot-reload development mode (API + Vite UI)
 npm.cmd run dev
 
-# Run backend parser & API security tests
+# Run backend parser, telemetry worker & API security tests
 npm.cmd test
 ```
 
@@ -74,8 +95,8 @@ npm.cmd test
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons, self-hosted `@fontsource` fonts
-- **Backend:** Zero-dependency Node.js ESM (`node:http`, SSE, `node:test`) + encoded PowerShell / Windows CLI bridges
-- **Launcher:** Native 64-bit C# `.exe` (`csc.exe`, embedded UAC `requireAdministrator` manifest + multi-res `.ico`)
+- **Backend:** Zero-dependency Node.js ESM (`node:http`, SSE, `node:test`) + persistent PowerShell CIM telemetry worker & Windows CLI bridges
+- **Launcher:** Native 64-bit C# `.exe` (`csc.exe`, embedded UAC manifest, Win32 de-elevated browser launch, port probing `4780–4799`, bundled `runtime\node.exe` support, multi-res `.ico`)
 
 ## License
 

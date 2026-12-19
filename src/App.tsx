@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiGet, getSessionToken } from './lib/api';
-import type { NavSection, SystemProfile, TelemetrySnapshot } from './types/rigpulse';
+import type { NavSection, SystemProfile, TelemetrySnapshot, UpdaterStatus } from './types/rigpulse';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 import { HardwareView } from './components/HardwareView';
@@ -27,6 +27,7 @@ export function App() {
   const [ramHistory, setRamHistory] = useState<number[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [updater, setUpdater] = useState<UpdaterStatus | null>(null);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -72,6 +73,19 @@ export function App() {
         setConnectionError(
           err instanceof Error ? err.message : 'Unable to reach local RigPulse daemon.'
         );
+      });
+    return () => controller.abort();
+  }, []);
+
+  // Silent non-blocking update check on startup (respects user's auto-check setting)
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setUpdater(res);
+      })
+      .catch(() => {
+        // Offline or local daemon still booting — fail silently
       });
     return () => controller.abort();
   }, []);
@@ -131,6 +145,7 @@ export function App() {
         fullscreen={fullscreen}
         onToggleFullscreen={() => void handleToggleFullscreen()}
         hostname={profile?.hostname}
+        updater={updater}
       />
 
       <main className="min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7 lg:px-8">
@@ -159,11 +174,22 @@ export function App() {
 
           {section === 'cleaner' && <CleanerView isAdmin={Boolean(profile?.isAdmin)} />}
 
-          {section === 'optimizer' && <OptimizerView isAdmin={Boolean(profile?.isAdmin)} />}
+          {section === 'optimizer' && (
+            <OptimizerView
+              isAdmin={Boolean(profile?.isAdmin)}
+              hasBattery={Boolean(profile?.hasBattery)}
+            />
+          )}
 
           {section === 'drivers' && <DriversView isAdmin={Boolean(profile?.isAdmin)} />}
 
-          {section === 'safety' && <SafetyView isAdmin={Boolean(profile?.isAdmin)} />}
+          {section === 'safety' && (
+            <SafetyView
+              isAdmin={Boolean(profile?.isAdmin)}
+              updater={updater}
+              onUpdaterChange={setUpdater}
+            />
+          )}
         </div>
       </main>
     </div>
