@@ -1,5 +1,6 @@
 ﻿param(
   [switch]$SkipNpmBuild,
+  [switch]$SkipExeBuild,
   [switch]$RequireInstaller,
   [switch]$AllowUnsignedNode
 )
@@ -29,9 +30,15 @@ try {
     throw "dist\index.html is missing. Run 'npm.cmd run build' first or omit -SkipNpmBuild."
   }
 
-  Write-Output '[2/5] Compiling native Windows launcher (DGC_RigPulse.exe)...'
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'scripts\build-exe.ps1')
-  if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed ($LASTEXITCODE)" }
+  if (-not $SkipExeBuild) {
+    Write-Output '[2/5] Compiling native Windows launcher (DGC_RigPulse.exe)...'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'scripts\build-exe.ps1')
+    if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed ($LASTEXITCODE)" }
+  } elseif (-not (Test-Path (Join-Path $Root 'DGC_RigPulse.exe'))) {
+    throw "DGC_RigPulse.exe is missing. Run 'npm.cmd run build:exe' first or omit -SkipExeBuild."
+  } else {
+    Write-Output '[2/5] Using pre-built DGC_RigPulse.exe (-SkipExeBuild)...'
+  }
 
   # Locate x64 Node.js runtime to bundle (zero external dependencies at runtime)
   $NodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue

@@ -2,7 +2,7 @@
 
 **A transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, and official driver/runtime health studio.**
 
-Built as a fast local web dashboard + tiny native Windows launcher (`DGC_RigPulse.exe`, ~21 KB) with zero background bloat, zero Ring-0 kernel drivers (anti-cheat safe), zero telemetry, built-in SHA-256 verified self-updates, and zero snake oil.
+Built as a fast local web dashboard + tiny native Windows launcher (`DGC_RigPulse.exe`, ~42 KB) with zero background bloat, zero Ring-0 kernel drivers (anti-cheat safe), zero telemetry, built-in SHA-256 verified self-updates, and zero snake oil.
 
 ---
 
@@ -52,7 +52,7 @@ Download the latest release from **GitHub Releases** (no Node.js or Git required
 - **Portable ZIP:** `DGC_RigPulse-v1.0.3-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
 - Verify downloads against `SHA256SUMS.txt`.
 
-> **Note on Windows SmartScreen:** Until an Authenticode code-signing certificate is attached to public releases, Windows SmartScreen may show an "Unknown publisher" prompt on first run of downloaded binaries. You can inspect the source and build locally in ~10 seconds using Option B below.
+> **Note on Windows SmartScreen:** Until an Authenticode code-signing certificate is attached to public releases (see [docs/CODE_SIGNING.md](./docs/CODE_SIGNING.md)), Windows SmartScreen may show an "Unknown publisher" prompt on first run of downloaded binaries. You can inspect the source and build locally in ~10 seconds using Option B below.
 
 ### Option B — Build From Source
 
