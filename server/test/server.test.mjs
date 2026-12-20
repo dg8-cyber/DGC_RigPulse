@@ -51,6 +51,7 @@ import {
 } from '../lib/cleaner.mjs';
 import { cleanSmbiosValue, normalizeBatteryHealth, normalizeStorageSmart } from '../lib/hardware.mjs';
 import {
+  buildCleanPowerShellEnv,
   checkIsAdmin,
   decodeWindowsOemBuffer,
   escapePsSingleQuoted,
@@ -2521,8 +2522,24 @@ describe('DGC_RigPulse Track 1 release tooling & Authenticode verification', () 
 
     // 7. Live Windows inspection on node.exe (signed by OpenJS/Node.js Foundation) & unsigned temp file
     if (process.platform === 'win32') {
+      const cleanedEnv = buildCleanPowerShellEnv({
+        SystemRoot: 'C:\\Windows',
+        ProgramFiles: 'C:\\Program Files',
+        PSModulePath: 'C:\\Program Files\\PowerShell\\7\\Modules;C:\\Users\\evil\\Documents\\WindowsPowerShell\\Modules',
+        psmodulepath: 'C:\\stale',
+      });
+      assert.equal(
+        cleanedEnv.PSModulePath,
+        'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules'
+      );
+      assert.equal('psmodulepath' in cleanedEnv, false);
+
       const nodeSig = await inspectAuthenticodeSignature(process.execPath);
-      assert.equal(nodeSig.status, 'Valid');
+      assert.equal(
+        nodeSig.status,
+        'Valid',
+        `Expected Valid Authenticode signature for ${process.execPath}, got ${nodeSig.status}: ${nodeSig.statusMessage}`
+      );
       assert.ok(nodeSig.signerSubject && /OpenJS|Node\.js/i.test(nodeSig.signerSubject));
       assert.ok(nodeSig.signerThumbprint && nodeSig.signerThumbprint.length >= 20);
 

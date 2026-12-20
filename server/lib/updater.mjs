@@ -12,7 +12,7 @@ import {
   ensureProtectedAdminDir,
   getDataDir,
 } from './audit-store.mjs';
-import { checkIsAdminStrict, escapePsSingleQuoted, PS_EXE, runPowerShell } from './ps.mjs';
+import { buildCleanPowerShellEnv, checkIsAdminStrict, escapePsSingleQuoted, PS_EXE, runPowerShell } from './ps.mjs';
 import { stopTelemetryWorker } from './telemetry.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1529,6 +1529,7 @@ try {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
+        env: buildCleanPowerShellEnv(),
       }
     );
     child.once('error', async (err) => {

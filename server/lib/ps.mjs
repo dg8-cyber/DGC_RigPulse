@@ -6,6 +6,28 @@ export const PS_EXE =
   process.platform === 'win32'
     ? path.join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'powershell.exe';
+
+/**
+ * Build a clean environment for Windows PowerShell 5.1 child processes.
+ * Strips inherited PSModulePath (which breaks PS 5.1 cmdlets like Get-AuthenticodeSignature
+ * when launched from PowerShell 7 / pwsh) and pins strictly to OS system module paths.
+ */
+export function buildCleanPowerShellEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'psmodulepath') {
+      delete env[key];
+    }
+  }
+  if (process.platform === 'win32') {
+    const sysRoot = baseEnv.SystemRoot || baseEnv.SYSTEMROOT || SYSTEM_ROOT;
+    const progFiles = baseEnv.ProgramFiles || baseEnv.PROGRAMFILES || 'C:\\Program Files';
+    const sysModules = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules');
+    const pfModules = path.join(progFiles, 'WindowsPowerShell', 'Modules');
+    env.PSModulePath = `${sysModules};${pfModules}`;
+  }
+  return env;
+}
 const TASKKILL_EXE =
   process.platform === 'win32' ? path.join(SYSTEM_ROOT, 'System32', 'taskkill.exe') : 'taskkill';
 const REG_EXE =
@@ -176,7 +198,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
         '-EncodedCommand',
         STDIN_BOOTSTRAP_ENCODED,
       ],
-      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: buildCleanPowerShellEnv() }
     );
     let stdout = '';
     let stderr = '';
@@ -324,7 +346,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
   });
 }
 
-export function execFileWithTreeTimeout(exe, args, { timeoutMs, maxBuffer, encoding = 'utf8' }) {
+export function execFileWithTreeTimeout(exe, args, { timeoutMs, maxBuffer, encoding = 'utf8', env } = {}) {
   const isBuffer = encoding === 'buffer';
   const emptyOut = () => (isBuffer ? Buffer.alloc(0) : '');
   return new Promise((resolve, reject) => {
@@ -359,6 +381,7 @@ export function execFileWithTreeTimeout(exe, args, { timeoutMs, maxBuffer, encod
         maxBuffer,
         windowsHide: true,
         encoding: isBuffer ? 'buffer' : 'utf8',
+        ...(env ? { env } : {}),
       },
       (err, stdout, stderr) => {
         clearTimers();
@@ -442,7 +465,7 @@ export async function runPowerShell(script, options = {}) {
         '-EncodedCommand',
         encoded,
       ],
-      { timeoutMs, maxBuffer }
+      { timeoutMs, maxBuffer, env: buildCleanPowerShellEnv() }
     );
     return {
       ok: true,
