@@ -243,13 +243,29 @@ export const CURATED_TWEAKS = [
     minBuild: 14393,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Stops Windows from continuously encoding background video frames in GameConfigStore, saving GPU encoder cycles and RAM.',
-    registryPath: 'HKCU:\\System\\GameConfigStore',
-    valueName: 'GameDVR_Enabled',
+      'Disables background Game DVR recording across both Windows Captures (AppCaptureEnabled) and GameConfigStore—plus the AllowGameDVR machine policy when elevated—so Windows does not reset it.',
+    registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR',
+    valueName: 'AppCaptureEnabled',
     recommendedValue: 0,
     defaultValue: 1,
     recommendedLabel: 'Off (0)',
     defaultLabel: 'On (1)',
+    companionValues: [
+      {
+        registryPath: 'HKCU:\\System\\GameConfigStore',
+        valueName: 'GameDVR_Enabled',
+        recommendedValue: 0,
+        defaultValue: 1,
+        requiresAdmin: false,
+      },
+      {
+        registryPath: 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR',
+        valueName: 'AllowGameDVR',
+        recommendedValue: 0,
+        defaultValue: null,
+        requiresAdmin: true,
+      },
+    ],
   },
   {
     id: 'transparency-fx',
@@ -1137,18 +1153,77 @@ export async function toggleStartupItem(
   }
 }
 
+function normalizeDetectedRegistryValue(detected, expectedKind = 'DWord') {
+  const exists = Boolean(detected?.exists);
+  const rawValue = exists ? detected.value : null;
+  const isNumericKind =
+    detected?.kind === 'DWord' ||
+    detected?.kind === 'QWord' ||
+    (detected?.kind == null && typeof rawValue === 'number');
+  const parsedNum =
+    isNumericKind &&
+    rawValue !== null &&
+    rawValue !== '' &&
+    typeof rawValue !== 'boolean' &&
+    typeof rawValue !== 'object' &&
+    Number.isSafeInteger(Number(rawValue))
+      ? Number(rawValue)
+      : null;
+  const currentValue = parsedNum !== null ? parsedNum : rawValue;
+  const kindMatches = detected?.kind == null ? true : detected.kind === expectedKind;
+  return { exists, currentValue, kindMatches };
+}
+
+export function evaluateTweakRegistryState(tweak, primaryDetected, companionDetectedMap, { isAdmin = false } = {}) {
+  const expectedKind = tweak.registryKind || 'DWord';
+  const primary = normalizeDetectedRegistryValue(primaryDetected, expectedKind);
+  let isOptimized =
+    primary.exists && primary.kindMatches && primary.currentValue === tweak.recommendedValue;
+
+  const companionStates = (tweak.companionValues || []).map((c, idx) => {
+    const det = companionDetectedMap?.get(`${tweak.id}::c${idx}`) ?? null;
+    const norm = normalizeDetectedRegistryValue(det, c.registryKind || 'DWord');
+    const compOptimized =
+      c.recommendedValue === null
+        ? !norm.exists
+        : norm.exists && norm.kindMatches && norm.currentValue === c.recommendedValue;
+    const enforced = !c.requiresAdmin || isAdmin;
+    if (enforced && !compOptimized) {
+      isOptimized = false;
+    }
+    return {
+      registryPath: c.registryPath,
+      valueName: c.valueName,
+      requiresAdmin: Boolean(c.requiresAdmin),
+      enforced,
+      exists: norm.exists,
+      currentValue: norm.currentValue,
+      recommendedValue: c.recommendedValue,
+      isOptimized: compOptimized,
+    };
+  });
+
+  return {
+    exists: primary.exists,
+    currentValue: primary.currentValue,
+    isOptimized,
+    companionStates,
+  };
+}
+
 export async function getTweaksStatus() {
   const isAdmin = await checkIsAdmin();
   const osInfo = getWindowsOsInfo();
-  const specsJson = escapePsSingleQuoted(
-    JSON.stringify(
-      CURATED_TWEAKS.map((t) => ({
-        id: t.id,
-        path: t.registryPath,
-        name: t.valueName,
-      }))
-    )
-  );
+  const querySpecs = [];
+  for (const t of CURATED_TWEAKS) {
+    querySpecs.push({ id: t.id, path: t.registryPath, name: t.valueName });
+    if (Array.isArray(t.companionValues)) {
+      t.companionValues.forEach((c, idx) => {
+        querySpecs.push({ id: `${t.id}::c${idx}`, path: c.registryPath, name: c.valueName });
+      });
+    }
+  }
+  const specsJson = escapePsSingleQuoted(JSON.stringify(querySpecs));
 
   const script = `
     $specs = ConvertFrom-Json -InputObject '${specsJson}'
@@ -1195,31 +1270,14 @@ export async function getTweaksStatus() {
   const byId = new Map(rawList.map((r) => [r.id, r]));
 
   const tweaks = CURATED_TWEAKS.map((t) => {
-    const detected = byId.get(t.id);
-    const rawValue = detected?.exists ? detected.value : null;
-    const expectedKind = t.registryKind || 'DWord';
-    const isNumericKind =
-      detected?.kind === 'DWord' ||
-      detected?.kind === 'QWord' ||
-      (detected?.kind == null && typeof rawValue === 'number');
-    const parsedNum =
-      isNumericKind &&
-      rawValue !== null &&
-      rawValue !== '' &&
-      typeof rawValue !== 'boolean' &&
-      typeof rawValue !== 'object' &&
-      Number.isSafeInteger(Number(rawValue))
-        ? Number(rawValue)
-        : null;
-    const currentValue = parsedNum !== null ? parsedNum : rawValue;
-    const kindMatches = detected?.kind == null ? true : detected.kind === expectedKind;
-    const isOptimized = Boolean(detected?.exists) && kindMatches && currentValue === t.recommendedValue;
+    const evaluated = evaluateTweakRegistryState(t, byId.get(t.id), byId, { isAdmin });
     const compat = evaluateTweakCompatibility(t, osInfo.build);
     return {
       ...t,
-      currentValue,
-      exists: Boolean(detected?.exists),
-      isOptimized,
+      currentValue: evaluated.currentValue,
+      exists: evaluated.exists,
+      isOptimized: evaluated.isOptimized,
+      ...(evaluated.companionStates.length > 0 ? { companionStates: evaluated.companionStates } : {}),
       supported: compat.supported,
       unsupportedReason: compat.unsupportedReason,
       canApply: compat.supported && (!t.requiresAdmin || isAdmin),
@@ -1311,10 +1369,44 @@ function buildRegistryWriteExpression(targetValue, explicitKind) {
   return { ok: true, expr: `New-ItemProperty -LiteralPath $regPath -Name $regName -Value ${valueExpr} -PropertyType DWord -Force -ErrorAction Stop | Out-Null` };
 }
 
+function buildSingleRegistryWriteBlock(registryPath, valueName, targetValue, explicitKind) {
+  const p = escapePsSingleQuoted(registryPath);
+  const v = escapePsSingleQuoted(valueName);
+  if (targetValue === null) {
+    return {
+      ok: true,
+      block: `
+      if (Test-Path -LiteralPath '${p}') {
+        $item = Get-Item -LiteralPath '${p}' -ErrorAction Stop
+        if ($item.GetValueNames() -contains '${v}') {
+          Remove-ItemProperty -LiteralPath '${p}' -Name '${v}' -ErrorAction Stop
+        }
+      }`,
+    };
+  }
+  const built = buildRegistryWriteExpression(targetValue, explicitKind);
+  if (!built.ok) return built;
+  return {
+    ok: true,
+    block: `
+      $regPath = '${p}'
+      $regName = '${v}'
+      if (-not (Test-Path -LiteralPath $regPath)) {
+        New-Item -Path $regPath -Force -ErrorAction Stop | Out-Null
+      }
+      ${built.expr}`,
+  };
+}
+
 export async function applyTweak(
   tweakId,
   mode = 'recommended',
-  { skipAudit = false, explicitValue = undefined, explicitKind = undefined } = {}
+  {
+    skipAudit = false,
+    explicitValue = undefined,
+    explicitKind = undefined,
+    explicitCompanions = undefined,
+  } = {}
 ) {
   const tweak = CURATED_TWEAKS.find((t) => t.id === tweakId);
   if (!tweak) {
@@ -1344,38 +1436,90 @@ export async function applyTweak(
     };
   }
 
-  // Read current state first for exact rollback fidelity (raw value + registry kind)
-  const p = escapePsSingleQuoted(tweak.registryPath);
-  const v = escapePsSingleQuoted(tweak.valueName);
+  // Resolve companion registry operations strictly against this tweak's allowlist
+  const allowedCompanions = Array.isArray(tweak.companionValues) ? tweak.companionValues : [];
+  let companionOps = [];
+  if (skipAudit && Array.isArray(explicitCompanions)) {
+    for (const saved of explicitCompanions) {
+      const match = allowedCompanions.find(
+        (c) => c.registryPath === saved?.registryPath && c.valueName === saved?.valueName
+      );
+      if (!match) {
+        return {
+          ok: false,
+          error: `Rollback companion key "${String(saved?.registryPath)}\\${String(saved?.valueName)}" is not allowlisted for "${tweak.id}".`,
+        };
+      }
+      if (match.requiresAdmin && !isAdmin) {
+        return {
+          ok: false,
+          error: `Reverting "${tweak.title}" requires Administrator privileges to restore ${match.valueName}.`,
+        };
+      }
+      if (saved.exists && (saved.value === null || saved.value === undefined)) {
+        return {
+          ok: false,
+          error: `Saved rollback state for companion "${match.valueName}" is missing its original value.`,
+        };
+      }
+      companionOps.push({
+        registryPath: match.registryPath,
+        valueName: match.valueName,
+        targetValue: saved.exists ? saved.value : null,
+        explicitKind: saved.exists ? (saved.kind || match.registryKind || 'DWord') : undefined,
+      });
+    }
+  } else {
+    companionOps = allowedCompanions
+      .filter((c) => !c.requiresAdmin || isAdmin)
+      .map((c) => ({
+        registryPath: c.registryPath,
+        valueName: c.valueName,
+        targetValue: mode === 'recommended' ? c.recommendedValue : c.defaultValue,
+        explicitKind: c.registryKind || 'DWord',
+      }));
+  }
+
+  // Read current state first for exact rollback fidelity (primary + all active companion keys)
   let beforeState = { exists: false, value: null, kind: null };
+  let companionsBefore = [];
   if (!skipAudit) {
+    const readSpecs = [
+      { key: 'primary', path: tweak.registryPath, name: tweak.valueName },
+      ...companionOps.map((c, idx) => ({ key: `c${idx}`, path: c.registryPath, name: c.valueName })),
+    ];
+    const readSpecsJson = escapePsSingleQuoted(JSON.stringify(readSpecs));
     const readRes = await runPowerShellJson(
       `
-      $exists = $false; $val = $null; $kind = $null
-      if (Test-Path -LiteralPath '${p}') {
-        try {
-          $regItem = Get-Item -LiteralPath '${p}' -ErrorAction Stop
-          if ($regItem.GetValueNames() -contains '${v}') {
-            $exists = $true
-            $val = $regItem.GetValue('${v}', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-            $kind = $regItem.GetValueKind('${v}').ToString()
-            if ($kind -eq 'QWord' -and $null -ne $val) { $val = [string]$val }
-          }
-        } catch {
-          $item = Get-ItemProperty -LiteralPath '${p}' -Name '${v}' -ErrorAction SilentlyContinue
-          if ($null -ne $item) {
-            $exists = $true
-            $val = $item.'${v}'
-            if ($val -is [int64] -or $val -is [uint64]) {
-              $kind = 'QWord'
-              $val = [string]$val
+      $specs = ConvertFrom-Json -InputObject '${readSpecsJson}'
+      $out = @(foreach ($s in $specs) {
+        $exists = $false; $val = $null; $kind = $null
+        if (Test-Path -LiteralPath $s.path) {
+          try {
+            $regItem = Get-Item -LiteralPath $s.path -ErrorAction Stop
+            if ($regItem.GetValueNames() -contains $s.name) {
+              $exists = $true
+              $val = $regItem.GetValue($s.name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+              $kind = $regItem.GetValueKind($s.name).ToString()
+              if ($kind -eq 'QWord' -and $null -ne $val) { $val = [string]$val }
+            }
+          } catch {
+            $item = Get-ItemProperty -LiteralPath $s.path -Name $s.name -ErrorAction SilentlyContinue
+            if ($null -ne $item) {
+              $exists = $true
+              $val = $item.($s.name)
+              if ($val -is [int64] -or $val -is [uint64]) {
+                $kind = 'QWord'
+                $val = [string]$val
+              }
             }
           }
         }
-      }
-      [PSCustomObject]@{ exists = $exists; value = $val; kind = $kind } | ConvertTo-Json -Depth 4 -Compress
+        [PSCustomObject]@{ key = $s.key; exists = $exists; value = $val; kind = $kind }
+      })
+      $out | ConvertTo-Json -Depth 4 -Compress
       `,
-      { timeoutMs: 6000 }
+      { timeoutMs: 7000 }
     );
     if (!readRes.ok || !readRes.data) {
       return {
@@ -1385,16 +1529,37 @@ export async function applyTweak(
           `Could not safely read current registry value for "${tweak.title}" before applying tweak.`,
       };
     }
+    const readArr = Array.isArray(readRes.data) ? readRes.data : [readRes.data];
+    const readByKey = new Map(readArr.map((r) => [r.key, r]));
+    const primaryRead = readByKey.get('primary');
     if (
-      readRes.data.exists &&
-      (readRes.data.value === null || readRes.data.value === undefined)
+      !primaryRead ||
+      (primaryRead.exists && (primaryRead.value === null || primaryRead.value === undefined))
     ) {
       return {
         ok: false,
         error: `Existing registry value for "${tweak.title}" could not be read reliably; refused to modify without a revertible backup.`,
       };
     }
-    beforeState = readRes.data;
+    beforeState = primaryRead;
+
+    for (let idx = 0; idx < companionOps.length; idx += 1) {
+      const c = companionOps[idx];
+      const cRead = readByKey.get(`c${idx}`);
+      if (!cRead || (cRead.exists && (cRead.value === null || cRead.value === undefined))) {
+        return {
+          ok: false,
+          error: `Existing companion registry value "${c.valueName}" could not be read reliably; refused to modify without a revertible backup.`,
+        };
+      }
+      companionsBefore.push({
+        registryPath: c.registryPath,
+        valueName: c.valueName,
+        exists: Boolean(cRead.exists),
+        value: cRead.exists ? cRead.value : null,
+        kind: cRead.exists ? (cRead.kind || null) : null,
+      });
+    }
   }
   const targetValue =
     explicitValue !== undefined
@@ -1403,32 +1568,28 @@ export async function applyTweak(
         ? tweak.recommendedValue
         : tweak.defaultValue;
 
-  let writeScript;
-  if (targetValue === null) {
-    writeScript = `
-      if (Test-Path -LiteralPath '${p}') {
-        $item = Get-Item -LiteralPath '${p}' -ErrorAction Stop
-        if ($item.GetValueNames() -contains '${v}') {
-          Remove-ItemProperty -LiteralPath '${p}' -Name '${v}' -ErrorAction Stop
-        }
-      }
-      'OK'
-    `;
-  } else {
-    const built = buildRegistryWriteExpression(targetValue, explicitKind);
-    if (!built.ok) {
-      return { ok: false, error: built.error };
-    }
-    writeScript = `
-      $regPath = '${p}'
-      $regName = '${v}'
-      if (-not (Test-Path -LiteralPath $regPath)) {
-        New-Item -Path $regPath -Force -ErrorAction Stop | Out-Null
-      }
-      ${built.expr}
-      'OK'
-    `;
+  const writeBlocks = [];
+  const primaryWrite = buildSingleRegistryWriteBlock(
+    tweak.registryPath,
+    tweak.valueName,
+    targetValue,
+    explicitKind
+  );
+  if (!primaryWrite.ok) return { ok: false, error: primaryWrite.error };
+  writeBlocks.push(primaryWrite.block);
+
+  for (const c of companionOps) {
+    const compWrite = buildSingleRegistryWriteBlock(
+      c.registryPath,
+      c.valueName,
+      c.targetValue,
+      c.explicitKind
+    );
+    if (!compWrite.ok) return { ok: false, error: compWrite.error };
+    writeBlocks.push(compWrite.block);
   }
+
+  const writeScript = `${writeBlocks.join('\n')}\n'OK'`;
 
   const writeRes = await runPowerShell(writeScript, { timeoutMs: 8000 });
   if (!writeRes.ok) {
@@ -1436,18 +1597,35 @@ export async function applyTweak(
   }
 
   if (!skipAudit) {
+    const compNote =
+      companionOps.length > 0
+        ? ` + ${companionOps.map((c) => `${c.valueName}=${c.targetValue === null ? 'unset' : c.targetValue}`).join(', ')}`
+        : '';
     await appendAuditEntry({
       category: 'tweak',
       action: mode === 'recommended' ? 'apply-tweak' : 'reset-tweak',
       target: tweak.id,
-      summary: `${mode === 'recommended' ? 'Applied' : 'Reset'} "${tweak.title}" (${tweak.valueName}: ${beforeState.exists ? beforeState.value : 'unset'} -> ${targetValue === null ? 'unset' : targetValue})`,
+      summary: `${mode === 'recommended' ? 'Applied' : 'Reset'} "${tweak.title}" (${tweak.valueName}: ${beforeState.exists ? beforeState.value : 'unset'} -> ${targetValue === null ? 'unset' : targetValue}${compNote})`,
       before: {
         tweakId: tweak.id,
         exists: Boolean(beforeState.exists),
         value: beforeState.exists ? beforeState.value : null,
         kind: beforeState.exists ? (beforeState.kind || null) : null,
+        ...(companionsBefore.length > 0 ? { companions: companionsBefore } : {}),
       },
-      after: { tweakId: tweak.id, value: targetValue },
+      after: {
+        tweakId: tweak.id,
+        value: targetValue,
+        ...(companionOps.length > 0
+          ? {
+              companions: companionOps.map((c) => ({
+                registryPath: c.registryPath,
+                valueName: c.valueName,
+                value: c.targetValue,
+              })),
+            }
+          : {}),
+      },
       reversible: true,
     });
   }
@@ -1630,6 +1808,9 @@ export async function revertAuditAction(auditId) {
       skipAudit: true,
       explicitValue: entry.before.exists ? entry.before.value : null,
       explicitKind: entry.before.exists ? (entry.before.kind || 'DWord') : undefined,
+      explicitCompanions: Array.isArray(entry.before.companions)
+        ? entry.before.companions
+        : undefined,
     });
   } else if (entry.action === 'set-service-startup' && entry.before?.name && entry.before?.startType) {
     result = await setServiceStartupMode(entry.before.name, entry.before.startType, {

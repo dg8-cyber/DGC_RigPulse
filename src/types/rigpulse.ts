@@ -188,6 +188,17 @@ export interface ThirdPartyServiceItem {
   requiresAdmin: boolean;
 }
 
+export interface CuratedTweakCompanionState {
+  registryPath: string;
+  valueName: string;
+  requiresAdmin: boolean;
+  enforced: boolean;
+  exists: boolean;
+  currentValue: number | null;
+  recommendedValue: number | null;
+  isOptimized: boolean;
+}
+
 export interface CuratedTweak {
   id: string;
   title: string;
@@ -209,6 +220,7 @@ export interface CuratedTweak {
   currentValue: number | null;
   exists: boolean;
   isOptimized: boolean;
+  companionStates?: CuratedTweakCompanionState[];
   supported: boolean;
   unsupportedReason: string | null;
   canApply: boolean;

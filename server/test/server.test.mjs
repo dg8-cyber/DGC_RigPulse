@@ -6,11 +6,13 @@ import path from 'node:path';
 import {
   CURATED_TWEAKS,
   OPTIMIZER_PRESETS,
+  applyTweak,
   classifyStartupImpact,
   deleteCustomProfile,
   enrichStartupItem,
   evaluatePresetSummary,
   evaluateTweakCompatibility,
+  evaluateTweakRegistryState,
   extractStartupExecutablePath,
   getTweaksStatus,
   getWindowsOsInfo,
@@ -2976,5 +2978,77 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     } finally {
       await new Promise((resolve) => srv.server.close(resolve));
     }
+  });
+
+  it('evaluates multi-key Game DVR persistence across AppCaptureEnabled, GameDVR_Enabled, and AllowGameDVR policy', async () => {
+    const gameDvr = CURATED_TWEAKS.find((t) => t.id === 'game-dvr');
+    assert.ok(gameDvr);
+    assert.equal(gameDvr.valueName, 'AppCaptureEnabled');
+    assert.equal(gameDvr.companionValues?.length, 2);
+
+    // If AppCaptureEnabled=0 but GameDVR_Enabled was reset to 1, NOT optimized
+    const halfReset = evaluateTweakRegistryState(
+      gameDvr,
+      { exists: true, value: 0, kind: 'DWord' },
+      new Map([
+        ['game-dvr::c0', { exists: true, value: 1, kind: 'DWord' }],
+        ['game-dvr::c1', { exists: false, value: null, kind: null }],
+      ]),
+      { isAdmin: false }
+    );
+    assert.equal(halfReset.isOptimized, false);
+
+    // Both HKCU keys = 0 is optimized for Standard User (HKLM policy companion not enforced without Admin)
+    const hkcuBothZero = evaluateTweakRegistryState(
+      gameDvr,
+      { exists: true, value: 0, kind: 'DWord' },
+      new Map([
+        ['game-dvr::c0', { exists: true, value: 0, kind: 'DWord' }],
+        ['game-dvr::c1', { exists: false, value: null, kind: null }],
+      ]),
+      { isAdmin: false }
+    );
+    assert.equal(hkcuBothZero.isOptimized, true);
+
+    // When running elevated, HKLM AllowGameDVR=0 is also enforced to prevent Windows 11 resets
+    const adminNeedsPolicy = evaluateTweakRegistryState(
+      gameDvr,
+      { exists: true, value: 0, kind: 'DWord' },
+      new Map([
+        ['game-dvr::c0', { exists: true, value: 0, kind: 'DWord' }],
+        ['game-dvr::c1', { exists: false, value: null, kind: null }],
+      ]),
+      { isAdmin: true }
+    );
+    assert.equal(adminNeedsPolicy.isOptimized, false);
+
+    const adminAllZero = evaluateTweakRegistryState(
+      gameDvr,
+      { exists: true, value: 0, kind: 'DWord' },
+      new Map([
+        ['game-dvr::c0', { exists: true, value: 0, kind: 'DWord' }],
+        ['game-dvr::c1', { exists: true, value: 0, kind: 'DWord' }],
+      ]),
+      { isAdmin: true }
+    );
+    assert.equal(adminAllZero.isOptimized, true);
+
+    // Security: rollback path strictly rejects non-allowlisted companion registry paths
+    const badRollback = await applyTweak('game-dvr', 'default', {
+      skipAudit: true,
+      explicitValue: 1,
+      explicitKind: 'DWord',
+      explicitCompanions: [
+        {
+          registryPath: 'HKCU:\\Software\\Evil\\Injected',
+          valueName: 'Backdoor',
+          exists: true,
+          value: 1,
+          kind: 'DWord',
+        },
+      ],
+    });
+    assert.equal(badRollback.ok, false);
+    assert.match(badRollback.error, /not allowlisted/i);
   });
 });

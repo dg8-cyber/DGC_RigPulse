@@ -1339,6 +1339,24 @@ export function OptimizerView({
                         Target: <strong className="text-ink">{tweak.recommendedLabel}</strong>
                       </span>
                     </div>
+                    {tweak.companionStates && tweak.companionStates.length > 0 && (
+                      <div className="mt-1.5 space-y-0.5 border-t border-border/70 pt-1.5 text-[10.5px] text-ink-muted">
+                        {tweak.companionStates.map((comp) => (
+                          <div
+                            key={`${comp.registryPath}\\${comp.valueName}`}
+                            className="flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <span className="truncate">
+                              + {comp.registryPath}\{comp.valueName}
+                            </span>
+                            <span className="shrink-0 text-ink-secondary numeric-table">
+                              {comp.exists ? String(comp.currentValue) : 'Unset'}
+                              {comp.requiresAdmin && !comp.enforced ? ' (Admin policy)' : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
