@@ -1,8 +1,8 @@
-# Code Signing Policy
+# Build Provenance & Code Signing Policy
 
-This document defines the official code signing policy, privacy guarantee, build provenance, team roles, and CI/CD signing workflow for **DGC_RigPulse** (`https://github.com/dg8-cyber/DGC_RigPulse`), aligned with [SignPath Foundation](https://signpath.org/) open-source code signing requirements.
+This document defines the official build provenance, privacy guarantee, verification workflow, team roles, and Authenticode code signing readiness policy for **DGC_RigPulse** (`https://github.com/dg8-cyber/DGC_RigPulse`).
 
-> Free code signing is intended to be provided by [SignPath.io](https://signpath.io/), using a certificate issued by the [SignPath Foundation](https://signpath.org/) (enrollment in progress; once active, Windows will display **SignPath Foundation** as the verified publisher).
+> **Current Status:** Release binaries are currently **unsigned** (Windows SmartScreen may display an "Unknown publisher" prompt on first run). Every official release is built exclusively on GitHub-hosted `windows-latest` runners from annotated Git tags and published with `SHA256SUMS.txt` plus cryptographically signed **GitHub Artifact Attestations (SLSA Build Provenance)**. Authenticode signing hooks are pre-wired in CI for future activation once the project establishes sufficient community maturity for open-source signing or adopts Microsoft Azure Trusted Signing.
 
 ---
 
@@ -29,13 +29,19 @@ Specifically:
 
 ---
 
-## 3. Build Provenance & Signed Artifacts
+## 3. Build Provenance, Attestations & Artifacts
 
-- **Automated GitHub-Hosted Builds Only:** All signed release binaries are compiled and packaged exclusively on **GitHub-hosted `windows-latest` runners** from annotated Git tags (`v*`) on `main` via [`.github/workflows/release.yml`](../.github/workflows/release.yml) using commit-SHA-pinned GitHub Actions. No binaries built on developer workstations are ever submitted for signing or published as official releases.
-- **Signed Artifacts:**
-  1. `DGC_RigPulse.exe` — Native 64-bit Windows launcher compiled from `launcher/DGC_RigPulseLauncher.cs` via `csc.exe`, signed **before** packaging so both the portable ZIP and Windows Installer contain the signed executable.
-  2. `DGC_RigPulse-v<version>-win-x64-Setup.exe` — Windows installer compiled from `scripts/DGC_RigPulse.iss` via SHA-256 and Authenticode-verified Inno Setup 6 (`ISCC.exe`), signed **before** generating `SHA256SUMS.txt`.
-- **Verification Gate:** CI verifies `Get-AuthenticodeSignature` (`Status == Valid`) on every signed binary returned by SignPath, then generates and verifies `SHA256SUMS.txt` (`sha256sum -c`) prior to publishing the GitHub Release.
+- **Automated GitHub-Hosted Builds Only:** All official release binaries are compiled and packaged exclusively on **GitHub-hosted `windows-latest` runners** from annotated Git tags (`v*`) on `main` via [`.github/workflows/release.yml`](../.github/workflows/release.yml) using commit-SHA-pinned GitHub Actions. No binaries built on developer workstations are ever published as official releases.
+- **Release Artifacts:**
+  1. `DGC_RigPulse.exe` — Native 64-bit Windows launcher compiled from `launcher/DGC_RigPulseLauncher.cs` via `csc.exe` (packaged inside both the portable ZIP and Windows Installer).
+  2. `DGC_RigPulse-v<version>-win-x64-portable.zip` — Self-contained zero-prerequisite portable archive.
+  3. `DGC_RigPulse-v<version>-win-x64-Setup.exe` — Windows installer compiled from `scripts/DGC_RigPulse.iss` via SHA-256 and Authenticode-verified Inno Setup 6 (`ISCC.exe`).
+  4. `SHA256SUMS.txt` — Verified SHA-256 digest manifest covering the published release archives and installer.
+- **SLSA Build Provenance Attestation:** On every tagged release, CI runs `actions/attest-build-provenance` to publish Sigstore/GitHub OIDC SLSA provenance attestations for `DGC_RigPulse.exe`, the portable ZIP, the Windows Installer, and `SHA256SUMS.txt`. Anyone can independently verify a downloaded artifact with the GitHub CLI:
+  ```powershell
+  gh attestation verify DGC_RigPulse-v<version>-win-x64-Setup.exe --repo dg8-cyber/DGC_RigPulse
+  ```
+- **Verification Gate:** CI verifies `SHA256SUMS.txt` (`sha256sum -c`) prior to publishing the GitHub Release, and when Authenticode code signing is enabled, verifies `Get-AuthenticodeSignature` (`Status == Valid`) on every signed binary before regenerating `SHA256SUMS.txt` and attesting provenance.
 
 ---
 
@@ -45,25 +51,26 @@ Specifically:
 | :--- | :--- | :--- |
 | **Author / Committer** | `dg8-cyber` | Writes code, runs verification (`npm run typecheck`, `npm test`), and creates release tags on `main`. |
 | **Reviewer** | `dg8-cyber` | Reviews all code changes and external pull requests before merging to `main` and tagging releases. |
-| **Approver** | `dg8-cyber` | Reviews build provenance and authorizes release signing requests in SignPath. |
+| **Approver** | `dg8-cyber` | Reviews build provenance and authorizes release tags (and signing requests once Authenticode signing is active). |
 
-- **Mandatory MFA:** Multi-Factor Authentication (MFA) is enforced on all GitHub and SignPath accounts holding Committer, Reviewer, or Approver access.
+- **Mandatory MFA:** Multi-Factor Authentication (MFA) is enforced on all GitHub accounts (and any future code signing provider accounts) holding Committer, Reviewer, or Approver access.
 
 ---
 
 ## 5. Compliance, Revocation & Vulnerability Reporting
 
-- Maintainers adhere to the SignPath Foundation Terms of Use and Code of Conduct.
-- If a security issue or compromise affecting a signed release is discovered, maintainers will immediately cooperate with SignPath Foundation to suspend signing and revoke affected certificates if required.
+- If a security issue or compromise affecting a published release is discovered, maintainers will immediately publish a security advisory, pull compromised release assets, and cooperate with any active signing provider to suspend signing and revoke affected certificates if required.
 - Security vulnerabilities are reported privately via GitHub Private Vulnerability Reporting as documented in [`SECURITY.md`](../SECURITY.md).
 
 ---
 
-## 6. Activating SignPath in GitHub Actions
+## 6. Future Authenticode Code Signing Options
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) already includes SHA-pinned `SignPath/github-action-submit-signing-request` steps gated on the repository variable `CODE_SIGNING_PROVIDER`.
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) already includes SHA-pinned `SignPath/github-action-submit-signing-request` steps gated on the repository variable `CODE_SIGNING_PROVIDER`, and `server/lib/updater.mjs` already validates Windows Authenticode signatures (`Get-AuthenticodeSignature`) and blocks signed-to-unsigned downgrade attacks once signed releases are installed.
 
-Once your SignPath Foundation application is approved, configure the following in **Repository Settings → Secrets and variables → Actions**:
+### Option A: SignPath Foundation (Future Re-Application)
+
+If DGC_RigPulse is later approved by SignPath Foundation, configure the following in **Repository Settings → Secrets and variables → Actions**:
 
 ### Secret
 | Name | Value |
@@ -79,6 +86,6 @@ Once your SignPath Foundation application is approved, configure the following i
 | `SIGNPATH_SIGNING_POLICY_SLUG` | Yes | Your SignPath Signing Policy slug (e.g. `release-signing`). |
 | `SIGNPATH_ARTIFACT_CONFIG_SLUG` | Optional | Artifact Configuration slug (omit to use the project's default artifact configuration). |
 
-### Alternative: Microsoft Azure Trusted Signing
+### Option B: Microsoft Azure Trusted Signing
 
 If you prefer a Microsoft-backed commercial certificate (~$9.99/mo, immediate SmartScreen reputation), `scripts/build-release.ps1` supports `-SkipNpmBuild -SkipExeBuild -RequireInstaller` so `DGC_RigPulse.exe` can be signed via `azure/trusted-signing-action` prior to packaging and `Setup.exe` signed prior to generating `SHA256SUMS.txt`.

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-20
+
 ### Added
 - **Browser Cache Cleaner** (`CleanerView`, `server/lib/cleaner.mjs`): Added cache-only cleaning targets under a new **Browsers** filter for Microsoft Edge, Google Chrome, Brave, and Mozilla Firefox. Dynamically discovers profile cache folders (`Cache\Cache_Data`, `Code Cache`, `GPUCache`, `GrShaderCache`, `cache2`, `startupCache`, `shader-cache`) with `LOCALAPPDATA` root and symlink/reparse checks—never touching cookies, sessions, bookmarks, or history.
 - **Laptop Battery Health Inspector** (`HardwareView`, `server/lib/hardware.mjs`): Displays real-time charge level, AC/charging status, Design vs. Full-Charged Capacity (`Wh`), health/wear percentages, cycle count, chemistry, and voltage via `Win32_Battery` and `root\WMI` (`BatteryStaticData`, `BatteryFullChargedCapacity`, `BatteryCycleCount`). Automatically hides on desktop systems without a battery.
@@ -15,10 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Batch Revert All** (`SafetyView`, `server/lib/optimizer.mjs`): Reverts all active reversible RigPulse changes in reverse chronological order with two-step confirmation and per-item failure reporting.
 - **Sanitized System Health Report Exporter** (`SafetyView`, `server/lib/report.mjs`): Exports hardware, SMART health, battery, live telemetry, optimizer state, diagnostics, driver summary, and audit summary as Markdown (download or copy) or JSON, with privacy redaction enabled by default (hostname, IPs, private LAN DNS, MAC addresses, and Windows user paths).
 - **Updater Authenticode Verification** (`server/lib/updater.mjs`): Verifies Windows Authenticode digital signatures (`Get-AuthenticodeSignature`) alongside mandatory `SHA256SUMS.txt` verification for downloaded installers and extracted portable launchers, rejecting tampered/untrusted signatures and blocking signed-to-unsigned downgrade attacks once signed releases are installed.
+- **GitHub Build Provenance Attestations (SLSA)** (`.github/workflows/release.yml`): Added SHA-pinned `actions/attest-build-provenance` (`v4.2.2`) to publish verifiable Sigstore/GitHub OIDC build provenance attestations for `DGC_RigPulse.exe`, Portable ZIP, Windows Setup installer, and `SHA256SUMS.txt` on every tagged release (`gh attestation verify`).
 - **Release Tooling & Templates**: Added `CHANGELOG.md`, structured GitHub issue and pull request templates, and `scripts/bump-version.mjs` (`npm run version:bump`) to keep version metadata synchronized across the repository.
 
 ### Changed
-- **Code Signing Readiness**: Added SignPath Foundation compliant Code Signing Policy (`docs/CODE_SIGNING.md`), README attribution, and SHA-pinned SignPath signing steps gated by `CODE_SIGNING_PROVIDER=signpath` in `.github/workflows/release.yml`.
+- **Build Provenance & Code Signing Readiness**: Documented SLSA build provenance verification (`docs/CODE_SIGNING.md`) alongside pre-wired gated Authenticode signing hooks in `.github/workflows/release.yml` for future code signing activation.
 
 ## [1.0.3] - 2026-12-20
 
@@ -61,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...v1.1.0
 [1.0.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.0...v1.0.1
