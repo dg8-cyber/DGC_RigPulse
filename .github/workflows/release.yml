@@ -37,6 +37,9 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Production Vite build
+        run: npx vite build
+
       - name: Backend unit and security tests
         run: npm test
 
@@ -75,7 +78,7 @@ jobs:
 
       - name: Build portable ZIP, Windows Setup installer, and SHA256SUMS
         shell: powershell
-        run: ./scripts/build-release.ps1 -RequireInstaller
+        run: ./scripts/build-release.ps1 -SkipNpmBuild -RequireInstaller
 
       - name: Upload release artifacts (workflow run)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
