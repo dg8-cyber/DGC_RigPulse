@@ -287,6 +287,7 @@ async function readJsonBody(req) {
 }
 
 export function createRigPulseServer(options = {}) {
+  const distDir = options.distDir ? path.resolve(options.distDir) : DIST_DIR;
   const envToken = process.env.RIGPULSE_SESSION_TOKEN?.trim();
   const sessionToken =
     options.sessionToken ||
@@ -469,7 +470,7 @@ export function createRigPulseServer(options = {}) {
   }
 
   async function serveStatic(reqPath, res) {
-    const resolved = resolveSafeDistPath(DIST_DIR, reqPath);
+    const resolved = resolveSafeDistPath(distDir, reqPath);
     if (!resolved.ok) {
       sendJson(res, resolved.status, { ok: false, error: resolved.error });
       return;
@@ -478,7 +479,7 @@ export function createRigPulseServer(options = {}) {
 
     try {
       const [realDistDir, realFullPath] = await Promise.all([
-        fs.realpath(DIST_DIR),
+        fs.realpath(distDir),
         fs.realpath(fullPath),
       ]);
       if (!isRealPathInside(realDistDir, realFullPath)) {
@@ -513,9 +514,9 @@ export function createRigPulseServer(options = {}) {
     } catch {
       // Fallback to SPA index.html if dist exists (verify realpath stays inside distDir)
       try {
-        const fallbackPath = path.join(DIST_DIR, 'index.html');
+        const fallbackPath = path.join(distDir, 'index.html');
         const [realDistDir, realFallbackPath] = await Promise.all([
-          fs.realpath(DIST_DIR),
+          fs.realpath(distDir),
           fs.realpath(fallbackPath),
         ]);
         if (!isRealPathInside(realDistDir, realFallbackPath)) {

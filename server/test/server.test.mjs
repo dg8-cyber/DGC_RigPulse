@@ -848,10 +848,17 @@ describe('DGC_RigPulse local API security & routes', () => {
     // 4. strictAuth mode disables /api/session, omits token from HTML, and enforces single-use bootstrap nonces
     const strictToken = 'a'.repeat(64);
     const initNonce = 'b'.repeat(64);
+    const tmpDistDir = await fsPromises.mkdtemp(path.join(osMod.tmpdir(), 'rigpulse-dist-test-'));
+    await fsPromises.writeFile(
+      path.join(tmpDistDir, 'index.html'),
+      '<!doctype html><html><body><meta name="rigpulse-token" content="__RIGPULSE_TOKEN__"></body></html>',
+      'utf8'
+    );
     const strictSrv = createRigPulseServer({
       sessionToken: strictToken,
       strictAuth: true,
       bootstrapNonce: initNonce,
+      distDir: tmpDistDir,
     });
     await new Promise((resolve) => strictSrv.server.listen(0, '127.0.0.1', resolve));
     const strictPort = strictSrv.server.address().port;
@@ -864,6 +871,7 @@ describe('DGC_RigPulse local API security & routes', () => {
       assert.ok(htmlRes.headers.get('content-security-policy'), 'Expected CSP header on SPA HTML');
       const htmlText = await htmlRes.text();
       assert.equal(htmlText.includes(strictToken), false);
+      assert.equal(htmlText.includes('__RIGPULSE_TOKEN__'), false);
 
       // First nonce exchange succeeds and returns sessionToken
       const ex1 = await fetch(`http://127.0.0.1:${strictPort}/api/session/exchange`, {
@@ -900,6 +908,7 @@ describe('DGC_RigPulse local API security & routes', () => {
     } finally {
       strictSrv.server.closeAllConnections?.();
       await new Promise((resolve) => strictSrv.server.close(() => resolve()));
+      await fsPromises.rm(tmpDistDir, { recursive: true, force: true }).catch(() => {});
     }
 
     // 5. Protected reverted-ID registry blocks audit rollback replay
