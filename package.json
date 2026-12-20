@@ -36,7 +36,8 @@
     "start": "node server/index.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test server/test/*.test.mjs",
-    "version:bump": "node scripts/bump-version.mjs"
+    "version:bump": "node scripts/bump-version.mjs",
+    "manifests:generate": "node scripts/generate-manifests.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.5",

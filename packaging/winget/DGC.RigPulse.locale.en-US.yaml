@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: DGC.RigPulse
+PackageVersion: 1.1.0
+PackageLocale: en-US
+Publisher: DGC_RigPulse Contributors
+PublisherUrl: https://github.com/dg8-cyber/DGC_RigPulse
+PublisherSupportUrl: https://github.com/dg8-cyber/DGC_RigPulse/issues
+Author: DGC_RigPulse Contributors
+PackageName: DGC_RigPulse
+PackageUrl: https://github.com/dg8-cyber/DGC_RigPulse
+License: MIT
+LicenseUrl: https://github.com/dg8-cyber/DGC_RigPulse/blob/main/LICENSE
+ShortDescription: Transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, and driver health studio.
+Description: >-
+  DGC_RigPulse is a 100% local, zero-telemetry Windows 10/11 system utility featuring live CPU/RAM/GPU/Disk/Network telemetry,
+  deep hardware & NVMe SMART/battery health inspection, a dry-run-first deep & browser cache cleaner, reversible Windows 10/11
+  optimization profiles, scheduled tasks & third-party services auditing, DISM/SFC & network diagnostics, official WHQL/Winget
+  driver health checks, and one-click audit rollback—with zero Ring-0 kernel drivers.
+Moniker: dgc-rigpulse
+Tags:
+  - windows
+  - optimizer
+  - hardware
+  - telemetry
+  - cleaner
+  - drivers
+  - diagnostics
+  - utilities
+ReleaseNotesUrl: https://github.com/dg8-cyber/DGC_RigPulse/releases/tag/v1.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0
