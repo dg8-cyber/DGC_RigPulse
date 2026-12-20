@@ -1,42 +1,84 @@
-# Code Signing Policy & SmartScreen Readiness
+# Code Signing Policy
 
-This document describes the code signing policy, build provenance, and Windows SmartScreen signing workflow for **DGC_RigPulse**.
+This document defines the official code signing policy, privacy guarantee, build provenance, team roles, and CI/CD signing workflow for **DGC_RigPulse** (`https://github.com/dg8-cyber/DGC_RigPulse`), aligned with [SignPath Foundation](https://signpath.org/) open-source code signing requirements.
 
-## 1. Code Signing Policy
-
-- **Public Build Provenance:** Official release binaries are built exclusively from tagged commits on `main` via GitHub Actions ([`.github/workflows/release.yml`](../.github/workflows/release.yml)) using SHA-pinned actions and published to GitHub Releases with a `SHA256SUMS.txt` manifest.
-- **Signed Artifacts:**
-  - `DGC_RigPulse.exe` — Native Windows launcher (compiled from `launcher/DGC_RigPulseLauncher.cs` with `csc.exe`).
-  - `DGC_RigPulse-v<version>-win-x64-Setup.exe` — Windows installer (compiled from `scripts/DGC_RigPulse.iss` via SHA-256 and Authenticode-verified Inno Setup 6).
-  - `runtime\node.exe` — Already Authenticode-signed by the **OpenJS Foundation**; `scripts/build-release.ps1` verifies both its Authenticode signature status (`Valid`) and subject (`O`/`CN` = `OpenJS Foundation` / `Node.js Foundation`) plus SHA-256 equality after copy.
-- **Privacy & Zero-Telemetry Guarantee:** DGC_RigPulse runs 100% locally (`127.0.0.1`), collects zero telemetry, sends no hardware or user identifiers off the machine, and makes outbound network requests only when the user invokes official Windows Update, Winget, vendor links, or the opt-in read-only GitHub Releases update check.
-- **Team Roles:**
-  - **Committers & Reviewers:** Project maintainers (`dg8-cyber`) review and test changes before tagging a release (`npm run typecheck`, `npm test`, secret scan).
-  - **Approvers:** Release signing approvals are restricted to repository owners via protected GitHub Actions environments.
-- **Vulnerability Handling:** Reported through GitHub Private Vulnerability Reporting as documented in [`SECURITY.md`](../SECURITY.md).
+> Free code signing is intended to be provided by [SignPath.io](https://signpath.io/), using a certificate issued by the [SignPath Foundation](https://signpath.org/) (enrollment in progress; once active, Windows will display **SignPath Foundation** as the verified publisher).
 
 ---
 
-## 2. Eliminating Windows SmartScreen Warnings
+## 1. Privacy Policy
 
-Until an Authenticode certificate is connected to `.github/workflows/release.yml`, Windows SmartScreen may display an *"Unknown publisher"* warning on downloaded binaries. Two practical signing paths fit this repository:
+**This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.**
 
-### Option A — SignPath Foundation (Free for Public Open Source)
+Specifically:
+- DGC_RigPulse binds strictly to loopback (`127.0.0.1`), collects zero telemetry, assigns no machine or user identifiers, and transmits no hardware inventory, diagnostics, or audit history off the local machine.
+- Outbound network requests occur **only** when explicitly initiated or opted in by the user:
+  - Clicking **Check for Updates** or keeping the opt-in *"Check GitHub Releases automatically on launch"* toggle enabled (read-only HTTPS request to `api.github.com` for release metadata; can be disabled in **Safety & Updates** for fully offline/air-gapped operation).
+  - Running official Microsoft **Windows Update (WHQL)** scans via Windows' built-in `Microsoft.Update.Session` COM API.
+  - Running official Microsoft **Winget** upgrade/install/uninstall actions.
+  - Clicking **Run Live Probe** in Network Diagnostics (user-initiated LAN gateway / public DNS latency checks).
+  - Opening official hardware vendor support URLs in the user's browser.
 
-Because `DGC_RigPulse` is a public, MIT-licensed open-source project:
+---
 
-1. Apply at [signpath.org](https://signpath.org/) referencing this repository, [`SECURITY.md`](../SECURITY.md), and this policy (`docs/CODE_SIGNING.md`).
-2. Configure a protected GitHub Environment (e.g. `release-signing`) with the SignPath organization ID, project slug, and signing policy secrets.
-3. Add a SignPath signing step in `.github/workflows/release.yml` to sign `DGC_RigPulse.exe` before packaging and `DGC_RigPulse-v*-win-x64-Setup.exe` before generating `SHA256SUMS.txt`.
+## 2. Open-Source Eligibility & Software Integrity
 
-### Option B — Microsoft Azure Trusted Signing (Immediate SmartScreen Reputation)
+- **OSI-Approved License:** DGC_RigPulse is licensed exclusively under the **MIT License** ([`LICENSE`](../LICENSE)) with no commercial dual-licensing and no proprietary or closed-source components.
+- **No Malware / No Ring-0 Drivers:** DGC_RigPulse contains zero malware, adware, spyware, or potentially unwanted programs (PUPs), and intentionally installs zero kernel-mode (`Ring-0`) drivers.
+- **Third-Party Runtime:** Self-contained releases bundle the unmodified, official MIT-licensed Node.js x64 runtime (`runtime\node.exe`), whose Authenticode signature (`OpenJS Foundation` / `Node.js Foundation`) and SHA-256 digest are verified during build, alongside `runtime\NODEJS-LICENSE.txt`.
 
-Azure Trusted Signing signs with a Microsoft-backed certificate that receives immediate SmartScreen trust:
+---
 
-1. Create an Azure Trusted Signing account and Certificate Profile, and grant your GitHub repository OIDC federated access (`id-token: write`).
-2. In `.github/workflows/release.yml`, split packaging into two steps using `scripts/build-release.ps1`'s `-SkipExeBuild` switch:
-   1. Run `npm run build:exe` to produce `dist/` and `DGC_RigPulse.exe`.
-   2. Sign `DGC_RigPulse.exe` with `azure/trusted-signing-action` (SHA-256 digest + RFC 3161 timestamp `http://timestamp.acs.microsoft.com`).
-   3. Run `./scripts/build-release.ps1 -SkipNpmBuild -SkipExeBuild -RequireInstaller` so the **signed** `DGC_RigPulse.exe` is embedded inside both the portable ZIP and `Setup.exe`.
-   4. Sign `release/DGC_RigPulse-v*-win-x64-Setup.exe` with `azure/trusted-signing-action`.
-   5. Regenerate `release/SHA256SUMS.txt` over the final signed `.zip` and `.exe` artifacts before publishing.
+## 3. Build Provenance & Signed Artifacts
+
+- **Automated GitHub-Hosted Builds Only:** All signed release binaries are compiled and packaged exclusively on **GitHub-hosted `windows-latest` runners** from annotated Git tags (`v*`) on `main` via [`.github/workflows/release.yml`](../.github/workflows/release.yml) using commit-SHA-pinned GitHub Actions. No binaries built on developer workstations are ever submitted for signing or published as official releases.
+- **Signed Artifacts:**
+  1. `DGC_RigPulse.exe` — Native 64-bit Windows launcher compiled from `launcher/DGC_RigPulseLauncher.cs` via `csc.exe`, signed **before** packaging so both the portable ZIP and Windows Installer contain the signed executable.
+  2. `DGC_RigPulse-v<version>-win-x64-Setup.exe` — Windows installer compiled from `scripts/DGC_RigPulse.iss` via SHA-256 and Authenticode-verified Inno Setup 6 (`ISCC.exe`), signed **before** generating `SHA256SUMS.txt`.
+- **Verification Gate:** CI verifies `Get-AuthenticodeSignature` (`Status == Valid`) on every signed binary returned by SignPath, then generates and verifies `SHA256SUMS.txt` (`sha256sum -c`) prior to publishing the GitHub Release.
+
+---
+
+## 4. Team Roles & Multi-Factor Authentication (MFA)
+
+| Role | Maintainer(s) | Responsibility |
+| :--- | :--- | :--- |
+| **Author / Committer** | `dg8-cyber` | Writes code, runs verification (`npm run typecheck`, `npm test`), and creates release tags on `main`. |
+| **Reviewer** | `dg8-cyber` | Reviews all code changes and external pull requests before merging to `main` and tagging releases. |
+| **Approver** | `dg8-cyber` | Reviews build provenance and authorizes release signing requests in SignPath. |
+
+- **Mandatory MFA:** Multi-Factor Authentication (MFA) is enforced on all GitHub and SignPath accounts holding Committer, Reviewer, or Approver access.
+
+---
+
+## 5. Compliance, Revocation & Vulnerability Reporting
+
+- Maintainers adhere to the SignPath Foundation Terms of Use and Code of Conduct.
+- If a security issue or compromise affecting a signed release is discovered, maintainers will immediately cooperate with SignPath Foundation to suspend signing and revoke affected certificates if required.
+- Security vulnerabilities are reported privately via GitHub Private Vulnerability Reporting as documented in [`SECURITY.md`](../SECURITY.md).
+
+---
+
+## 6. Activating SignPath in GitHub Actions
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) already includes SHA-pinned `SignPath/github-action-submit-signing-request` steps gated on the repository variable `CODE_SIGNING_PROVIDER`.
+
+Once your SignPath Foundation application is approved, configure the following in **Repository Settings → Secrets and variables → Actions**:
+
+### Secret
+| Name | Value |
+| :--- | :--- |
+| `SIGNPATH_API_TOKEN` | CI user API token generated in SignPath.io |
+
+### Repository Variables
+| Name | Required | Example / Description |
+| :--- | :--- | :--- |
+| `CODE_SIGNING_PROVIDER` | Yes | Set to `signpath` to enable automated Authenticode signing on `v*` tag releases (or `workflow_dispatch` with `sign=true`). |
+| `SIGNPATH_ORGANIZATION_ID` | Yes | Your SignPath Organization ID (UUID). |
+| `SIGNPATH_PROJECT_SLUG` | Yes | Your SignPath Project slug (e.g. `dgc-rigpulse`). |
+| `SIGNPATH_SIGNING_POLICY_SLUG` | Yes | Your SignPath Signing Policy slug (e.g. `release-signing`). |
+| `SIGNPATH_ARTIFACT_CONFIG_SLUG` | Optional | Artifact Configuration slug (omit to use the project's default artifact configuration). |
+
+### Alternative: Microsoft Azure Trusted Signing
+
+If you prefer a Microsoft-backed commercial certificate (~$9.99/mo, immediate SmartScreen reputation), `scripts/build-release.ps1` supports `-SkipNpmBuild -SkipExeBuild -RequireInstaller` so `DGC_RigPulse.exe` can be signed via `azure/trusted-signing-action` prior to packaging and `Setup.exe` signed prior to generating `SHA256SUMS.txt`.

@@ -5,6 +5,12 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      sign:
+        description: 'Submit binaries to SignPath for Authenticode signing (requires CODE_SIGNING_PROVIDER=signpath)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +27,38 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
+
+      - name: Resolve code signing mode
+        id: signing-config
+        shell: powershell
+        env:
+          CODE_SIGNING_PROVIDER: ${{ vars.CODE_SIGNING_PROVIDER }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          DISPATCH_SIGN: ${{ inputs.sign == true }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $provider = ([string]$env:CODE_SIGNING_PROVIDER).Trim().ToLowerInvariant()
+          $shouldSign = ($provider -eq 'signpath') -and (($env:IS_TAG_RELEASE -eq 'true') -or ($env:DISPATCH_SIGN -eq 'true'))
+          if ($shouldSign) {
+            if ($env:HAS_SIGNPATH_TOKEN -ne 'true') {
+              throw 'CODE_SIGNING_PROVIDER=signpath is set, but SIGNPATH_API_TOKEN secret is missing.'
+            }
+            foreach ($name in @('SIGNPATH_ORGANIZATION_ID', 'SIGNPATH_PROJECT_SLUG', 'SIGNPATH_SIGNING_POLICY_SLUG')) {
+              $val = [Environment]::GetEnvironmentVariable($name)
+              if ([string]::IsNullOrWhiteSpace($val)) {
+                throw "CODE_SIGNING_PROVIDER=signpath is set, but repository variable $name is missing."
+              }
+            }
+            Write-Output 'Code signing enabled: SignPath Foundation'
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'signpath=true'
+          } else {
+            Write-Output "Code signing skipped (provider='$provider', tag=$($env:IS_TAG_RELEASE), dispatchSign=$($env:DISPATCH_SIGN))"
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'signpath=false'
+          }
 
       - name: Install dependencies
         run: npm ci
@@ -76,9 +114,101 @@ jobs:
           }
           Write-Output "Verified and installed Inno Setup 6 at $iscc"
 
+      - name: Compile native Windows launcher (DGC_RigPulse.exe)
+        shell: powershell
+        run: ./scripts/build-exe.ps1
+
+      - name: Upload unsigned launcher for SignPath
+        if: steps.signing-config.outputs.signpath == 'true'
+        id: upload-unsigned-launcher
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-launcher
+          path: DGC_RigPulse.exe
+          retention-days: 1
+
+      - name: Sign native launcher via SignPath
+        if: steps.signing-config.outputs.signpath == 'true'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-launcher.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ./signed-launcher
+
+      - name: Verify and stage signed launcher
+        if: steps.signing-config.outputs.signpath == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signedExe = Get-ChildItem -Path './signed-launcher' -Recurse -File -Filter 'DGC_RigPulse.exe' | Select-Object -First 1
+          if (-not $signedExe) {
+            throw 'Signed DGC_RigPulse.exe was not found in ./signed-launcher.'
+          }
+          $sig = Get-AuthenticodeSignature -FilePath $signedExe.FullName
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed DGC_RigPulse.exe Authenticode signature invalid: $($sig.Status)"
+          }
+          Write-Output "Verified signed DGC_RigPulse.exe (Signer: $($sig.SignerCertificate.Subject))"
+          Copy-Item -LiteralPath $signedExe.FullName -Destination './DGC_RigPulse.exe' -Force
+          Remove-Item -Path './signed-launcher' -Recurse -Force
+
       - name: Build portable ZIP, Windows Setup installer, and SHA256SUMS
         shell: powershell
-        run: ./scripts/build-release.ps1 -SkipNpmBuild -RequireInstaller
+        run: ./scripts/build-release.ps1 -SkipNpmBuild -SkipExeBuild -RequireInstaller
+
+      - name: Upload unsigned installer for SignPath
+        if: steps.signing-config.outputs.signpath == 'true'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-installer
+          path: release/DGC_RigPulse-v*-win-x64-Setup.exe
+          retention-days: 1
+
+      - name: Sign Windows Setup installer via SignPath
+        if: steps.signing-config.outputs.signpath == 'true'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ./signed-installer
+
+      - name: Verify signed installer and regenerate SHA256SUMS
+        if: steps.signing-config.outputs.signpath == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signedSetup = Get-ChildItem -Path './signed-installer' -Recurse -File -Filter 'DGC_RigPulse-v*-win-x64-Setup.exe' | Select-Object -First 1
+          if (-not $signedSetup) {
+            throw 'Signed Setup.exe was not found in ./signed-installer.'
+          }
+          $sig = Get-AuthenticodeSignature -FilePath $signedSetup.FullName
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed Setup.exe Authenticode signature invalid: $($sig.Status)"
+          }
+          Write-Output "Verified signed $($signedSetup.Name) (Signer: $($sig.SignerCertificate.Subject))"
+          Copy-Item -LiteralPath $signedSetup.FullName -Destination (Join-Path 'release' $signedSetup.Name) -Force
+          Remove-Item -Path './signed-installer' -Recurse -Force
+
+          $artifacts = Get-ChildItem -Path 'release' -File | Where-Object { $_.Extension -in @('.zip', '.exe') } | Sort-Object Name
+          $hashLines = foreach ($f in $artifacts) {
+            $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllText((Join-Path 'release' 'SHA256SUMS.txt'), ($hashLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          Write-Output 'Regenerated release/SHA256SUMS.txt over signed artifacts.'
 
       - name: Upload release artifacts (workflow run)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
