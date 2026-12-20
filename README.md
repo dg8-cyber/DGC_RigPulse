@@ -52,7 +52,7 @@ Download the latest release from **GitHub Releases** (no Node.js or Git required
 - **Portable ZIP:** `DGC_RigPulse-v1.0.3-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
 - Verify downloads against `SHA256SUMS.txt`.
 
-> **Note on Windows SmartScreen & Code Signing:** Until Authenticode code signing is active on public releases (see our [Code Signing Policy](docs/CODE_SIGNING.md)), Windows SmartScreen may show an "Unknown publisher" prompt on first run of downloaded binaries. You can inspect the source and build locally in ~10 seconds using Option B below.
+> **Note on Windows SmartScreen & Code Signing:** Free open-source Windows code signing is being enrolled through [SignPath.io](https://signpath.io/), using a certificate issued by the [SignPath Foundation](https://signpath.org/) (see our [Code Signing Policy](docs/CODE_SIGNING.md)). Until enrollment completes, Windows SmartScreen may show an "Unknown publisher" prompt on first run of downloaded binaries. You can inspect the source and build locally in ~10 seconds using Option B below.
 
 ### Option B — Build From Source
 
