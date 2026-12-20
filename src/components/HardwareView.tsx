@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BatteryCharging,
   Check,
   CircuitBoard,
   Copy,
@@ -33,6 +34,18 @@ function formatPowerOnHours(hours: number | null): { primary: string; sub: strin
   return { primary, sub: `${(hours / (24 * 365)).toFixed(1)} yr` };
 }
 
+function formatWh(mwh: number | null): string {
+  if (mwh === null || !Number.isFinite(mwh) || mwh <= 0) return '—';
+  return `${(mwh / 1000).toFixed(1)} Wh`;
+}
+
+function formatMinutes(minutes: number | null): string {
+  if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) return '—';
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
 function buildSpecSheet(hw: HardwareInventory): string {
   const gpuLines = hw.gpus
     .map(
@@ -61,6 +74,17 @@ function buildSpecSheet(hw: HardwareInventory): string {
 
   const dimmSuffix =
     hw.memory.modules.length > 0 ? ` (${hw.memory.modules.length} DIMMs)` : '';
+  const batteryLines = (hw.batteries ?? [])
+    .map((b) => {
+      const bits: string[] = [];
+      if (b.healthPct !== null) bits.push(`${b.healthPct}% health`);
+      if (b.fullChargedCapacityMwh !== null && b.designCapacityMwh !== null) {
+        bits.push(`${formatWh(b.fullChargedCapacityMwh)} / ${formatWh(b.designCapacityMwh)}`);
+      }
+      if (b.cycleCount !== null) bits.push(`${b.cycleCount} cycles`);
+      return `- **Battery:** ${b.name}${bits.length > 0 ? ` (${bits.join(', ')})` : ''}`;
+    })
+    .join('\n');
 
   return [
     `### PC Specifications`,
@@ -69,6 +93,7 @@ function buildSpecSheet(hw: HardwareInventory): string {
     `- **Memory:** ${formatBytes(hw.memory.totalInstalledBytes, 0)} ${memType}${speed ? ` @ ${speed} MT/s` : ''}${dimmSuffix}`,
     `- **Motherboard:** ${board || 'Unknown'}${hw.motherboard.biosVersion ? ` (BIOS ${hw.motherboard.biosVersion})` : ''}`,
     storageLines,
+    batteryLines,
     `- **OS:** ${hw.os.caption || 'Windows'}${hw.os.build ? ` (Build ${hw.os.build})` : ''}`,
   ]
     .filter(Boolean)
@@ -594,6 +619,138 @@ export function HardwareView() {
               })}
             </div>
           </section>
+
+          {/* Laptop Battery Health (Auto-hidden on desktops without a battery) */}
+          {state.data.batteries && state.data.batteries.length > 0 && (
+            <section className="surface-card-crafted rounded-[20px] p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BatteryCharging size={16} className="text-ink-muted" />
+                  <h2 className="font-display text-base font-bold text-ink">
+                    Battery Health &amp; Power ({state.data.batteries.length})
+                  </h2>
+                </div>
+                <span className="font-mono text-xs text-ink-muted numeric-table">
+                  WMI BatteryStaticData · Zero Ring-0
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {state.data.batteries.map((bat, idx) => {
+                  const healthBarClass =
+                    bat.healthStatus === 'degraded'
+                      ? 'bg-coral-accent'
+                      : bat.healthStatus === 'fair'
+                        ? 'bg-amber-accent'
+                        : 'bg-emerald-accent';
+                  const statusBadgeClass = bat.isCharging
+                    ? 'bg-emerald-accent text-white dark:text-anchor'
+                    : bat.isPluggedIn
+                      ? 'bg-anchor text-on-anchor dark:bg-elevated dark:text-ink'
+                      : 'bg-amber-accent text-white dark:text-anchor';
+
+                  return (
+                    <div
+                      key={`${bat.name}-${idx}`}
+                      className="flex flex-col gap-3.5 rounded-2xl border border-border bg-elevated p-4 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-display text-sm font-bold text-ink">
+                            {bat.name}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-ink-muted">
+                            {bat.manufacturer && <span>{bat.manufacturer}</span>}
+                            {bat.chemistryLabel && <span>{bat.chemistryLabel}</span>}
+                            {bat.voltageMv !== null && (
+                              <span className="numeric-table">
+                                {(bat.voltageMv / 1000).toFixed(2)} V
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span
+                          className={cn(
+                            'shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            statusBadgeClass
+                          )}
+                        >
+                          {bat.statusLabel}
+                        </span>
+                      </div>
+
+                      {bat.healthPct !== null && (
+                        <div>
+                          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-ink-muted">Battery Health Capacity</span>
+                            <span className="font-mono font-semibold text-ink numeric-table">
+                              {bat.healthPct}%{' '}
+                              {bat.wearPct !== null && (
+                                <span className="font-normal text-ink-muted">
+                                  ({bat.wearPct}% wear)
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-sunken">
+                            <div
+                              className={cn('h-full rounded-full transition-all', healthBarClass)}
+                              style={{ width: `${bat.healthPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                          <div className="text-[10.5px] text-ink-muted">Charge</div>
+                          <div className="mt-0.5 font-mono text-sm font-bold text-ink numeric-table">
+                            {bat.chargePct !== null ? `${bat.chargePct}%` : '—'}
+                          </div>
+                          {bat.estimatedRunTimeMin !== null && (
+                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted numeric-table">
+                              ~{formatMinutes(bat.estimatedRunTimeMin)} left
+                            </div>
+                          )}
+                        </div>
+                        <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                          <div className="text-[10.5px] text-ink-muted">Full Charge</div>
+                          <div className="mt-0.5 font-mono text-sm font-bold text-ink numeric-table">
+                            {formatWh(bat.fullChargedCapacityMwh)}
+                          </div>
+                          {bat.fullChargedCapacityMwh !== null && (
+                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted numeric-table">
+                              {bat.fullChargedCapacityMwh.toLocaleString()} mWh
+                            </div>
+                          )}
+                        </div>
+                        <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                          <div className="text-[10.5px] text-ink-muted">Design Cap</div>
+                          <div className="mt-0.5 font-mono text-sm font-bold text-ink numeric-table">
+                            {formatWh(bat.designCapacityMwh)}
+                          </div>
+                          {bat.designCapacityMwh !== null && (
+                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted numeric-table">
+                              {bat.designCapacityMwh.toLocaleString()} mWh
+                            </div>
+                          )}
+                        </div>
+                        <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                          <div className="text-[10.5px] text-ink-muted">Cycle Count</div>
+                          <div className="mt-0.5 font-mono text-sm font-bold text-ink numeric-table">
+                            {bat.cycleCount !== null ? bat.cycleCount.toLocaleString() : '—'}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                            {bat.cycleCount !== null ? 'Logged cycles' : 'Unavailable'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Memory Modules + Physical Network Adapters */}
           <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">

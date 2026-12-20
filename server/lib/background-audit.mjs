@@ -1,0 +1,476 @@
+import { checkIsAdmin, escapePsSingleQuoted, runPowerShell, runPowerShellJson } from './ps.mjs';
+import { appendAuditEntry } from './audit-store.mjs';
+
+const VALID_START_TYPES = new Set(['Automatic', 'Manual', 'Disabled']);
+const SERVICE_NAME_RE = /^[a-zA-Z0-9._\- ]{1,128}$/;
+const TASK_NAME_RE = /^[^\r\n\0*?<>|]{1,180}$/;
+const TASK_PATH_RE = /^\\(?:[^\r\n\0*?<>|]+\\)*$/;
+
+const PROTECTED_SERVICE_NAMES = new Set([
+  'appinfo',
+  'audioendpointbuilder',
+  'audiosrv',
+  'bfe',
+  'bits',
+  'brokerinfrastructure',
+  'bthserv',
+  'coremessagingregistrar',
+  'cryptsvc',
+  'dcomlaunch',
+  'deviceinstall',
+  'dhcp',
+  'dnscache',
+  'dsmsvc',
+  'eventlog',
+  'gpsvc',
+  'keyiso',
+  'lanmanserver',
+  'lanmanworkstation',
+  'lsm',
+  'mdcorewk',
+  'mpssvc',
+  'msdtc',
+  'netprofm',
+  'nlasvc',
+  'nsi',
+  'plugplay',
+  'power',
+  'profsvc',
+  'rpcss',
+  'samss',
+  'schedule',
+  'securityhealthservice',
+  'sense',
+  'spooler',
+  'staterepository',
+  'swprv',
+  'sysmain',
+  'systemeventsbroker',
+  'termservice',
+  'trustedinstaller',
+  'umrdpservice',
+  'usermanager',
+  'vaultsvc',
+  'vds',
+  'vss',
+  'w32time',
+  'wdnisdrv',
+  'wdnissvc',
+  'windefend',
+  'winmgmt',
+  'winrm',
+  'wlansvc',
+  'wscsvc',
+  'wsearch',
+  'wuauserv',
+]);
+
+const WINDOWS_SYSTEM_PATH_RE =
+  /^(?:"?)(?:[a-z]:\\windows\\(?:system32|syswow64|winsxs|servicing|systemapps)|%systemroot%\\(?:system32|syswow64)|\\systemroot\\system32|system32\\)/i;
+
+const inFlightServices = new Set();
+const inFlightTasks = new Set();
+
+export function normalizeServiceStartType(rawMode) {
+  const s = String(rawMode || '').trim().toLowerCase();
+  if (s === 'auto' || s === 'automatic') return 'Automatic';
+  if (s === 'manual' || s === 'demand') return 'Manual';
+  if (s === 'disabled') return 'Disabled';
+  return 'Manual';
+}
+
+export function isProtectedWindowsService(service) {
+  const name = String(service?.name || '').trim().toLowerCase();
+  if (!name || !SERVICE_NAME_RE.test(service?.name || '')) return true;
+  if (PROTECTED_SERVICE_NAMES.has(name)) return true;
+  // Exclude per-user Windows template services (e.g., CDPUserSvc_12ab3)
+  if (/^[a-z0-9]+_[0-9a-f]{4,}$/i.test(name)) return true;
+
+  const pathName = String(service?.pathName || '').trim();
+  if (!pathName) return true;
+  if (WINDOWS_SYSTEM_PATH_RE.test(pathName)) return true;
+  if (/svchost\.exe/i.test(pathName)) return true;
+
+  const company = String(service?.company || '').trim();
+  if (/^microsoft\b/i.test(company)) return true;
+
+  return false;
+}
+
+export function isProtectedScheduledTask(taskPath, taskName) {
+  const p = String(taskPath || '').trim();
+  const n = String(taskName || '').trim();
+  if (!p || !n) return true;
+  if (!TASK_PATH_RE.test(p) || !TASK_NAME_RE.test(n)) return true;
+  if (p.includes('..') || n.includes('..') || n.includes('\\') || n.includes('/')) return true;
+  const lowerPath = p.toLowerCase();
+  if (lowerPath === '\\microsoft\\' || lowerPath.startsWith('\\microsoft\\')) return true;
+  if (lowerPath.startsWith('\\windows\\')) return true;
+  if (lowerPath === '\\softlanding\\' || lowerPath.startsWith('\\softlanding\\')) return true;
+  const lowerName = n.toLowerCase();
+  if (lowerName.startsWith('microsoft') || lowerName.startsWith('windows defender')) return true;
+  return false;
+}
+
+export async function getThirdPartyServices() {
+  const isAdmin = await checkIsAdmin();
+  const res = await runPowerShellJson(
+    `
+    $svcs = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | ForEach-Object {
+      $pn = if ($_.PathName) { ([string]$_.PathName).Trim() } else { '' }
+      if (-not $pn) { return }
+      if ($pn -match '(?i)(?:svchost\\.exe|^(?:"?)(?:[a-z]:\\\\windows\\\\(?:system32|syswow64|winsxs|servicing|systemapps)|%systemroot%\\\\(?:system32|syswow64)|\\\\systemroot\\\\system32|system32\\\\))') {
+        return
+      }
+      $exePath = $null
+      if ($pn -match '^"([^"]+\\.exe)"') { $exePath = $Matches[1] }
+      elseif ($pn -match '^([^\\s]+\\.exe)') { $exePath = $Matches[1] }
+      $company = $null
+      if ($exePath -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+        try {
+          $vi = (Get-Item -LiteralPath $exePath -ErrorAction Stop).VersionInfo
+          if ($vi -and $vi.CompanyName) { $company = ([string]$vi.CompanyName).Trim() }
+        } catch {}
+      }
+      [PSCustomObject]@{
+        name = [string]$_.Name
+        displayName = if ($_.DisplayName) { [string]$_.DisplayName } else { [string]$_.Name }
+        state = if ($_.State) { [string]$_.State } else { 'Unknown' }
+        startMode = if ($_.StartMode) { [string]$_.StartMode } else { 'Manual' }
+        pathName = $pn
+        company = $company
+        description = if ($_.Description) { ([string]$_.Description).Trim().Substring(0, [Math]::Min(220, ([string]$_.Description).Trim().Length)) } else { $null }
+      }
+    })
+    @{ items = $svcs } | ConvertTo-Json -Depth 4 -Compress
+    `,
+    { timeoutMs: 15000 }
+  );
+
+  if (!res.ok) {
+    return { ok: false, error: res.error || 'Failed to inspect third-party Windows services.' };
+  }
+
+  const raw = Array.isArray(res.data?.items)
+    ? res.data.items
+    : res.data?.items
+      ? [res.data.items]
+      : [];
+
+  const services = raw
+    .filter((s) => s && typeof s === 'object' && !isProtectedWindowsService(s))
+    .map((s) => ({
+      name: String(s.name).trim(),
+      displayName: String(s.displayName || s.name).trim(),
+      state: String(s.state || 'Unknown'),
+      startType: normalizeServiceStartType(s.startMode),
+      pathName: String(s.pathName || ''),
+      company: typeof s.company === 'string' && s.company.trim() ? s.company.trim() : null,
+      description:
+        typeof s.description === 'string' && s.description.trim() ? s.description.trim() : null,
+      requiresAdmin: true,
+    }))
+    .sort((a, b) => {
+      const rank = (s) => (s.startType === 'Automatic' ? 0 : s.startType === 'Manual' ? 1 : 2);
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return a.displayName.localeCompare(b.displayName);
+    });
+
+  return {
+    ok: true,
+    isAdmin,
+    scannedAt: new Date().toISOString(),
+    services,
+  };
+}
+
+export async function setServiceStartupMode(serviceName, targetStartType, { skipAudit = false } = {}) {
+  const name = typeof serviceName === 'string' ? serviceName.trim() : '';
+  const startType = typeof targetStartType === 'string' ? targetStartType.trim() : '';
+
+  if (!name || !SERVICE_NAME_RE.test(name)) {
+    return { ok: false, error: 'Invalid Windows service name.' };
+  }
+  if (!VALID_START_TYPES.has(startType)) {
+    return { ok: false, error: 'Start type must be Automatic, Manual, or Disabled.' };
+  }
+
+  const lockKey = name.toLowerCase();
+  if (inFlightServices.has(lockKey)) {
+    return { ok: false, error: `Service "${name}" is already being updated.` };
+  }
+  inFlightServices.add(lockKey);
+
+  try {
+    const isAdmin = await checkIsAdmin();
+    if (!isAdmin) {
+      return {
+        ok: false,
+        error: 'Changing Windows service startup modes requires Administrator privileges.',
+      };
+    }
+
+    const safeName = escapePsSingleQuoted(name);
+    const inspectRes = await runPowerShellJson(
+      `
+      $svc = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '${safeName}' } | Select-Object -First 1
+      if (-not $svc) {
+        [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
+        exit 0
+      }
+      $pn = if ($svc.PathName) { ([string]$svc.PathName).Trim() } else { '' }
+      $exePath = $null
+      if ($pn -match '^"([^"]+\\.exe)"') { $exePath = $Matches[1] }
+      elseif ($pn -match '^([^\\s]+\\.exe)') { $exePath = $Matches[1] }
+      $company = $null
+      if ($exePath -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+        try {
+          $vi = (Get-Item -LiteralPath $exePath -ErrorAction Stop).VersionInfo
+          if ($vi -and $vi.CompanyName) { $company = ([string]$vi.CompanyName).Trim() }
+        } catch {}
+      }
+      [PSCustomObject]@{
+        found = $true
+        name = [string]$svc.Name
+        displayName = if ($svc.DisplayName) { [string]$svc.DisplayName } else { [string]$svc.Name }
+        startMode = [string]$svc.StartMode
+        pathName = $pn
+        company = $company
+      } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 8000 }
+    );
+
+    if (!inspectRes.ok || !inspectRes.data) {
+      return { ok: false, error: inspectRes.error || `Could not inspect service "${name}".` };
+    }
+    if (!inspectRes.data.found) {
+      return { ok: false, error: `Windows service "${name}" was not found.` };
+    }
+    if (isProtectedWindowsService(inspectRes.data)) {
+      return {
+        ok: false,
+        error: `Refused to modify "${name}": core Windows and Microsoft services are protected.`,
+      };
+    }
+
+    const beforeStartType = normalizeServiceStartType(inspectRes.data.startMode);
+    if (beforeStartType === startType) {
+      return { ok: true, name, startType, unchanged: true };
+    }
+
+    const setRes = await runPowerShell(
+      `Set-Service -Name '${safeName}' -StartupType '${startType}' -ErrorAction Stop; 'OK'`,
+      { timeoutMs: 10000 }
+    );
+    if (!setRes.ok) {
+      return {
+        ok: false,
+        error: setRes.stderr || `Failed to update startup type for "${name}".`,
+      };
+    }
+
+    if (!skipAudit) {
+      await appendAuditEntry({
+        category: 'service',
+        action: 'set-service-startup',
+        target: inspectRes.data.name,
+        summary: `Changed service "${inspectRes.data.displayName}" startup: ${beforeStartType} -> ${startType}`,
+        before: { name: inspectRes.data.name, startType: beforeStartType },
+        after: { name: inspectRes.data.name, startType },
+        reversible: true,
+      });
+    }
+
+    return { ok: true, name: inspectRes.data.name, startType, beforeStartType };
+  } finally {
+    inFlightServices.delete(lockKey);
+  }
+}
+
+export async function getThirdPartyScheduledTasks() {
+  const isAdmin = await checkIsAdmin();
+  const res = await runPowerShellJson(
+    `
+    $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+      $_.TaskPath -and ($_.TaskPath -notlike '\\Microsoft\\*') -and ($_.TaskPath -notlike '\\Windows\\*') -and ($_.TaskPath -notlike '\\SoftLanding\\*')
+    } | ForEach-Object {
+      $actionSummary = ''
+      try {
+        $execAction = @($_.Actions | Where-Object { $_.Execute }) | Select-Object -First 1
+        if ($execAction) {
+          $actionSummary = ([string]$execAction.Execute).Trim()
+          if ($execAction.Arguments) {
+            $actionSummary = "$actionSummary $([string]$execAction.Arguments)".Trim()
+          }
+        }
+      } catch {}
+      $lastRun = $null
+      $nextRun = $null
+      try {
+        $info = Get-ScheduledTaskInfo -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction Stop
+        if ($info.LastRunTime -and $info.LastRunTime.Year -gt 1999) {
+          $lastRun = $info.LastRunTime.ToUniversalTime().ToString('o')
+        }
+        if ($info.NextRunTime -and $info.NextRunTime.Year -gt 1999) {
+          $nextRun = $info.NextRunTime.ToUniversalTime().ToString('o')
+        }
+      } catch {}
+      $desc = if ($_.Description) { ([string]$_.Description).Trim() } else { $null }
+      if ($desc -and $desc.Length -gt 220) { $desc = $desc.Substring(0, 220) }
+      [PSCustomObject]@{
+        taskName = [string]$_.TaskName
+        taskPath = [string]$_.TaskPath
+        state = [string]$_.State
+        author = if ($_.Author) { ([string]$_.Author).Trim() } else { $null }
+        description = $desc
+        action = $actionSummary
+        lastRunTime = $lastRun
+        nextRunTime = $nextRun
+      }
+    })
+    @{ items = $tasks } | ConvertTo-Json -Depth 4 -Compress
+    `,
+    { timeoutMs: 15000 }
+  );
+
+  if (!res.ok) {
+    return { ok: false, error: res.error || 'Failed to inspect scheduled tasks.' };
+  }
+
+  const raw = Array.isArray(res.data?.items)
+    ? res.data.items
+    : res.data?.items
+      ? [res.data.items]
+      : [];
+
+  const tasks = raw
+    .filter(
+      (t) =>
+        t &&
+        typeof t === 'object' &&
+        !isProtectedScheduledTask(t.taskPath, t.taskName)
+    )
+    .map((t) => {
+      const state = String(t.state || 'Unknown');
+      const enabled = state.toLowerCase() !== 'disabled';
+      return {
+        id: `${t.taskPath}${t.taskName}`,
+        taskName: String(t.taskName),
+        taskPath: String(t.taskPath),
+        state,
+        enabled,
+        author: typeof t.author === 'string' && t.author.trim() ? t.author.trim() : null,
+        description:
+          typeof t.description === 'string' && t.description.trim() ? t.description.trim() : null,
+        action: typeof t.action === 'string' ? t.action : '',
+        lastRunTime: typeof t.lastRunTime === 'string' ? t.lastRunTime : null,
+        nextRunTime: typeof t.nextRunTime === 'string' ? t.nextRunTime : null,
+        requiresAdmin: true,
+      };
+    })
+    .sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      return a.taskName.localeCompare(b.taskName);
+    });
+
+  return {
+    ok: true,
+    isAdmin,
+    scannedAt: new Date().toISOString(),
+    tasks,
+  };
+}
+
+export async function toggleScheduledTask(
+  { taskPath, taskName, enabled },
+  { skipAudit = false } = {}
+) {
+  const cleanPath = typeof taskPath === 'string' ? taskPath.trim() : '';
+  const cleanName = typeof taskName === 'string' ? taskName.trim() : '';
+  if (typeof enabled !== 'boolean') {
+    return { ok: false, error: 'enabled must be a boolean.' };
+  }
+  if (isProtectedScheduledTask(cleanPath, cleanName)) {
+    return {
+      ok: false,
+      error: 'Refused to modify Microsoft/Windows core scheduled task or invalid task path.',
+    };
+  }
+
+  const lockKey = `${cleanPath}${cleanName}`.toLowerCase();
+  if (inFlightTasks.has(lockKey)) {
+    return { ok: false, error: `Scheduled task "${cleanName}" is already being updated.` };
+  }
+  inFlightTasks.add(lockKey);
+
+  try {
+    const isAdmin = await checkIsAdmin();
+    if (!isAdmin) {
+      return {
+        ok: false,
+        error: 'Enabling or disabling scheduled tasks requires Administrator privileges.',
+      };
+    }
+
+    const safePath = escapePsSingleQuoted(cleanPath);
+    const safeName = escapePsSingleQuoted(cleanName);
+    const readRes = await runPowerShellJson(
+      `
+      $t = Get-ScheduledTask -TaskPath '${safePath}' -TaskName '${safeName}' -ErrorAction SilentlyContinue
+      if (-not $t) {
+        [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
+        exit 0
+      }
+      [PSCustomObject]@{
+        found = $true
+        state = [string]$t.State
+      } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 8000 }
+    );
+
+    if (!readRes.ok || !readRes.data) {
+      return { ok: false, error: readRes.error || `Could not inspect scheduled task "${cleanName}".` };
+    }
+    if (!readRes.data.found) {
+      return { ok: false, error: `Scheduled task "${cleanPath}${cleanName}" was not found.` };
+    }
+
+    const wasEnabled = String(readRes.data.state || '').toLowerCase() !== 'disabled';
+    if (wasEnabled === enabled) {
+      return { ok: true, taskPath: cleanPath, taskName: cleanName, enabled, unchanged: true };
+    }
+
+    const cmdlet = enabled ? 'Enable-ScheduledTask' : 'Disable-ScheduledTask';
+    const toggleRes = await runPowerShell(
+      `${cmdlet} -TaskPath '${safePath}' -TaskName '${safeName}' -ErrorAction Stop | Out-Null; 'OK'`,
+      { timeoutMs: 10000 }
+    );
+    if (!toggleRes.ok) {
+      return {
+        ok: false,
+        error:
+          toggleRes.stderr ||
+          `Failed to ${enabled ? 'enable' : 'disable'} scheduled task "${cleanName}".`,
+      };
+    }
+
+    if (!skipAudit) {
+      await appendAuditEntry({
+        category: 'task',
+        action: 'toggle-scheduled-task',
+        target: `${cleanPath}${cleanName}`,
+        summary: `${enabled ? 'Enabled' : 'Disabled'} scheduled task "${cleanName}" (${cleanPath})`,
+        before: { taskPath: cleanPath, taskName: cleanName, enabled: wasEnabled },
+        after: { taskPath: cleanPath, taskName: cleanName, enabled },
+        reversible: true,
+      });
+    }
+
+    return { ok: true, taskPath: cleanPath, taskName: cleanName, enabled };
+  } finally {
+    inFlightTasks.delete(lockKey);
+  }
+}

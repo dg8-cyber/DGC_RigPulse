@@ -5,7 +5,7 @@ import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import type { CleanerScanResult, CleanerTarget } from '../types/rigpulse';
 
-type CategoryFilter = 'all' | 'system' | 'gpu' | 'dev';
+type CategoryFilter = 'all' | 'system' | 'gpu' | 'browser' | 'dev';
 
 interface TargetCleanOutcome {
   id: string;
@@ -192,8 +192,8 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
             Smart Deep Cleaner
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            Dry-run first. Only verified system, GPU shader, and developer caches are scanned—never
-            personal folders or symlinks.
+            Dry-run first. Only verified system, GPU shader, browser cache, and developer caches
+            are scanned—never cookies, logins, personal folders, or symlinks.
           </p>
         </div>
 
@@ -290,6 +290,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
               { id: 'all', label: 'All Targets' },
               { id: 'system', label: 'Windows System' },
               { id: 'gpu', label: 'GPU Shaders' },
+              { id: 'browser', label: 'Browsers' },
               { id: 'dev', label: 'Dev Caches' },
             ] as const
           ).map((tab) => (

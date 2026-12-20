@@ -351,12 +351,21 @@ const CLEANER_TARGET_BASE_ROOTS = new Map([
   ['dx-shader', BASE_ROOT_ENTRIES.localAppData],
   ['nv-shader', BASE_ROOT_ENTRIES.localAppData],
   ['amd-shader', BASE_ROOT_ENTRIES.localAppData],
+  ['edge-cache', BASE_ROOT_ENTRIES.localAppData],
+  ['chrome-cache', BASE_ROOT_ENTRIES.localAppData],
+  ['brave-cache', BASE_ROOT_ENTRIES.localAppData],
+  ['firefox-cache', BASE_ROOT_ENTRIES.localAppData],
   ['npm-cache', BASE_ROOT_ENTRIES.localAppData],
   ['pnpm-cache', BASE_ROOT_ENTRIES.localAppData],
   ['pip-cache', BASE_ROOT_ENTRIES.localAppData],
   ['uv-cache', BASE_ROOT_ENTRIES.localAppData],
   ['nuget-cache', BASE_ROOT_ENTRIES.localAppData],
 ]);
+
+const CHROMIUM_PROFILE_DIR_RE = /^(?:Default|Profile \d+|Guest Profile)$/i;
+const CHROMIUM_PROFILE_CACHE_SUBDIRS = [['Cache', 'Cache_Data'], ['Code Cache'], ['GPUCache']];
+const CHROMIUM_ROOT_CACHE_SUBDIRS = [['GrShaderCache'], ['GraphiteDawnCache'], ['ShaderCache']];
+const FIREFOX_PROFILE_CACHE_SUBDIRS = [['cache2'], ['startupCache'], ['shader-cache'], ['thumbnails']];
 
 export const CLEANER_TARGETS = [
   {
@@ -427,6 +436,62 @@ export const CLEANER_TARGETS = [
       path.join(LOCAL_APPDATA, 'AMD', 'DxCache'),
       path.join(LOCAL_APPDATA, 'AMD', 'GLCache'),
     ],
+  },
+  {
+    id: 'edge-cache',
+    name: 'Microsoft Edge Cache',
+    category: 'browser',
+    risk: 'safe',
+    requiresAdmin: false,
+    description:
+      'Edge HTTP, Code, and GPU shader caches across profiles (never touches cookies, logins, history, or bookmarks).',
+    paths: [path.join(LOCAL_APPDATA, 'Microsoft', 'Edge', 'User Data')],
+    browserSpec: {
+      kind: 'chromium',
+      rootDir: path.join(LOCAL_APPDATA, 'Microsoft', 'Edge', 'User Data'),
+    },
+  },
+  {
+    id: 'chrome-cache',
+    name: 'Google Chrome Cache',
+    category: 'browser',
+    risk: 'safe',
+    requiresAdmin: false,
+    description:
+      'Chrome HTTP, Code, and GPU shader caches across profiles (never touches cookies, logins, history, or bookmarks).',
+    paths: [path.join(LOCAL_APPDATA, 'Google', 'Chrome', 'User Data')],
+    browserSpec: {
+      kind: 'chromium',
+      rootDir: path.join(LOCAL_APPDATA, 'Google', 'Chrome', 'User Data'),
+    },
+  },
+  {
+    id: 'brave-cache',
+    name: 'Brave Browser Cache',
+    category: 'browser',
+    risk: 'safe',
+    requiresAdmin: false,
+    description:
+      'Brave HTTP, Code, and GPU shader caches across profiles (never touches cookies, logins, history, or bookmarks).',
+    paths: [path.join(LOCAL_APPDATA, 'BraveSoftware', 'Brave-Browser', 'User Data')],
+    browserSpec: {
+      kind: 'chromium',
+      rootDir: path.join(LOCAL_APPDATA, 'BraveSoftware', 'Brave-Browser', 'User Data'),
+    },
+  },
+  {
+    id: 'firefox-cache',
+    name: 'Mozilla Firefox Cache',
+    category: 'browser',
+    risk: 'safe',
+    requiresAdmin: false,
+    description:
+      'Firefox cache2, startup, and shader caches under AppData\\Local (never touches profiles in Roaming, cookies, or bookmarks).',
+    paths: [path.join(LOCAL_APPDATA, 'Mozilla', 'Firefox', 'Profiles')],
+    browserSpec: {
+      kind: 'firefox',
+      rootDir: path.join(LOCAL_APPDATA, 'Mozilla', 'Firefox', 'Profiles'),
+    },
   },
   {
     id: 'npm-cache',
@@ -601,13 +666,90 @@ async function measureRecycleBin() {
   return { ok: false, exists: true, bytes: 0, files: 0, truncated: false };
 }
 
+export async function discoverBrowserCachePaths(browserSpec, baseRootDir, baseRealPath = null) {
+  if (!browserSpec?.rootDir) return [];
+  try {
+    const safeRoot = await verifyNoReparseAncestors(browserSpec.rootDir, baseRootDir, baseRealPath);
+    if (!safeRoot) return [];
+    const rootStat = await fs.lstat(browserSpec.rootDir);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  } catch {
+    return [];
+  }
+
+  const discovered = [];
+  const tryPushDir = async (candidate) => {
+    try {
+      const safe = await verifyNoReparseAncestors(candidate, baseRootDir, baseRealPath);
+      if (!safe) return;
+      const st = await fs.lstat(candidate);
+      if (!st.isSymbolicLink() && st.isDirectory()) {
+        discovered.push(candidate);
+      }
+    } catch {
+      // missing or inaccessible cache subdir
+    }
+  };
+
+  let entries;
+  try {
+    entries = await fs.readdir(browserSpec.rootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  if (browserSpec.kind === 'chromium') {
+    for (const segments of CHROMIUM_ROOT_CACHE_SUBDIRS) {
+      await tryPushDir(path.join(browserSpec.rootDir, ...segments));
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (!CHROMIUM_PROFILE_DIR_RE.test(entry.name)) continue;
+      const profileDir = path.join(browserSpec.rootDir, entry.name);
+      for (const segments of CHROMIUM_PROFILE_CACHE_SUBDIRS) {
+        await tryPushDir(path.join(profileDir, ...segments));
+      }
+    }
+  } else if (browserSpec.kind === 'firefox') {
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const profileDir = path.join(browserSpec.rootDir, entry.name);
+      for (const segments of FIREFOX_PROFILE_CACHE_SUBDIRS) {
+        await tryPushDir(path.join(profileDir, ...segments));
+      }
+    }
+  }
+
+  return discovered;
+}
+
+async function resolveVerifiedBaseReal(baseEntry) {
+  if (!baseEntry) return null;
+  try {
+    const baseStat = await fs.lstat(baseEntry.rootDir);
+    if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) return null;
+    const baseReal = await realpathNative(baseEntry.rootDir);
+    if (baseEntry.startupRealPath) {
+      if (normalizePathForCompare(baseReal) !== normalizePathForCompare(baseEntry.startupRealPath)) {
+        return null;
+      }
+    } else if (typeof baseEntry.validateLivePath === 'function' && !baseEntry.validateLivePath(baseReal)) {
+      return null;
+    }
+    return baseReal;
+  } catch {
+    return null;
+  }
+}
+
 export async function scanCleanerTargets() {
   const results = await Promise.all(
     CLEANER_TARGETS.map(async (target) => {
+      const { browserSpec, ...publicTarget } = target;
       if (target.isRecycleBin) {
         const stats = await measureRecycleBin();
         return {
-          ...target,
+          ...publicTarget,
           ...stats,
         };
       }
@@ -619,19 +761,15 @@ export async function scanCleanerTargets() {
       let anyTruncated = false;
 
       const baseEntry = CLEANER_TARGET_BASE_ROOTS.get(target.id);
-      for (const p of target.paths) {
-        if (!baseEntry) continue;
+      const baseReal = await resolveVerifiedBaseReal(baseEntry);
+      const candidatePaths =
+        browserSpec && baseEntry && baseReal
+          ? await discoverBrowserCachePaths(browserSpec, baseEntry.rootDir, baseReal)
+          : target.paths;
+
+      for (const p of candidatePaths) {
+        if (!baseEntry || !baseReal) continue;
         try {
-          const baseStat = await fs.lstat(baseEntry.rootDir);
-          if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) continue;
-          const baseReal = await realpathNative(baseEntry.rootDir);
-          if (baseEntry.startupRealPath) {
-            if (normalizePathForCompare(baseReal) !== normalizePathForCompare(baseEntry.startupRealPath)) {
-              continue;
-            }
-          } else if (typeof baseEntry.validateLivePath === 'function' && !baseEntry.validateLivePath(baseReal)) {
-            continue;
-          }
           const safe = await verifyNoReparseAncestors(p, baseEntry.rootDir, baseReal);
           if (!safe) continue;
         } catch {
@@ -645,7 +783,8 @@ export async function scanCleanerTargets() {
       }
 
       return {
-        ...target,
+        ...publicTarget,
+        paths: browserSpec && candidatePaths.length > 0 ? candidatePaths : publicTarget.paths,
         exists: anyExists,
         bytes: totalBytes,
         files: totalFiles,
@@ -1135,7 +1274,21 @@ export async function cleanSelectedTargets(targetIds) {
     if (!baseEntry) {
       firstError = `Missing trusted base root for cleaner target: ${target.id}`;
     } else {
-      for (const p of target.paths) {
+      let targetPaths = target.paths;
+      if (target.browserSpec) {
+        const baseReal = await resolveVerifiedBaseReal(baseEntry);
+        if (!baseReal) {
+          firstError = `Refused to clean browser cache because base root failed safety policy: ${baseEntry.rootDir}`;
+          targetPaths = [];
+        } else {
+          targetPaths = await discoverBrowserCachePaths(
+            target.browserSpec,
+            baseEntry.rootDir,
+            baseReal
+          );
+        }
+      }
+      for (const p of targetPaths) {
         const norm = normalizePathForCompare(p);
         if (visitedPaths.has(norm)) continue;
         visitedPaths.add(norm);

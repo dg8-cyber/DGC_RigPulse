@@ -12,8 +12,10 @@ import {
   getAuditEntry,
   hasAuditIntegritySignature,
   markAuditReverted,
+  readAuditEntries,
   verifyAuditEntryIntegrity,
 } from './audit-store.mjs';
+import { setServiceStartupMode, toggleScheduledTask } from './background-audit.mjs';
 
 const GUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GUID_SEARCH_REGEX = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -26,6 +28,129 @@ const unlockActivateInFlight = new Map();
 const inFlightReverts = new Set();
 const inFlightTweaks = new Set();
 const inFlightStartups = new Set();
+let presetApplyInFlight = false;
+let revertAllInFlight = false;
+
+export const OPTIMIZER_PRESETS = [
+  {
+    id: 'gaming-low-latency',
+    title: 'Gaming & Low-Latency',
+    badge: 'Performance',
+    description:
+      'Maximizes foreground responsiveness, disables background Game DVR and P2P update uploads, enables HAGS, and activates High/Ultimate Performance power.',
+    tweakIds: [
+      'game-mode',
+      'game-dvr',
+      'background-apps',
+      'delivery-opt',
+      'fast-startup-off',
+      'hw-gpu-scheduling',
+      'power-throttling',
+      'win11-taskbar-end-task',
+      'win11-start-recommendations',
+    ],
+    preferredPlan: 'high',
+    recommendedForBattery: false,
+  },
+  {
+    id: 'creator-workstation',
+    title: 'Workstation & Focus',
+    badge: 'Balanced Pro',
+    description:
+      'Removes Start Menu web/promo clutter, restricts idle UWP wakeups, enforces clean kernel shutdowns, and eliminates CPU throttling on plugged-in desktops.',
+    tweakIds: [
+      'bing-start-search',
+      'background-apps',
+      'delivery-opt',
+      'fast-startup-off',
+      'power-throttling',
+      'win11-taskbar-end-task',
+      'win11-start-recommendations',
+      'win10-news-interests',
+    ],
+    preferredPlan: 'high',
+    recommendedForBattery: false,
+  },
+  {
+    id: 'laptop-battery',
+    title: 'Laptop Quiet & Battery',
+    badge: 'Battery Safe',
+    description:
+      'Cuts background GPU/DWM blur, Game DVR capture, and Start/WebView noise while preserving Windows CPU power throttling and Balanced power efficiency.',
+    tweakIds: [
+      'game-dvr',
+      'transparency-fx',
+      'bing-start-search',
+      'background-apps',
+      'delivery-opt',
+      'win11-start-recommendations',
+      'win10-news-interests',
+    ],
+    preferredPlan: 'balanced',
+    recommendedForBattery: true,
+  },
+];
+
+const HIGH_PERF_PLAN_GUID = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c';
+const BALANCED_PLAN_GUID = '381b4222-f694-41f0-9685-ff5bb260df2e';
+
+export function pickPreferredPowerPlan(plans, preferredPlan) {
+  if (!Array.isArray(plans) || plans.length === 0) return null;
+  if (preferredPlan === 'high') {
+    return (
+      plans.find((p) => isUltimatePerformancePlan(p)) ||
+      plans.find((p) => p.guid === HIGH_PERF_PLAN_GUID || /high\s+performance/i.test(p.name || '')) ||
+      null
+    );
+  }
+  if (preferredPlan === 'balanced') {
+    return (
+      plans.find((p) => p.guid === BALANCED_PLAN_GUID || /balanced/i.test(p.name || '')) || null
+    );
+  }
+  return null;
+}
+
+export function evaluatePresetSummary(preset, tweaks, { hasBattery = false, isAdmin = false } = {}) {
+  const tweakMap = new Map(tweaks.map((t) => [t.id, t]));
+  let applicableCount = 0;
+  let optimizedCount = 0;
+  let adminSkippedCount = 0;
+  let batterySkippedCount = 0;
+  let requiresReboot = false;
+
+  for (const id of preset.tweakIds) {
+    const t = tweakMap.get(id);
+    if (!t || !t.supported) continue;
+    if (hasBattery && t.desktopOnly) {
+      batterySkippedCount += 1;
+      continue;
+    }
+    applicableCount += 1;
+    if (t.isOptimized) {
+      optimizedCount += 1;
+    } else {
+      if (t.requiresAdmin && !isAdmin) adminSkippedCount += 1;
+      if (t.rebootRequired) requiresReboot = true;
+    }
+  }
+
+  return {
+    id: preset.id,
+    title: preset.title,
+    badge: preset.badge,
+    description: preset.description,
+    tweakIds: preset.tweakIds,
+    preferredPlan: preset.preferredPlan,
+    recommendedForBattery: preset.recommendedForBattery,
+    applicableCount,
+    optimizedCount,
+    pendingCount: Math.max(0, applicableCount - optimizedCount - adminSkippedCount),
+    adminSkippedCount,
+    batterySkippedCount,
+    requiresReboot,
+  };
+}
 
 function isUltimatePerformancePlan(plan) {
   return (
@@ -1276,6 +1401,17 @@ export async function revertAuditAction(auditId) {
       explicitValue: entry.before.exists ? entry.before.value : null,
       explicitKind: entry.before.exists ? (entry.before.kind || 'DWord') : undefined,
     });
+  } else if (entry.action === 'set-service-startup' && entry.before?.name && entry.before?.startType) {
+    result = await setServiceStartupMode(entry.before.name, entry.before.startType, {
+      skipAudit: true,
+    });
+  } else if (
+    entry.action === 'toggle-scheduled-task' &&
+    entry.before?.taskPath &&
+    entry.before?.taskName &&
+    typeof entry.before?.enabled === 'boolean'
+  ) {
+    result = await toggleScheduledTask(entry.before, { skipAudit: true });
   } else {
     return { ok: false, error: 'No rollback handler for this action type.' };
   }
@@ -1288,5 +1424,149 @@ export async function revertAuditAction(auditId) {
   return { ok: true, revertedId: cleanId };
   } finally {
     inFlightReverts.delete(cleanId);
+  }
+}
+
+export async function getOptimizerPresets({ hasBattery = false } = {}) {
+  const status = await getTweaksStatus();
+  if (!status.ok) return status;
+  const presets = OPTIMIZER_PRESETS.map((preset) =>
+    evaluatePresetSummary(preset, status.tweaks, {
+      hasBattery: Boolean(hasBattery),
+      isAdmin: status.isAdmin,
+    })
+  );
+  return { ok: true, isAdmin: status.isAdmin, osInfo: status.osInfo, presets };
+}
+
+export async function applyOptimizerPreset(presetId, { hasBattery = false } = {}) {
+  const cleanId = typeof presetId === 'string' ? presetId.trim() : '';
+  const preset = OPTIMIZER_PRESETS.find((p) => p.id === cleanId);
+  if (!preset) {
+    return { ok: false, error: `Unknown optimizer preset "${cleanId}".` };
+  }
+  if (presetApplyInFlight) {
+    return { ok: false, error: 'An optimizer preset is already being applied.' };
+  }
+  presetApplyInFlight = true;
+  try {
+    const status = await getTweaksStatus();
+    if (!status.ok) {
+      return { ok: false, error: status.error || 'Could not inspect tweaks before applying preset.' };
+    }
+    const tweakMap = new Map(status.tweaks.map((t) => [t.id, t]));
+    const applied = [];
+    const alreadyOptimized = [];
+    const skipped = [];
+    const failed = [];
+    let rebootRequired = false;
+
+    for (const tweakId of preset.tweakIds) {
+      const tweak = tweakMap.get(tweakId);
+      if (!tweak) continue;
+      if (!tweak.supported) {
+        skipped.push({ id: tweak.id, title: tweak.title, reason: tweak.unsupportedReason || 'Not supported on this OS build' });
+        continue;
+      }
+      if (hasBattery && tweak.desktopOnly) {
+        skipped.push({ id: tweak.id, title: tweak.title, reason: 'Skipped automatically on battery-powered device' });
+        continue;
+      }
+      if (!tweak.canApply) {
+        skipped.push({ id: tweak.id, title: tweak.title, reason: 'Requires Administrator privileges' });
+        continue;
+      }
+      if (tweak.isOptimized) {
+        alreadyOptimized.push({ id: tweak.id, title: tweak.title });
+        continue;
+      }
+
+      const res = await applyTweak(tweak.id, 'recommended');
+      if (res.ok) {
+        applied.push({ id: tweak.id, title: tweak.title });
+        if (res.rebootRequired) rebootRequired = true;
+      } else {
+        failed.push({ id: tweak.id, title: tweak.title, error: res.error || 'Failed to apply tweak' });
+      }
+    }
+
+    let powerPlanSwitched = null;
+    if (preset.preferredPlan && !(hasBattery && preset.preferredPlan === 'high')) {
+      const planRes = await getPowerPlans();
+      if (planRes.ok) {
+        const chosen = pickPreferredPowerPlan(planRes.plans, preset.preferredPlan);
+        if (chosen && !chosen.active) {
+          const sw = await setPowerPlan(chosen.guid);
+          if (sw.ok) {
+            powerPlanSwitched = chosen.name;
+          }
+        }
+      }
+    }
+
+    const ok = failed.length === 0 || applied.length > 0 || Boolean(powerPlanSwitched);
+    return {
+      ok,
+      ...(ok ? {} : { error: failed[0]?.error || 'Preset could not apply any tweaks.' }),
+      presetId: preset.id,
+      presetTitle: preset.title,
+      applied,
+      alreadyOptimized,
+      skipped,
+      failed,
+      powerPlanSwitched,
+      rebootRequired,
+    };
+  } finally {
+    presetApplyInFlight = false;
+  }
+}
+
+export async function revertAllAuditActions() {
+  if (revertAllInFlight) {
+    return { ok: false, error: 'A batch rollback is already in progress.' };
+  }
+  revertAllInFlight = true;
+  try {
+    const entries = await readAuditEntries();
+    const revertible = entries.filter((e) => e.reversible && e.status !== 'reverted');
+    if (revertible.length === 0) {
+      return {
+        ok: true,
+        totalAttempted: 0,
+        revertedCount: 0,
+        failedCount: 0,
+        revertedIds: [],
+        failures: [],
+      };
+    }
+
+    const revertedIds = [];
+    const failures = [];
+    for (const entry of revertible) {
+      const res = await revertAuditAction(entry.id);
+      if (res.ok) {
+        revertedIds.push(entry.id);
+      } else {
+        failures.push({
+          id: entry.id,
+          summary: entry.summary,
+          error: res.error || 'Rollback failed.',
+        });
+      }
+    }
+
+    const ok = revertedIds.length > 0 || failures.length === 0;
+    return {
+      ok,
+      ...(ok ? {} : { error: failures[0]?.error || 'Could not revert any logged actions.' }),
+      totalAttempted: revertible.length,
+      revertedCount: revertedIds.length,
+      failedCount: failures.length,
+      revertedIds,
+      failures,
+    };
+  } finally {
+    revertAllInFlight = false;
   }
 }

@@ -5,13 +5,26 @@ import path from 'node:path';
 
 import {
   CURATED_TWEAKS,
+  OPTIMIZER_PRESETS,
+  evaluatePresetSummary,
   evaluateTweakCompatibility,
   getTweaksStatus,
   getWindowsOsInfo,
   parsePowerCfgDuplicateGuid,
   parsePowerCfgList,
   parseWindowsBuild,
+  pickPreferredPowerPlan,
 } from '../lib/optimizer.mjs';
+import {
+  isProtectedScheduledTask,
+  isProtectedWindowsService,
+  normalizeServiceStartType,
+} from '../lib/background-audit.mjs';
+import {
+  formatHealthReportMarkdown,
+  redactUserPath,
+  sanitizeHealthReport,
+} from '../lib/report.mjs';
 import {
   cleanIntegrityOutput,
   decodeWindowsBuffer,
@@ -28,13 +41,15 @@ import {
   verifyAuditEntryIntegrity,
 } from '../lib/audit-store.mjs';
 import {
+  CLEANER_TARGETS,
+  discoverBrowserCachePaths,
   resolveSafeLocalAppData,
   resolveSafeSystemRoot,
   resolveSafeUserTemp,
   stripWindowsExtendedPrefix,
   verifyNoReparseAncestors,
 } from '../lib/cleaner.mjs';
-import { cleanSmbiosValue, normalizeStorageSmart } from '../lib/hardware.mjs';
+import { cleanSmbiosValue, normalizeBatteryHealth, normalizeStorageSmart } from '../lib/hardware.mjs';
 import {
   checkIsAdmin,
   decodeWindowsOemBuffer,
@@ -2120,5 +2135,293 @@ describe('DGC_RigPulse local API security & routes', () => {
       'Expected at least one user-accessible process to include a UTC ISO startTime'
     );
     stopTelemetryWorker();
+  });
+});
+
+describe('DGC_RigPulse v1.1.0 features', () => {
+  it('discovers only safe cache subdirectories for Chromium and Firefox profiles and skips symlinks', async () => {
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-browser-cache-'));
+    try {
+      const realRoot = await fs.realpath(tmpRoot);
+      const chromeUserData = path.join(realRoot, 'Google', 'Chrome', 'User Data');
+      await fs.mkdir(path.join(chromeUserData, 'Default', 'Cache', 'Cache_Data'), { recursive: true });
+      await fs.mkdir(path.join(chromeUserData, 'Default', 'Code Cache'), { recursive: true });
+      await fs.mkdir(path.join(chromeUserData, 'Default', 'Local Storage'), { recursive: true });
+      await fs.mkdir(path.join(chromeUserData, 'Profile 2', 'GPUCache'), { recursive: true });
+      await fs.mkdir(path.join(chromeUserData, 'GrShaderCache'), { recursive: true });
+      await fs.mkdir(path.join(chromeUserData, 'RandomFolder', 'Cache', 'Cache_Data'), { recursive: true });
+      await fs.writeFile(path.join(chromeUserData, 'Default', 'Cookies'), 'sensitive');
+      await fs.writeFile(path.join(chromeUserData, 'Default', 'Bookmarks'), 'sensitive');
+
+      const chromeDirs = await discoverBrowserCachePaths(
+        { kind: 'chromium', rootDir: chromeUserData },
+        realRoot,
+        realRoot
+      );
+      const relChrome = chromeDirs.map((p) => path.relative(chromeUserData, p).replace(/\\/g, '/')).sort();
+      assert.deepEqual(relChrome, [
+        'Default/Cache/Cache_Data',
+        'Default/Code Cache',
+        'GrShaderCache',
+        'Profile 2/GPUCache',
+      ]);
+
+      const firefoxProfiles = path.join(realRoot, 'Mozilla', 'Firefox', 'Profiles');
+      await fs.mkdir(path.join(firefoxProfiles, 'abc123.default-release', 'cache2'), { recursive: true });
+      await fs.mkdir(path.join(firefoxProfiles, 'abc123.default-release', 'startupCache'), { recursive: true });
+      await fs.mkdir(path.join(firefoxProfiles, 'abc123.default-release', 'storage'), { recursive: true });
+
+      const ffDirs = await discoverBrowserCachePaths(
+        { kind: 'firefox', rootDir: firefoxProfiles },
+        realRoot,
+        realRoot
+      );
+      const relFf = ffDirs.map((p) => path.relative(firefoxProfiles, p).replace(/\\/g, '/')).sort();
+      assert.deepEqual(relFf, [
+        'abc123.default-release/cache2',
+        'abc123.default-release/startupCache',
+      ]);
+
+      // Confirm all 4 browser targets are registered in CLEANER_TARGETS under category 'browser'
+      const browserIds = CLEANER_TARGETS.filter((t) => t.category === 'browser').map((t) => t.id).sort();
+      assert.deepEqual(browserIds, ['brave-cache', 'chrome-cache', 'edge-cache', 'firefox-cache']);
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes laptop battery health, wear, sentinel runtimes, and empty desktop lists', () => {
+    assert.deepEqual(normalizeBatteryHealth([]), []);
+    assert.deepEqual(normalizeBatteryHealth(null), []);
+
+    const [bat] = normalizeBatteryHealth([
+      {
+        name: 'DELL 4GVMP',
+        manufacturer: 'BYD',
+        chargePct: 86,
+        statusCode: 6,
+        charging: true,
+        powerOnline: true,
+        designCapacityMwh: 68000,
+        fullChargedCapacityMwh: 57800,
+        cycleCount: 142,
+        estimatedRunTimeMin: 71582788,
+        voltageMv: 11400,
+        chemistryCode: 6,
+      },
+    ]);
+    assert.equal(bat.name, 'DELL 4GVMP');
+    assert.equal(bat.healthPct, 85);
+    assert.equal(bat.wearPct, 15);
+    assert.equal(bat.healthStatus, 'healthy');
+    assert.equal(bat.statusLabel, 'Charging');
+    assert.equal(bat.estimatedRunTimeMin, null); // filtered out sentinel when plugged in
+    assert.equal(bat.cycleCount, 142);
+    assert.equal(bat.chemistryLabel, 'Lithium-ion');
+
+    const [degraded] = normalizeBatteryHealth([
+      {
+        name: 'Primary',
+        chargePct: 35,
+        statusCode: 1,
+        charging: false,
+        powerOnline: false,
+        designCapacityMwh: 50000,
+        fullChargedCapacityMwh: 26000,
+        estimatedRunTimeMin: 95,
+      },
+    ]);
+    assert.equal(degraded.healthPct, 52);
+    assert.equal(degraded.wearPct, 48);
+    assert.equal(degraded.healthStatus, 'degraded');
+    assert.equal(degraded.estimatedRunTimeMin, 95);
+  });
+
+  it('evaluates optimizer presets cleanly with battery and admin gating', () => {
+    assert.equal(OPTIMIZER_PRESETS.length, 3);
+    const mockTweaks = CURATED_TWEAKS.map((t) => ({
+      ...t,
+      supported: t.id !== 'win10-news-interests',
+      isOptimized: t.id === 'game-mode',
+      canApply: !t.requiresAdmin,
+    }));
+
+    const gamingOnLaptop = evaluatePresetSummary(
+      OPTIMIZER_PRESETS.find((p) => p.id === 'gaming-low-latency'),
+      mockTweaks,
+      { hasBattery: true, isAdmin: false }
+    );
+    assert.equal(gamingOnLaptop.batterySkippedCount, 1); // power-throttling skipped
+    assert.equal(gamingOnLaptop.optimizedCount, 1); // game-mode already active
+    assert.ok(gamingOnLaptop.adminSkippedCount >= 1);
+
+    const plans = [
+      { guid: '381b4222-f694-41f0-9685-ff5bb260df2e', name: 'Balanced', active: true },
+      { guid: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', name: 'High performance', active: false },
+    ];
+    assert.equal(pickPreferredPowerPlan(plans, 'high')?.name, 'High performance');
+    assert.equal(pickPreferredPowerPlan(plans, 'balanced')?.name, 'Balanced');
+  });
+
+  it('strictly protects core Windows services and Microsoft scheduled tasks from modification', () => {
+    assert.equal(normalizeServiceStartType('Auto'), 'Automatic');
+    assert.equal(normalizeServiceStartType('Demand'), 'Manual');
+    assert.equal(normalizeServiceStartType('Disabled'), 'Disabled');
+
+    // Protected Windows / Microsoft services must be blocked
+    assert.equal(
+      isProtectedWindowsService({ name: 'WinDefend', pathName: '"C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"', company: 'Microsoft Corporation' }),
+      true
+    );
+    assert.equal(
+      isProtectedWindowsService({ name: 'CustomSvc', pathName: 'C:\\Windows\\System32\\svchost.exe -k netsvcs', company: 'Vendor' }),
+      true
+    );
+    assert.equal(
+      isProtectedWindowsService({ name: 'CDPUserSvc_4f8a1', pathName: '"C:\\Program Files\\Vendor\\app.exe"', company: 'Vendor' }),
+      true
+    );
+    assert.equal(
+      isProtectedWindowsService({ name: 'wuauserv', pathName: '"C:\\Program Files\\Fake\\svc.exe"', company: 'Other' }),
+      true
+    );
+    // Genuine third-party service allowed
+    assert.equal(
+      isProtectedWindowsService({
+        name: 'AdobeARMservice',
+        pathName: '"C:\\Program Files (x86)\\Common Files\\Adobe\\ARM\\1.0\\armsvc.exe"',
+        company: 'Adobe Inc.',
+      }),
+      false
+    );
+
+    // Scheduled task guards
+    assert.equal(isProtectedScheduledTask('\\Microsoft\\Windows\\UpdateOrchestrator\\', 'Schedule Scan'), true);
+    assert.equal(isProtectedScheduledTask('\\Windows\\', 'Defender'), true);
+    assert.equal(isProtectedScheduledTask('\\..\\Vendor\\', 'Task'), true);
+    assert.equal(isProtectedScheduledTask('\\', 'MicrosoftEdgeUpdateTask'), true);
+    assert.equal(isProtectedScheduledTask('\\', 'GoogleUpdaterTaskSystem'), false);
+    assert.equal(isProtectedScheduledTask('\\Adobe\\', 'Acrobat Update Task'), false);
+  });
+
+  it('sanitizes and formats System Health Reports with privacy redaction', () => {
+    assert.equal(
+      redactUserPath('Cleaned C:\\Users\\alex\\AppData\\Local\\Temp'),
+      'Cleaned C:\\Users\\<USER>\\AppData\\Local\\Temp'
+    );
+
+    const raw = {
+      system: {
+        appVersion: '1.1.0',
+        generatedAt: '2026-12-20T12:00:00.000Z',
+        hostname: 'TEST-WORKSTATION',
+        isAdmin: true,
+        osCaption: 'Windows 11 Pro',
+        osBuild: '26100',
+        architecture: '64-bit',
+      },
+      hardware: {
+        cpu: { name: 'AMD Ryzen 9 9950X', cores: 16, threads: 32, socket: 'AM5' },
+        motherboard: { manufacturer: 'ASUS', product: 'ROG X870E', biosVersion: '1203', secureBoot: true, tpmPresent: true, tpmReady: true },
+        gpus: [{ name: 'NVIDIA RTX 5090', vramBytes: 32 * 1024 ** 3, driverVersion: '572.16' }],
+        memory: { totalInstalledBytes: 64 * 1024 ** 3, modules: [{ typeLabel: 'DDR5', speedMhz: 6000 }] },
+        storage: [
+          {
+            model: 'Samsung 990 PRO',
+            sizeBytes: 2000 * 1024 ** 3,
+            busType: 'NVMe',
+            mediaType: 'SSD',
+            healthStatus: 'Healthy',
+            smart: { status: 'available', healthRemainingPct: 98, temperatureC: 39, powerOnHours: 800, uncorrectedErrors: 0 },
+          },
+        ],
+        batteries: [],
+        network: [{ name: 'Ethernet', status: 'Up', linkSpeed: '2.5 Gbps', mac: 'AA-BB-CC-DD-EE-FF' }],
+      },
+      network: {
+        tcp: { autoTuningLevel: 'normal', congestionProvider: 'cubic', ecnCapability: 'disabled' },
+        adapters: [
+          {
+            name: 'Ethernet',
+            description: 'Intel 2.5GbE',
+            status: 'Up',
+            linkSpeed: '2.5 Gbps',
+            ipv4: '192.168.1.42',
+            ipv6: 'fe80::1',
+            gateway: '192.168.1.1',
+            dnsServers: ['192.168.1.1', '1.1.1.1'],
+          },
+        ],
+      },
+      audit: {
+        totalEntries: 1,
+        revertibleEntries: 1,
+        revertedEntries: 0,
+        recentSummaries: ['Backed up drivers to C:\\Users\\alex\\Documents\\RigPulse'],
+      },
+    };
+
+    const sanitized = sanitizeHealthReport(raw, { redactPrivacy: true });
+    assert.equal(sanitized.system.hostname, '[REDACTED]');
+    assert.equal(sanitized.hardware.network[0].mac, '[REDACTED-MAC]');
+    assert.equal(sanitized.network.adapters[0].ipv4, '[REDACTED-IP]');
+    assert.equal(sanitized.network.adapters[0].gateway, '[REDACTED-IP]');
+    assert.deepEqual(sanitized.network.adapters[0].dnsServers, ['[REDACTED-LAN-DNS]', '1.1.1.1']);
+    assert.equal(
+      sanitized.audit.recentSummaries[0],
+      'Backed up drivers to C:\\Users\\<USER>\\Documents\\RigPulse'
+    );
+
+    const md = formatHealthReportMarkdown(sanitized);
+    assert.ok(md.includes('# DGC_RigPulse System Health Report'));
+    assert.ok(md.includes('AMD Ryzen 9 9950X'));
+    assert.ok(md.includes('Samsung 990 PRO'));
+    assert.ok(md.includes('98% life'));
+    assert.ok(!md.includes('TEST-WORKSTATION'));
+    assert.ok(!md.includes('AA-BB-CC-DD-EE-FF'));
+    assert.ok(!md.includes('192.168.1.42'));
+  });
+
+  it('serves /api/optimizer/presets and /api/report/export over authenticated HTTP', async () => {
+    const { server, sessionToken } = createRigPulseServer({ strictAuth: false });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    try {
+      const presetRes = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/optimizer/presets?hasBattery=0',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          'X-RigPulse-Token': sessionToken,
+        },
+      });
+      assert.equal(presetRes.status, 200);
+      const presetData = JSON.parse(presetRes.body);
+      assert.equal(presetData.ok, true);
+      assert.equal(presetData.presets.length, 3);
+
+      const reportRes = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/report/export',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          'X-RigPulse-Token': sessionToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ format: 'markdown', redactPrivacy: true }),
+      });
+      assert.equal(reportRes.status, 200);
+      const reportData = JSON.parse(reportRes.body);
+      assert.equal(reportData.ok, true);
+      assert.equal(reportData.redacted, true);
+      assert.ok(reportData.filename.endsWith('-sanitized.md'));
+      assert.ok(reportData.content.includes('# DGC_RigPulse System Health Report'));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

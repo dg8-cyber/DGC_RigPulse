@@ -16,16 +16,25 @@ import {
 import { getHardwareInventory } from './lib/hardware.mjs';
 import { cleanSelectedTargets, scanCleanerTargets } from './lib/cleaner.mjs';
 import {
+  applyOptimizerPreset,
   applyTweak,
   createRestorePoint,
+  getOptimizerPresets,
   getPowerPlans,
   getStartupItems,
   getTweaksStatus,
+  revertAllAuditActions,
   revertAuditAction,
   setPowerPlan,
   toggleStartupItem,
   unlockUltimatePerformancePlan,
 } from './lib/optimizer.mjs';
+import {
+  getThirdPartyScheduledTasks,
+  getThirdPartyServices,
+  setServiceStartupMode,
+  toggleScheduledTask,
+} from './lib/background-audit.mjs';
 import {
   getIntegrityOverview,
   getNetworkDiagnostics,
@@ -44,6 +53,7 @@ import {
   scanWingetUpgrades,
 } from './lib/drivers.mjs';
 import { getDataDir, readAuditEntries } from './lib/audit-store.mjs';
+import { generateSystemHealthReport } from './lib/report.mjs';
 import {
   checkForUpdates,
   downloadAndInstallUpdate,
@@ -763,6 +773,42 @@ export function createRigPulseServer(options = {}) {
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
+        if (method === 'GET' && pathname === '/api/optimizer/presets') {
+          const hasBattery = url.searchParams.get('hasBattery') === '1';
+          const result = await getOptimizerPresets({ hasBattery });
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/optimizer/presets/apply') {
+          const body = await readJsonBody(req);
+          const result = await applyOptimizerPreset(body.presetId, {
+            hasBattery: Boolean(body.hasBattery),
+          });
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/optimizer/tasks') {
+          const result = await getThirdPartyScheduledTasks();
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/optimizer/tasks/toggle') {
+          const body = await readJsonBody(req);
+          const result = await toggleScheduledTask(body);
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/optimizer/services') {
+          const result = await getThirdPartyServices();
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/optimizer/services/mode') {
+          const body = await readJsonBody(req);
+          const result = await setServiceStartupMode(body.name, body.startType);
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
         // System Integrity (DISM / SFC) & Network/DNS/TCP Diagnostics
         if (method === 'GET' && pathname === '/api/diagnostics/integrity') {
           const overview = await getIntegrityOverview();
@@ -854,6 +900,20 @@ export function createRigPulseServer(options = {}) {
           const body = await readJsonBody(req);
           const result = await revertAuditAction(body.id);
           return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/safety/revert-all') {
+          const result = await revertAllAuditActions();
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        // Sanitized System Health Report Export
+        if (method === 'POST' && pathname === '/api/report/export') {
+          const body = await readJsonBody(req);
+          const format = body.format === 'json' ? 'json' : 'markdown';
+          const redactPrivacy = body.redactPrivacy !== false;
+          const result = await generateSystemHealthReport({ format, redactPrivacy });
+          return sendJson(res, 200, result);
         }
 
         // App Version Control & SHA-256 Verified Self-Updater

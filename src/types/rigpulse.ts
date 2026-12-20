@@ -107,7 +107,7 @@ export interface TelemetrySnapshot {
 export interface CleanerTarget {
   id: string;
   name: string;
-  category: 'system' | 'gpu' | 'dev';
+  category: 'system' | 'gpu' | 'browser' | 'dev';
   risk: 'safe' | 'moderate';
   requiresAdmin: boolean;
   description: string;
@@ -156,6 +156,31 @@ export interface StartupItem {
   requiresAdmin: boolean;
 }
 
+export interface ScheduledTaskItem {
+  id: string;
+  taskName: string;
+  taskPath: string;
+  state: string;
+  enabled: boolean;
+  author: string | null;
+  description: string | null;
+  action: string;
+  lastRunTime: string | null;
+  nextRunTime: string | null;
+  requiresAdmin: boolean;
+}
+
+export interface ThirdPartyServiceItem {
+  name: string;
+  displayName: string;
+  state: string;
+  startType: 'Automatic' | 'Manual' | 'Disabled';
+  pathName: string;
+  company: string | null;
+  description: string | null;
+  requiresAdmin: boolean;
+}
+
 export interface CuratedTweak {
   id: string;
   title: string;
@@ -180,6 +205,43 @@ export interface CuratedTweak {
   supported: boolean;
   unsupportedReason: string | null;
   canApply: boolean;
+}
+
+export interface OptimizerPreset {
+  id: string;
+  title: string;
+  badge: string;
+  description: string;
+  tweakIds: string[];
+  preferredPlan: 'high' | 'balanced';
+  recommendedForBattery: boolean;
+  applicableCount: number;
+  optimizedCount: number;
+  pendingCount: number;
+  adminSkippedCount: number;
+  batterySkippedCount: number;
+  requiresReboot: boolean;
+}
+
+export interface PresetApplyResult {
+  ok: true;
+  presetId: string;
+  presetTitle: string;
+  applied: Array<{ id: string; title: string }>;
+  alreadyOptimized: Array<{ id: string; title: string }>;
+  skipped: Array<{ id: string; title: string; reason: string }>;
+  failed: Array<{ id: string; title: string; error: string }>;
+  powerPlanSwitched: string | null;
+  rebootRequired: boolean;
+}
+
+export interface RevertAllResult {
+  ok: true;
+  totalAttempted: number;
+  revertedCount: number;
+  failedCount: number;
+  revertedIds: string[];
+  failures: Array<{ id: string; summary: string; error: string }>;
 }
 
 export interface IntegrityRunResult {
@@ -398,6 +460,24 @@ export interface StorageSmartMetrics {
   startStopCycleCount: number | null;
 }
 
+export interface BatteryHealthInfo {
+  name: string;
+  manufacturer: string | null;
+  chargePct: number | null;
+  statusLabel: string;
+  isCharging: boolean;
+  isPluggedIn: boolean;
+  designCapacityMwh: number | null;
+  fullChargedCapacityMwh: number | null;
+  healthPct: number | null;
+  wearPct: number | null;
+  healthStatus: 'healthy' | 'fair' | 'degraded' | 'unknown';
+  cycleCount: number | null;
+  estimatedRunTimeMin: number | null;
+  voltageMv: number | null;
+  chemistryLabel: string | null;
+}
+
 export interface HardwareInventory {
   scannedAt: string;
   isAdmin?: boolean;
@@ -468,6 +548,7 @@ export interface HardwareInventory {
     firmwareVersion: string | null;
     smart?: StorageSmartMetrics;
   }>;
+  batteries?: BatteryHealthInfo[];
   network: Array<{
     name: string;
     description: string;
@@ -475,6 +556,16 @@ export interface HardwareInventory {
     linkSpeed: string | null;
     mac: string | null;
   }>;
+}
+
+export interface HealthReportExportResponse {
+  ok: true;
+  format: 'markdown' | 'json';
+  filename: string;
+  contentType: string;
+  redacted: boolean;
+  generatedAt: string;
+  content: string;
 }
 
 export interface UpdaterInstallState {

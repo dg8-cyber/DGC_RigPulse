@@ -82,6 +82,14 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
   const diffSec = Math.floor((Date.now() - ms) / 1000);
+  if (diffSec < -59) {
+    const ahead = Math.abs(diffSec);
+    if (ahead < 3600) return `in ${Math.ceil(ahead / 60)}m`;
+    if (ahead < 86400) return `in ${Math.round(ahead / 3600)}h`;
+    const aheadDays = Math.round(ahead / 86400);
+    if (aheadDays < 30) return `in ${aheadDays}d`;
+    return new Date(ms).toLocaleDateString();
+  }
   if (diffSec < 60) return 'Just now';
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;

@@ -1,8 +1,11 @@
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
+  FileDown,
   History,
   Lock,
   RefreshCw,
@@ -12,7 +15,12 @@ import {
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
-import type { AuditEntry, UpdaterStatus } from '../types/rigpulse';
+import type {
+  AuditEntry,
+  HealthReportExportResponse,
+  RevertAllResult,
+  UpdaterStatus,
+} from '../types/rigpulse';
 
 interface SafetyViewProps {
   isAdmin: boolean;
@@ -30,6 +38,11 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const [restoreDesc, setRestoreDesc] = useState('DGC_RigPulse Pre-Optimization Checkpoint');
   const [creatingRestore, setCreatingRestore] = useState(false);
   const [revertingId, setRevertingId] = useState<string | null>(null);
+  const [confirmRevertAll, setConfirmRevertAll] = useState(false);
+  const [revertingAll, setRevertingAll] = useState(false);
+  const [redactReport, setRedactReport] = useState(true);
+  const [exportingFormat, setExportingFormat] = useState<'markdown' | 'json' | 'copy' | null>(null);
+  const [copiedReport, setCopiedReport] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [togglingAutoCheck, setTogglingAutoCheck] = useState(false);
@@ -46,6 +59,8 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const togglingAutoCheckRef = useRef(false);
   const creatingRestoreRef = useRef(false);
   const revertingRef = useRef(false);
+  const exportingRef = useRef(false);
+  const copyReportTimerRef = useRef<number | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
   const pollActiveRef = useRef(false);
@@ -184,6 +199,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       mountStatusAbortRef.current?.abort();
       auditAbortRef.current?.abort();
       errorSyncAbortRef.current?.abort();
+      if (copyReportTimerRef.current !== null) {
+        window.clearTimeout(copyReportTimerRef.current);
+      }
       clearUpdatePolling();
     };
   }, [clearUpdatePolling, applyUpdaterSnapshot]);
@@ -381,8 +399,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   }
 
   async function handleRevert(entry: AuditEntry) {
-    if (revertingId !== null || revertingRef.current) return;
+    if (revertingId !== null || revertingAll || revertingRef.current) return;
     revertingRef.current = true;
+    setConfirmRevertAll(false);
     setRevertingId(entry.id);
     setBanner(null);
     try {
@@ -401,6 +420,93 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       if (mountedRef.current) setRevertingId(null);
     }
   }
+
+  async function handleRevertAll() {
+    if (revertingId !== null || revertingAll || revertingRef.current) return;
+    revertingRef.current = true;
+    setRevertingAll(true);
+    setConfirmRevertAll(false);
+    setBanner(null);
+    try {
+      const res = await apiPost<RevertAllResult>('/api/safety/revert-all', {});
+      if (!mountedRef.current) return;
+      if (res.failedCount > 0) {
+        setBanner({
+          kind: 'err',
+          text: `Reverted ${res.revertedCount} of ${res.totalAttempted} action(s). ${res.failedCount} failed: ${res.failures[0]?.error || 'Check privileges.'}`,
+        });
+      } else {
+        setBanner({
+          kind: 'ok',
+          text: `Reverted all ${res.revertedCount} active RigPulse change${res.revertedCount === 1 ? '' : 's'} in reverse chronological order.`,
+        });
+      }
+      await loadAudit();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Batch rollback failed.',
+      });
+    } finally {
+      revertingRef.current = false;
+      if (mountedRef.current) setRevertingAll(false);
+    }
+  }
+
+  async function handleExportReport(mode: 'markdown' | 'json' | 'copy') {
+    if (exportingFormat !== null || exportingRef.current) return;
+    exportingRef.current = true;
+    setExportingFormat(mode);
+    setBanner(null);
+    try {
+      const res = await apiPost<HealthReportExportResponse>('/api/report/export', {
+        format: mode === 'json' ? 'json' : 'markdown',
+        redactPrivacy: redactReport,
+      });
+      if (!mountedRef.current) return;
+      if (mode === 'copy') {
+        await navigator.clipboard.writeText(res.content);
+        setCopiedReport(true);
+        if (copyReportTimerRef.current !== null) {
+          window.clearTimeout(copyReportTimerRef.current);
+        }
+        copyReportTimerRef.current = window.setTimeout(() => {
+          copyReportTimerRef.current = null;
+          if (mountedRef.current) setCopiedReport(false);
+        }, 2000);
+        setBanner({
+          kind: 'ok',
+          text: `Copied ${res.redacted ? 'sanitized ' : ''}System Health Report (Markdown) to clipboard.`,
+        });
+      } else {
+        const blob = new Blob([res.content], { type: res.contentType });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = res.filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setBanner({
+          kind: 'ok',
+          text: `Exported ${res.filename} locally (${res.redacted ? 'privacy redacted' : 'full unredacted'}).`,
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to generate health report.',
+      });
+    } finally {
+      exportingRef.current = false;
+      if (mountedRef.current) setExportingFormat(null);
+    }
+  }
+
+  const revertibleCount = entries.filter((e) => e.reversible && e.status !== 'reverted').length;
 
   const safeReleaseUrl = safeHttpsUrl(updater?.releaseUrl);
 
@@ -690,24 +796,128 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         )}
       </section>
 
+      {/* Sanitized System Health Report Export */}
+      <section className="surface-card-crafted rounded-[20px] p-5">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <FileDown size={16} className="text-emerald-accent" />
+              <h2 className="font-display text-base font-bold text-ink">
+                System Health Snapshot Export
+              </h2>
+              <span className="rounded-md bg-elevated px-2 py-0.5 text-[11px] font-semibold text-ink-secondary">
+                100% Local
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
+              Packages Hardware, NVMe SMART health, Battery, Live Telemetry, Optimizer state,
+              Integrity/Network diagnostics, and Driver health into a single shareable report.
+            </p>
+            <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 text-[11px] text-ink-muted select-none">
+              <input
+                type="checkbox"
+                checked={redactReport}
+                disabled={exportingFormat !== null}
+                onChange={(e) => setRedactReport(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-emerald-accent"
+              />
+              <span>Redact hostname, local IPs, MAC addresses, and Windows usernames</span>
+            </label>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => void handleExportReport('markdown')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
+            >
+              <Download size={13} />
+              {exportingFormat === 'markdown' ? 'Exporting...' : 'Download .md'}
+            </button>
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => void handleExportReport('json')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
+            >
+              <Download size={13} />
+              {exportingFormat === 'json' ? 'Exporting...' : 'Download .json'}
+            </button>
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => void handleExportReport('copy')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-45"
+            >
+              {copiedReport ? <Check size={13} className="text-emerald-accent" /> : <Copy size={13} />}
+              {exportingFormat === 'copy'
+                ? 'Copying...'
+                : copiedReport
+                  ? 'Copied'
+                  : 'Copy Markdown'}
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Audit & Rollback Log */}
       <section className="surface-card-crafted overflow-hidden rounded-[20px]">
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="flex items-center gap-2">
             <History size={16} className="text-ink-muted" />
             <h2 className="font-display text-base font-bold text-ink">
               Action History & Rollback Log
             </h2>
+            {revertibleCount > 0 && (
+              <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary numeric-table">
+                {revertibleCount} revertible
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void loadAudit()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-medium text-ink-secondary hover:text-ink disabled:opacity-50"
-          >
-            <RefreshCw size={12} className={cn(loading && 'animate-spin')} />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {revertibleCount > 0 &&
+              (!confirmRevertAll ? (
+                <button
+                  type="button"
+                  disabled={revertingId !== null || revertingAll || loading}
+                  onClick={() => setConfirmRevertAll(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-accent/40 bg-amber-accent/10 px-2.5 py-1 text-xs font-semibold text-amber-accent transition-colors hover:bg-amber-accent/20 disabled:opacity-45"
+                >
+                  <RotateCcw size={12} />
+                  {revertingAll ? 'Reverting All...' : `Revert All (${revertibleCount})`}
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={revertingAll}
+                    onClick={() => void handleRevertAll()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-coral-accent px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    <RotateCcw size={12} />
+                    Confirm Revert All
+                  </button>
+                  <button
+                    type="button"
+                    disabled={revertingAll}
+                    onClick={() => setConfirmRevertAll(false)}
+                    className="rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-secondary hover:text-ink"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ))}
+            <button
+              type="button"
+              disabled={loading || revertingAll}
+              onClick={() => void loadAudit()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-medium text-ink-secondary hover:text-ink disabled:opacity-50"
+            >
+              <RefreshCw size={12} className={cn(loading && 'animate-spin')} />
+              Refresh
+            </button>
+          </div>
         </div>
 
         <div className="divide-y divide-border">
@@ -750,7 +960,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                       {canRevert ? (
                         <button
                           type="button"
-                          disabled={revertingId !== null}
+                          disabled={revertingId !== null || revertingAll}
                           onClick={() => void handleRevert(entry)}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
                         >

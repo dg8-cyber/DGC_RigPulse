@@ -23,6 +23,31 @@ const FORM_FACTORS = {
   13: 'SRIMM',
 };
 
+const BATTERY_CHEMISTRY_LABELS = {
+  1: 'Other',
+  2: 'Unknown',
+  3: 'Lead Acid',
+  4: 'Nickel Cadmium',
+  5: 'Nickel Metal Hydride',
+  6: 'Lithium-ion',
+  7: 'Zinc Air',
+  8: 'Lithium Polymer',
+};
+
+const BATTERY_STATUS_LABELS = {
+  1: 'Discharging',
+  2: 'Plugged In (AC)',
+  3: 'Fully Charged',
+  4: 'Low',
+  5: 'Critical',
+  6: 'Charging',
+  7: 'Charging & High',
+  8: 'Charging & Low',
+  9: 'Charging & Critical',
+  10: 'Undefined',
+  11: 'Partially Charged',
+};
+
 const SMBIOS_PLACEHOLDER_RE =
   /^(?:unknown|undefined|not\s+specified|none|n\/a|default\s+string|to\s+be\s+filled\s+by\s+o\.?e\.?m\.?|system\s+manufacturer|0+)$/i;
 
@@ -152,6 +177,81 @@ export function normalizeStorageSmart(raw, { isAdmin = true, error = null } = {}
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function toPositiveInt(value) {
+  const num = toNonNegativeInt(value);
+  return num !== null && num > 0 ? num : null;
+}
+
+export function normalizeBatteryHealth(rawList) {
+  const list = (Array.isArray(rawList) ? rawList : rawList ? [rawList] : []).filter(isPlainObject);
+  return list.map((b, idx) => {
+    const name = cleanSmbiosValue(b.name) || cleanSmbiosValue(b.deviceId) || `Battery ${idx + 1}`;
+    const manufacturer = cleanSmbiosValue(b.manufacturer);
+    const chargeRaw = toNonNegativeInt(b.chargePct);
+    const chargePct = chargeRaw !== null ? Math.min(100, chargeRaw) : null;
+    const designCapacityMwh = toPositiveInt(b.designCapacityMwh);
+    const fullChargedCapacityMwh = toPositiveInt(b.fullChargedCapacityMwh);
+    const healthPct =
+      designCapacityMwh !== null && fullChargedCapacityMwh !== null
+        ? Math.max(0, Math.min(100, Math.round((fullChargedCapacityMwh / designCapacityMwh) * 100)))
+        : null;
+    const wearPct = healthPct !== null ? Math.max(0, 100 - healthPct) : null;
+    const healthStatus =
+      healthPct === null
+        ? 'unknown'
+        : healthPct >= 80
+          ? 'healthy'
+          : healthPct >= 60
+            ? 'fair'
+            : 'degraded';
+    const cycleCount = toNonNegativeInt(b.cycleCount);
+    const statusCode = toPositiveInt(b.statusCode);
+    const isCharging =
+      typeof b.charging === 'boolean'
+        ? b.charging
+        : statusCode !== null && [6, 7, 8, 9].includes(statusCode);
+    const isPluggedIn =
+      typeof b.powerOnline === 'boolean'
+        ? b.powerOnline
+        : statusCode !== null && [2, 3, 6, 7, 8, 9].includes(statusCode);
+    const statusLabel = isCharging
+      ? 'Charging'
+      : statusCode !== null && BATTERY_STATUS_LABELS[statusCode]
+        ? BATTERY_STATUS_LABELS[statusCode]
+        : isPluggedIn
+          ? 'Plugged In (AC)'
+          : 'On Battery';
+    // Windows reports 71582788 (0x04444444) when plugged in / runtime unknown
+    const rawRunMin = toPositiveInt(b.estimatedRunTimeMin);
+    const estimatedRunTimeMin =
+      rawRunMin !== null && rawRunMin < 100000 && !isPluggedIn ? rawRunMin : null;
+    const voltageMv = toPositiveInt(b.voltageMv);
+    const chemistryCode = toPositiveInt(b.chemistryCode);
+    const chemistryLabel =
+      (chemistryCode !== null && BATTERY_CHEMISTRY_LABELS[chemistryCode]) ||
+      cleanSmbiosValue(b.chemistryLabel) ||
+      null;
+
+    return {
+      name,
+      manufacturer,
+      chargePct,
+      statusLabel,
+      isCharging,
+      isPluggedIn,
+      designCapacityMwh,
+      fullChargedCapacityMwh,
+      healthPct,
+      wearPct,
+      healthStatus,
+      cycleCount,
+      estimatedRunTimeMin,
+      voltageMv,
+      chemistryLabel,
+    };
+  });
 }
 
 export function hasUsefulHardwareData(data) {
@@ -324,6 +424,45 @@ export async function getHardwareInventory(forceRefresh = false) {
       }
     })
 
+    $winBatteries = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
+    $wmiStatic = @()
+    $wmiFull = @()
+    $wmiCycle = @()
+    $wmiStatus = @()
+    if ($winBatteries.Count -gt 0) {
+      try { $wmiStatic = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryStaticData -ErrorAction Stop) } catch {}
+      try { $wmiFull = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop) } catch {}
+      try { $wmiCycle = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryCycleCount -ErrorAction Stop) } catch {}
+      try { $wmiStatus = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryStatus -ErrorAction Stop) } catch {}
+    }
+    $batteries = @()
+    for ($bi = 0; $bi -lt $winBatteries.Count; $bi++) {
+      $wb = $winBatteries[$bi]
+      $st = if ($bi -lt $wmiStatic.Count) { $wmiStatic[$bi] } else { $null }
+      $fc = if ($bi -lt $wmiFull.Count) { $wmiFull[$bi] } else { $null }
+      $cc = if ($bi -lt $wmiCycle.Count) { $wmiCycle[$bi] } else { $null }
+      $bs = if ($bi -lt $wmiStatus.Count) { $wmiStatus[$bi] } else { $null }
+      $designCap = if ($st -and $st.DesignedCapacity) { [int64]$st.DesignedCapacity } elseif ($wb.DesignCapacity) { [int64]$wb.DesignCapacity } else { $null }
+      $fullCap = if ($fc -and $fc.FullChargedCapacity) { [int64]$fc.FullChargedCapacity } elseif ($wb.FullChargeCapacity) { [int64]$wb.FullChargeCapacity } else { $null }
+      $cycles = if ($cc -and $null -ne $cc.CycleCount) { [int]$cc.CycleCount } else { $null }
+      $voltage = if ($bs -and $bs.Voltage) { [int]$bs.Voltage } elseif ($wb.DesignVoltage) { [int]$wb.DesignVoltage } else { $null }
+      $batteries += [PSCustomObject]@{
+        name = if ($st -and $st.DeviceName) { [string]$st.DeviceName } elseif ($wb.Name) { [string]$wb.Name } else { $null }
+        deviceId = if ($wb.DeviceID) { [string]$wb.DeviceID } else { $null }
+        manufacturer = if ($st -and $st.ManufactureName) { [string]$st.ManufactureName } else { $null }
+        chargePct = if ($null -ne $wb.EstimatedChargeRemaining) { [int]$wb.EstimatedChargeRemaining } else { $null }
+        statusCode = if ($null -ne $wb.BatteryStatus) { [int]$wb.BatteryStatus } else { $null }
+        charging = if ($bs -and $null -ne $bs.Charging) { [bool]$bs.Charging } else { $null }
+        powerOnline = if ($bs -and $null -ne $bs.PowerOnline) { [bool]$bs.PowerOnline } else { $null }
+        designCapacityMwh = $designCap
+        fullChargedCapacityMwh = $fullCap
+        cycleCount = $cycles
+        estimatedRunTimeMin = if ($null -ne $wb.EstimatedRunTime) { [int64]$wb.EstimatedRunTime } else { $null }
+        voltageMv = $voltage
+        chemistryCode = if ($null -ne $wb.Chemistry) { [int]$wb.Chemistry } else { $null }
+      }
+    }
+
     $secureBoot = $null
     try { $secureBoot = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch {}
     if ($null -eq $secureBoot) {
@@ -391,6 +530,7 @@ export async function getHardwareInventory(forceRefresh = false) {
       memory = $dimms
       storage = $disks
       network = $nics
+      batteries = $batteries
     } | ConvertTo-Json -Depth 5 -Compress
   `;
 
@@ -479,6 +619,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         modules: memoryModules,
       },
       storage,
+      batteries: normalizeBatteryHealth(data.batteries),
       network: (
         Array.isArray(data.network) ? data.network : data.network ? [data.network] : []
       ).filter(isPlainObject),
