@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   ArrowUpDown,
   Cpu,
   HardDrive,
@@ -9,6 +11,8 @@ import {
   Network,
   OctagonX,
   RefreshCw,
+  RotateCcw,
+  Search,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiPost } from '../lib/api';
@@ -52,12 +56,18 @@ export function OverviewView({
     ramHistory,
     diskIoHistory,
     netIoHistory,
+    sessionPeaks,
     connected,
     connectionError,
     refreshing,
     refreshSnapshot,
+    resetSessionPeaks,
   } = useTelemetry();
   const [busyPid, setBusyPid] = useState<number | null>(null);
+  const [processQuery, setProcessQuery] = useState('');
+  const [userAppsOnly, setUserAppsOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'memoryBytes' | 'cpuSeconds' | 'name' | 'pid'>('memoryBytes');
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [confirmKillTarget, setConfirmKillTarget] = useState<{
     pid: number;
     name: string;
@@ -93,6 +103,32 @@ export function OverviewView({
   const netSparkMax = Math.max(10_000_000, Math.ceil(netPeakBps * 1.15));
   const netSatRatio = netLinkBps > 0 ? netTotalBps / netLinkBps : 0;
   const netTone = netSatRatio >= 0.85 ? 'coral' : netSatRatio >= 0.6 ? 'amber' : 'emerald';
+
+  const visibleProcesses = useMemo(() => {
+    const raw = telemetry?.processes ?? [];
+    const q = processQuery.trim().toLowerCase();
+    const filtered = raw.filter((p) => {
+      if (userAppsOnly && p.isProtected) return false;
+      if (!q) return true;
+      return p.name.toLowerCase().includes(q) || String(p.pid).includes(q);
+    });
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name) * dir;
+      if (sortBy === 'pid') return (a.pid - b.pid) * dir;
+      if (sortBy === 'cpuSeconds') return (a.cpuSeconds - b.cpuSeconds) * dir;
+      return (a.memoryBytes - b.memoryBytes) * dir;
+    });
+  }, [telemetry?.processes, processQuery, userAppsOnly, sortBy, sortDir]);
+
+  function toggleSort(col: 'memoryBytes' | 'cpuSeconds' | 'name' | 'pid') {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'name' || col === 'pid' ? 'asc' : 'desc');
+    }
+  }
 
   async function handleRefreshClick() {
     const res = await refreshSnapshot();
@@ -282,6 +318,24 @@ export function OverviewView({
             <Sparkline values={cpuHistory} tone={cpuTone} />
           </div>
 
+          {sessionPeaks.sampleCount > 1 && (
+            <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] text-ink-muted numeric-table">
+              <span>
+                Session peak <strong className="text-ink">{sessionPeaks.cpuPeakPct}%</strong> · avg{' '}
+                <strong className="text-ink">{sessionPeaks.cpuAvgPct}%</strong>
+              </span>
+              <button
+                type="button"
+                onClick={resetSessionPeaks}
+                title="Reset rolling session peaks across CPU, RAM, Disk I/O, and Network"
+                className="inline-flex items-center gap-1 text-[10.5px] font-sans font-medium text-ink-muted transition-colors hover:text-ink"
+              >
+                <RotateCcw size={10} />
+                Reset
+              </button>
+            </div>
+          )}
+
           {/* Per-core miniature utilization bars */}
           {telemetry && telemetry.cpu.perCore.length > 0 && (
             <div className="mt-4 flex items-end gap-1" aria-label="Per-core utilization">
@@ -336,7 +390,7 @@ export function OverviewView({
             <Sparkline values={ramHistory} tone={ramTone} />
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
+          <div className="mt-4 grid grid-cols-3 gap-3 border-t border-border pt-3 text-xs">
             <div>
               <div className="text-ink-muted">Available Free</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
@@ -347,6 +401,12 @@ export function OverviewView({
               <div className="text-ink-muted">Standby Cache</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
                 {formatBytes(telemetry?.memory.cachedBytes)}
+              </div>
+            </div>
+            <div>
+              <div className="text-ink-muted">Session Peak</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {sessionPeaks.sampleCount > 0 ? `${sessionPeaks.ramPeakPct}%` : '—'}
               </div>
             </div>
           </div>
@@ -428,7 +488,7 @@ export function OverviewView({
             <Sparkline values={diskIoHistory} max={diskSparkMax} tone={diskTone} />
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
+          <div className="mt-4 grid grid-cols-3 gap-3 border-t border-border pt-3 text-xs">
             <div>
               <div className="text-ink-muted">Read Speed</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
@@ -439,6 +499,14 @@ export function OverviewView({
               <div className="text-ink-muted">Write Speed</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
                 {formatTransferRate(telemetry?.diskIo?.writeBytesPerSec ?? 0)}
+              </div>
+            </div>
+            <div>
+              <div className="text-ink-muted">Session Peak</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {sessionPeaks.sampleCount > 0
+                  ? formatTransferRate(sessionPeaks.diskPeakBytesPerSec)
+                  : '—'}
               </div>
             </div>
           </div>
@@ -470,7 +538,7 @@ export function OverviewView({
             <Sparkline values={netIoHistory} max={netSparkMax} tone={netTone} />
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
+          <div className="mt-4 grid grid-cols-3 gap-3 border-t border-border pt-3 text-xs">
             <div>
               <div className="text-ink-muted">Download (Rx)</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
@@ -481,6 +549,14 @@ export function OverviewView({
               <div className="text-ink-muted">Upload (Tx)</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
                 {formatBitrate(telemetry?.networkIo?.txBitsPerSec ?? 0)}
+              </div>
+            </div>
+            <div>
+              <div className="text-ink-muted">Session Peak</div>
+              <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
+                {sessionPeaks.sampleCount > 0
+                  ? formatBitrate(sessionPeaks.netPeakBitsPerSec)
+                  : '—'}
               </div>
             </div>
           </div>
@@ -504,34 +580,103 @@ export function OverviewView({
 
       {/* Bottom Split: Top Processes (7 cols) + Storage Volumes (5 cols) */}
       <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Top Resource Hogs */}
+        {/* Top Resource Hogs / Process Radar */}
         <div className="surface-card-crafted min-w-0 rounded-[20px] p-5 xl:col-span-8">
-          <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
-              <h2 className="font-display text-base font-bold text-ink">Top Memory Processes</h2>
+              <h2 className="font-display text-base font-bold text-ink">Process Radar</h2>
               <p className="text-xs text-ink-muted">
                 Protected Windows kernel processes cannot be terminated from DGC_RigPulse.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={refreshing || busyPid !== null}
-              onClick={() => void handleRefreshClick()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-50"
-            >
-              <RefreshCw size={13} className={cn(refreshing && 'animate-spin')} />
-              {refreshing ? 'Refreshing...' : 'Refresh'}
-            </button>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <div className="relative w-36 sm:w-44">
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-muted"
+                />
+                <input
+                  type="search"
+                  aria-label="Filter processes"
+                  value={processQuery}
+                  onChange={(e) => setProcessQuery(e.target.value)}
+                  placeholder="Filter name or PID..."
+                  className="w-full rounded-lg border border-border bg-elevated py-1.5 pr-2.5 pl-7 text-xs text-ink placeholder:text-ink-muted"
+                />
+              </div>
+              <button
+                type="button"
+                aria-pressed={userAppsOnly}
+                onClick={() => setUserAppsOnly((v) => !v)}
+                className={cn(
+                  'shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors',
+                  userAppsOnly
+                    ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                    : 'border border-border bg-elevated text-ink-secondary hover:text-ink'
+                )}
+              >
+                User Apps
+              </button>
+              <button
+                type="button"
+                disabled={refreshing || busyPid !== null}
+                onClick={() => void handleRefreshClick()}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={cn(refreshing && 'animate-spin')} />
+                {refreshing ? 'Refreshing...' : 'Refresh'}
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                  <th className="py-2 pr-3">Process</th>
-                  <th className="px-2 py-2 text-right">PID</th>
-                  <th className="px-2 py-2 text-right">Working Set</th>
-                  <th className="px-2 py-2 text-right">CPU Time</th>
+                  <th className="py-2 pr-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('name')}
+                      className="inline-flex items-center gap-1 uppercase hover:text-ink"
+                    >
+                      Process
+                      {sortBy === 'name' &&
+                        (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                    </button>
+                  </th>
+                  <th className="px-2 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('pid')}
+                      className="inline-flex items-center justify-end gap-1 uppercase hover:text-ink"
+                    >
+                      PID
+                      {sortBy === 'pid' &&
+                        (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                    </button>
+                  </th>
+                  <th className="px-2 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('memoryBytes')}
+                      className="inline-flex items-center justify-end gap-1 uppercase hover:text-ink"
+                    >
+                      Working Set
+                      {sortBy === 'memoryBytes' &&
+                        (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                    </button>
+                  </th>
+                  <th className="px-2 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('cpuSeconds')}
+                      className="inline-flex items-center justify-end gap-1 uppercase hover:text-ink"
+                    >
+                      CPU Time
+                      {sortBy === 'cpuSeconds' &&
+                        (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                    </button>
+                  </th>
                   <th className="px-2 py-2">Priority</th>
                   <th className="py-2 pl-2 text-right">Action</th>
                 </tr>
@@ -543,8 +688,14 @@ export function OverviewView({
                       Sampling active Windows processes...
                     </td>
                   </tr>
+                ) : visibleProcesses.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-ink-muted">
+                      No active processes match the current filter.
+                    </td>
+                  </tr>
                 ) : (
-                  telemetry!.processes.map((proc) => {
+                  visibleProcesses.map((proc) => {
                     const anyBusy = busyPid !== null;
                     const isConfirming =
                       confirmKillTarget !== null &&

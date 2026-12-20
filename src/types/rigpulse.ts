@@ -154,6 +154,13 @@ export interface StartupItem {
   command: string;
   enabled: boolean;
   requiresAdmin: boolean;
+  executablePath?: string | null;
+  targetExists?: boolean | null;
+  fileSizeBytes?: number | null;
+  publisher?: string | null;
+  fileDescription?: string | null;
+  impact?: 'high' | 'medium' | 'low' | 'orphaned';
+  impactReason?: string;
 }
 
 export interface ScheduledTaskItem {
@@ -213,8 +220,11 @@ export interface OptimizerPreset {
   badge: string;
   description: string;
   tweakIds: string[];
-  preferredPlan: 'high' | 'balanced';
+  preferredPlan: 'high' | 'balanced' | null;
   recommendedForBattery: boolean;
+  isCustom?: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
   applicableCount: number;
   optimizedCount: number;
   pendingCount: number;

@@ -14,17 +14,20 @@ Built as a fast local web dashboard + tiny native Windows launcher (`DGC_RigPuls
 ### Telemetry Overview — Alabaster Light
 ![DGC_RigPulse Telemetry Overview in Alabaster Light](docs/screenshots/overview-light.png)
 
-### Safety, Updates & Rollback Center
+### Safe Windows Optimizer & Profiles
+![DGC_RigPulse Safe Windows Optimizer and Profiles](docs/screenshots/optimizer-profiles.png)
+
+### Safety, Updates, Rollback & Health Report Export
 ![DGC_RigPulse Safety, Updates & Rollback](docs/screenshots/safety-updates.png)
 
 ---
 
 ## Features
 
-- **Live Telemetry & Process Radar** — Real-time CPU (overall + per-thread bars), Memory pressure (Active / Free / Standby), GPU utilization & 64-bit VRAM tracking (locale-invariant CIM GPU counters + `nvidia-smi`), live **Disk I/O (`MB/s` Read/Write)** and **Network (`Mbps` Download/Upload)** throughput sparklines, Storage volumes, and Top Memory Processes with priority controls and kernel-process protection. Powered by a lightweight persistent worker (no repeated PowerShell spawning).
+- **Live Telemetry & Process Radar** — Real-time CPU (overall + per-thread bars), Memory pressure (Active / Free / Standby), GPU utilization & 64-bit VRAM tracking (locale-invariant CIM GPU counters + `nvidia-smi`), live **Disk I/O (`MB/s` Read/Write)** and **Network (`Mbps` Download/Upload)** throughput sparklines with **rolling session peaks & averages**, Storage volumes, and a searchable/sortable **Process Radar** (filter by name/PID, toggle User Apps only, sort by Working Set / CPU Time / PID / Name, adjust priorities, and protect critical Windows kernel processes). Powered by a lightweight persistent worker (no repeated PowerShell spawning).
 - **Hardware Specifications, SMART Health & Battery Inspector** — Deep WMI/CIM + 64-bit Display registry inventory: CPU socket & L2/L3 caches, full GPU VRAM (bypasses Windows' 32-bit `4095 MB` WMI cap), populated RAM DIMMs & MT/s speeds, Motherboard/BIOS/Secure Boot/TPM 2.0, physical NVMe/SSD/HDD drives with **zero-Ring-0 SMART health, temperature, wear/life remaining, power-on hours, and media error counters** (`Get-StorageReliabilityCounter`), **Laptop Battery Health** (design vs. full-charged capacity, wear %, cycle count, chemistry, and voltage — auto-hidden on desktops), network adapters (with MAC privacy toggle), and one-click **Copy Specs (Markdown)**.
 - **Smart Deep Cleaner *(Dry-Run First)*** — Scans and previews exact sizes across verified Windows, GPU shader (`DirectX`, `NVIDIA`, `AMD`), **Browser caches** (Microsoft Edge, Google Chrome, Brave, Mozilla Firefox — cache folders only, never touching cookies, sessions, bookmarks, or history), Recycle Bin, and developer caches (`npm`, `pnpm`, `pip`, `uv`, `NuGet`) with two-step deletion confirmation. Never follows symlinks or touches personal folders.
-- **Safe Windows 10/11 Optimizer, Profiles & Background Audit** — One-click **Optimization Profiles** (*Gaming & Low-Latency*, *Balanced Creator*, *Quiet / Battery Saver*), `powercfg` Power Plan switching, reversible **Ultimate Performance** scheme unlocker, 12 OS-build-gated reversible Windows 10/11 registry tweaks (automatically gating Win10-only vs. Win11-only builds, showing exact keys, current/target values, risk/reboot badges, and automatic laptop/battery detection), non-destructive `StartupApproved\Run` toggles, and a **Reversible Scheduled Tasks & Third-Party Services Audit** strictly excluding core Microsoft/System32 OS components.
+- **Safe Windows 10/11 Optimizer, Custom Profiles & Startup Impact Inspector** — Built-in and **Custom User Optimization Profiles** (save your own curated tweak sets + power plan locally, and export/import allowlist-validated JSON profiles), `powercfg` Power Plan switching, reversible **Ultimate Performance** scheme unlocker, 12 OS-build-gated reversible Windows 10/11 registry tweaks, **Startup Apps Impact & Orphaned Target Inspector** (resolves startup `.exe` metadata, publisher, binary size, and flags missing/broken startup entries with `High Impact` / `Orphaned` filters and non-destructive `StartupApproved\Run` toggles), and a **Reversible Scheduled Tasks & Third-Party Services Audit** strictly excluding core Microsoft/System32 OS components.
 - **System Integrity & Network/DNS Diagnostics** — Allowlisted Windows **DISM & SFC** read-only checks and guided repairs (`CheckHealth`, `ScanHealth`, `sfc /verifyonly`, `RestoreHealth`, `sfc /scannow`) with pending-reboot detection and clean UTF-16/progress-stripped logs, plus live LAN gateway & public DNS latency/jitter probes, system DNS resolution benchmarks, Windows TCP/IP global stack inspection, and safe DNS Flush / Winsock Reset actions.
 - **Official Driver & Runtime Health Center** — Multi-class signed PnP driver audit (recognizes Microsoft `2006-06-21` OS Inbox drivers cleanly without false "20y+ aging" warnings), one-click `pnputil` third-party driver backup, official Microsoft Windows Update (WHQL) scanner, Winget upgrade/install/uninstall manager with live output logs (and graceful App Installer prompt on older Windows 10), and auto-detected official vendor links.
 - **Safety, Updates, Rollback & Health Report Center** — Clear Standard vs. Administrator elevation status, one-click Windows System Restore Point creator, persistent HMAC-authenticated local `%LOCALAPPDATA%\DGC_RigPulse\audit-log.json` rollback history (or `.\data\audit-log.json` in portable mode) with **Batch Revert All**, a **Sanitized System Health Report Exporter** (Markdown or JSON with privacy redaction enabled by default), and a built-in **GitHub Releases Auto-Updater** with mandatory `SHA256SUMS.txt` and Windows Authenticode signature checks (supports both Windows Installer and Portable ZIP upgrades while preserving user data, with an opt-out toggle for offline/air-gapped use).
@@ -52,9 +55,18 @@ Download the latest release from **GitHub Releases** (no Node.js or Git required
 - **Portable ZIP:** `DGC_RigPulse-v1.1.0-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
 - Verify downloads against `SHA256SUMS.txt` and/or GitHub Build Provenance Attestations (`gh attestation verify <file> --repo dg8-cyber/DGC_RigPulse`).
 
-> **Note on Windows SmartScreen & Build Provenance:** Official releases are compiled exclusively on GitHub-hosted runners and published with `SHA256SUMS.txt` plus cryptographically signed **GitHub Build Provenance Attestations (SLSA)** (see [Build Provenance & Code Signing Policy](docs/CODE_SIGNING.md)). Because release binaries do not yet carry a Windows Authenticode certificate, Windows SmartScreen may show an "Unknown publisher" prompt on first run. You can verify the release provenance with `gh attestation verify` or inspect the source and build locally in ~10 seconds using Option B below.
+> **Note on Windows SmartScreen & Build Provenance:** Official releases are compiled exclusively on GitHub-hosted runners and published with `SHA256SUMS.txt` plus cryptographically signed **GitHub Build Provenance Attestations (SLSA)** (see [Build Provenance & Code Signing Policy](docs/CODE_SIGNING.md)). Because release binaries do not yet carry a Windows Authenticode certificate, Windows SmartScreen may show an "Unknown publisher" prompt on first run. You can verify the release provenance with `gh attestation verify` or inspect the source and build locally in ~10 seconds using Option C below.
 
-### Option B — Build From Source
+### Option B — Install via Scoop (Official Bucket)
+
+```powershell
+scoop bucket add dgc-rigpulse https://github.com/dg8-cyber/DGC_RigPulse
+scoop install dgc-rigpulse/dgc-rigpulse
+```
+
+Validated Winget v1.9.0 manifests for `DGC.RigPulse` also live in [`packaging/winget/`](./packaging/winget/) — see [docs/DISTRIBUTION.md](./docs/DISTRIBUTION.md) for Scoop persistence and `microsoft/winget-pkgs` submission details.
+
+### Option C — Build From Source
 
 Requirements: **Windows 10/11 (x64)** and **Node.js 20+**.
 

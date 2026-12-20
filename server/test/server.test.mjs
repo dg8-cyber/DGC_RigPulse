@@ -6,14 +6,22 @@ import path from 'node:path';
 import {
   CURATED_TWEAKS,
   OPTIMIZER_PRESETS,
+  classifyStartupImpact,
+  deleteCustomProfile,
+  enrichStartupItem,
   evaluatePresetSummary,
   evaluateTweakCompatibility,
+  extractStartupExecutablePath,
   getTweaksStatus,
   getWindowsOsInfo,
+  importCustomProfile,
   parsePowerCfgDuplicateGuid,
   parsePowerCfgList,
   parseWindowsBuild,
   pickPreferredPowerPlan,
+  readCustomProfiles,
+  saveCustomProfile,
+  validateCustomProfileInput,
 } from '../lib/optimizer.mjs';
 import {
   isProtectedScheduledTask,
@@ -90,6 +98,11 @@ import {
   resolveTargetVersion,
   toWindowsAssemblyVersion,
 } from '../../scripts/bump-version.mjs';
+import {
+  buildScoopManifest,
+  buildWingetManifests,
+  parseSha256SumsMap,
+} from '../../scripts/generate-manifests.mjs';
 import { createRigPulseServer, resolveSafeDistPath } from '../index.mjs';
 
 function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, body = null }) {
@@ -2414,7 +2427,7 @@ describe('DGC_RigPulse v1.1.0 features', () => {
       assert.equal(presetRes.status, 200);
       const presetData = JSON.parse(presetRes.body);
       assert.equal(presetData.ok, true);
-      assert.equal(presetData.presets.length, 3);
+      assert.equal(presetData.presets.filter((p) => !p.isCustom).length, 3);
 
       const reportRes = await rawHttpRequest({
         port,
@@ -2623,5 +2636,227 @@ describe('DGC_RigPulse Track 1 release tooling & Authenticode verification', () 
     assert.match(dryOut, /\[dry-run\] Bumping DGC_RigPulse \d+\.\d+\.\d+ -> \d+\.\d+\.\d+/);
     assert.ok(dryOut.includes('updated: package.json'));
     assert.ok(dryOut.includes('updated: CHANGELOG.md'));
+  });
+});
+
+describe('DGC_RigPulse v1.2.0 distribution & features', () => {
+  it('generates valid Scoop and Winget manifests from SHA256SUMS and rejects bad hashes', () => {
+    const portableHash = 'af53083f53cb24a533630cfa4481bfbb56a46051c408d03d3cdd2cdc779c5805';
+    const setupHash = '67c9bb48b5248fac9a9c684a70b17857f0fa0025ee8ba8f1841ffa107155671d';
+    const sumsText = `${portableHash}  DGC_RigPulse-v1.1.0-win-x64-portable.zip\n${setupHash}  DGC_RigPulse-v1.1.0-win-x64-Setup.exe\n`;
+    const map = parseSha256SumsMap(sumsText);
+    assert.equal(map.get('DGC_RigPulse-v1.1.0-win-x64-portable.zip'), portableHash);
+    assert.equal(map.get('DGC_RigPulse-v1.1.0-win-x64-Setup.exe'), setupHash);
+
+    const scoop = JSON.parse(buildScoopManifest({ version: '1.2.0', portableSha256: portableHash }));
+    assert.equal(scoop.version, '1.2.0');
+    assert.equal(scoop.architecture['64bit'].hash, portableHash);
+    assert.equal(scoop.persist, 'data');
+    assert.ok(scoop.architecture['64bit'].url.includes('/v1.2.0/DGC_RigPulse-v1.2.0-win-x64-portable.zip'));
+
+    const winget = buildWingetManifests({
+      version: '1.2.0',
+      installerSha256: setupHash,
+      releaseDate: '2026-12-21',
+    });
+    assert.ok(winget.versionYaml.includes('PackageVersion: 1.2.0'));
+    assert.ok(winget.installerYaml.includes(`InstallerSha256: ${setupHash.toUpperCase()}`));
+    assert.ok(winget.installerYaml.includes("ProductCode: '{8D6B2A1E-9C4F-4E3A-B7D1-4F2C8E91A501}_is1'"));
+    assert.ok(winget.localeYaml.includes('ReleaseNotesUrl: https://github.com/dg8-cyber/DGC_RigPulse/releases/tag/v1.2.0'));
+
+    assert.throws(() => buildScoopManifest({ version: 'bad', portableSha256: portableHash }), /Invalid SemVer/);
+    assert.throws(() => buildScoopManifest({ version: '1.2.0', portableSha256: 'short' }), /Invalid portable ZIP SHA-256/);
+    assert.throws(
+      () => buildWingetManifests({ version: '1.2.0', installerSha256: setupHash, releaseDate: '2026/12/21' }),
+      /Invalid release date/
+    );
+  });
+
+  it('resolves Windows startup executable paths and classifies orphaned/high/medium/low impact cleanly', () => {
+    const fakeEnv = {
+      LOCALAPPDATA: 'C:\\Users\\Tester\\AppData\\Local',
+      ProgramFiles: 'C:\\Program Files',
+    };
+
+    const quoted = extractStartupExecutablePath('"C:\\Program Files (x86)\\Steam\\steam.exe" -silent', fakeEnv);
+    assert.equal(quoted.resolvedPath, 'C:\\Program Files (x86)\\Steam\\steam.exe');
+    assert.equal(quoted.isShellHost, false);
+
+    const envExpanded = extractStartupExecutablePath('%LOCALAPPDATA%\\Discord\\Update.exe --processStart Discord.exe', fakeEnv);
+    assert.equal(envExpanded.resolvedPath, 'C:\\Users\\Tester\\AppData\\Local\\Discord\\Update.exe');
+
+    const unquotedSpaces = extractStartupExecutablePath('C:\\Program Files\\Vendor App\\helper.exe /tray', fakeEnv);
+    assert.equal(unquotedSpaces.resolvedPath, 'C:\\Program Files\\Vendor App\\helper.exe');
+
+    const shellHost = extractStartupExecutablePath('C:\\Windows\\System32\\wscript.exe //B C:\\temp\\run.vbs', fakeEnv);
+    assert.equal(shellHost.isShellHost, true);
+
+    const orphaned = classifyStartupImpact({
+      name: 'OldApp',
+      resolvedPath: 'C:\\Program Files\\OldApp\\old.exe',
+      targetExists: false,
+    });
+    assert.equal(orphaned.impact, 'orphaned');
+
+    const highLauncher = enrichStartupItem(
+      {
+        id: 'HKCU::Steam',
+        scope: 'HKCU',
+        name: 'Steam',
+        command: '"C:\\Program Files (x86)\\Steam\\steam.exe" -silent',
+        enabled: true,
+        requiresAdmin: false,
+        targetExists: true,
+        fileSizeBytes: 4 * 1024 * 1024,
+        publisher: 'Valve Corporation',
+      },
+      fakeEnv
+    );
+    assert.equal(highLauncher.impact, 'high');
+    assert.equal(highLauncher.publisher, 'Valve Corporation');
+
+    const medHelper = classifyStartupImpact({
+      name: 'LogiUpdater',
+      resolvedPath: 'C:\\Program Files\\Logi\\updater.exe',
+      targetExists: true,
+      fileSizeBytes: 2 * 1024 * 1024,
+    });
+    assert.equal(medHelper.impact, 'medium');
+
+    const lowUtil = classifyStartupImpact({
+      name: 'TinyClip',
+      resolvedPath: 'C:\\Tools\\tinyclip.exe',
+      targetExists: true,
+      fileSizeBytes: 256 * 1024,
+    });
+    assert.equal(lowUtil.impact, 'low');
+  });
+
+  it('validates, persists, imports, exports, and deletes custom optimization profiles via API', async () => {
+    // Reject unknown tweak IDs (strict allowlist) and built-in IDs
+    const badTweak = validateCustomProfileInput({
+      title: 'Injected',
+      tweakIds: ['game-mode', 'arbitrary-reg-key'],
+    });
+    assert.equal(badTweak.ok, false);
+    assert.match(badTweak.error, /Unknown or unsupported tweak ID/i);
+
+    const badId = validateCustomProfileInput({
+      id: 'gaming-low-latency',
+      title: 'Collision',
+      tweakIds: ['game-mode'],
+    });
+    assert.equal(badId.ok, false);
+
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-profiles-'));
+    const prevDataDir = process.env.DGC_RIGPULSE_DATA_DIR;
+    process.env.DGC_RIGPULSE_DATA_DIR = tmpDir;
+
+    const srv = createRigPulseServer({ port: 0, autoExit: false, allowViteDevOrigin: false });
+    await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+    const port = srv.server.address().port;
+    const headers = {
+      Host: `127.0.0.1:${port}`,
+      'X-RigPulse-Token': srv.sessionToken,
+      'Content-Type': 'application/json',
+    };
+
+    try {
+      // Create custom profile via HTTP
+      const createRes = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/optimizer/presets/custom',
+        headers,
+        body: JSON.stringify({
+          title: 'Streaming Focus',
+          description: 'Quiet desktop for OBS sessions',
+          tweakIds: ['game-mode', 'game-dvr', 'game-mode'],
+          preferredPlan: 'balanced',
+        }),
+      });
+      assert.equal(createRes.status, 200);
+      const created = JSON.parse(createRes.body);
+      assert.equal(created.ok, true);
+      assert.match(created.profile.id, /^custom-streaming-focus-[0-9a-f]{6}$/);
+      assert.deepEqual(created.profile.tweakIds, ['game-mode', 'game-dvr']);
+
+      // Import wrapped JSON profile (must get fresh ID and reject unknown tweak)
+      const importRes = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/optimizer/presets/custom/import',
+        headers,
+        body: JSON.stringify({
+          schema: 'dgc-rigpulse-profile-v1',
+          profile: {
+            id: created.profile.id,
+            title: 'Imported Rig',
+            tweakIds: ['transparency-fx', 'bing-start-search'],
+            preferredPlan: null,
+          },
+        }),
+      });
+      assert.equal(importRes.status, 200);
+      const imported = JSON.parse(importRes.body);
+      assert.equal(imported.ok, true);
+      assert.notEqual(imported.profile.id, created.profile.id);
+
+      const badImport = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/optimizer/presets/custom/import',
+        headers,
+        body: JSON.stringify({ title: 'Evil', tweakIds: ['not-real'] }),
+      });
+      assert.equal(badImport.status, 400);
+
+      // Verify both appear in /api/optimizer/presets and persisted store
+      const stored = await readCustomProfiles();
+      assert.equal(stored.length, 2);
+
+      // Cannot delete built-in preset
+      const delBuiltIn = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/optimizer/presets/custom/delete',
+        headers,
+        body: JSON.stringify({ id: 'gaming-low-latency' }),
+      });
+      assert.equal(delBuiltIn.status, 400);
+
+      // Delete custom profile cleanly
+      const delCustom = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/optimizer/presets/custom/delete',
+        headers,
+        body: JSON.stringify({ id: created.profile.id }),
+      });
+      assert.equal(delCustom.status, 200);
+      assert.equal((await readCustomProfiles()).length, 1);
+
+      // Direct cleanup via deleteCustomProfile + saveCustomProfile sanity
+      const directDel = await deleteCustomProfile(imported.profile.id);
+      assert.equal(directDel.ok, true);
+      assert.equal((await readCustomProfiles()).length, 0);
+      const directSave = await saveCustomProfile({
+        title: 'Quick Save',
+        tweakIds: ['game-mode'],
+      });
+      assert.equal(directSave.ok, true);
+      const directImport = await importCustomProfile({
+        title: 'Quick Import',
+        tweakIds: ['game-dvr'],
+      });
+      assert.equal(directImport.ok, true);
+    } finally {
+      await new Promise((resolve) => srv.server.close(resolve));
+      if (prevDataDir === undefined) delete process.env.DGC_RIGPULSE_DATA_DIR;
+      else process.env.DGC_RIGPULSE_DATA_DIR = prevDataDir;
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

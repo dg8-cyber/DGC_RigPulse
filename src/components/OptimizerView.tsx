@@ -1,21 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   Check,
   Cog,
+  Download,
   Flame,
   Info,
   Lock,
+  Plus,
   Power,
   RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Trash2,
+  Upload,
+  X,
   Zap,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
-import { formatRelativeDate } from '../lib/format';
+import { formatBytes, formatRelativeDate } from '../lib/format';
 import type {
   CuratedTweak,
   OptimizerPreset,
@@ -29,6 +35,7 @@ import type {
 } from '../types/rigpulse';
 
 type OptimizerTab = 'tweaks' | 'startup' | 'tasks' | 'services';
+type StartupFilter = 'all' | 'enabled' | 'high' | 'orphaned' | 'disabled';
 
 export function OptimizerView({
   isAdmin,
@@ -57,10 +64,18 @@ export function OptimizerView({
   const [confirmPresetId, setConfirmPresetId] = useState<string | null>(null);
   const [plansError, setPlansError] = useState<string | null>(null);
   const [startupQuery, setStartupQuery] = useState('');
+  const [startupFilter, setStartupFilter] = useState<StartupFilter>('all');
   const [tasksQuery, setTasksQuery] = useState('');
   const [servicesQuery, setServicesQuery] = useState('');
   const [hideUnsupported, setHideUnsupported] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [customTitle, setCustomTitle] = useState('');
+  const [customDesc, setCustomDesc] = useState('');
+  const [customPlan, setCustomPlan] = useState<'none' | 'balanced' | 'high'>('none');
+  const [customTweakIds, setCustomTweakIds] = useState<Set<string>>(() => new Set());
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const tasksAbortRef = useRef<AbortController | null>(null);
@@ -454,13 +469,192 @@ export function OptimizerView({
     }
   }
 
+  function openCustomComposer() {
+    const activeIds = tweaks.filter((t) => t.supported && t.isOptimized).map((t) => t.id);
+    const seedIds =
+      activeIds.length > 0
+        ? activeIds
+        : tweaks
+            .filter((t) => t.supported && t.risk === 'safe' && !t.requiresAdmin)
+            .slice(0, 4)
+            .map((t) => t.id);
+    setCustomTitle('');
+    setCustomDesc('');
+    setCustomPlan('none');
+    setCustomTweakIds(new Set(seedIds));
+    setComposerOpen(true);
+  }
+
+  function toggleCustomTweak(id: string) {
+    setCustomTweakIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function handleSaveCustomProfile() {
+    if (busyKey !== null || mutatingRef.current) return;
+    const title = customTitle.trim();
+    if (title.length < 2) {
+      setBanner({ kind: 'err', text: 'Enter a profile name (at least 2 characters).' });
+      return;
+    }
+    if (customTweakIds.size === 0) {
+      setBanner({ kind: 'err', text: 'Select at least one curated tweak for the custom profile.' });
+      return;
+    }
+    mutatingRef.current = true;
+    setBusyKey('preset:save-custom');
+    setBanner(null);
+    try {
+      const res = await apiPost<{ ok: true; profile: OptimizerPreset }>(
+        '/api/optimizer/presets/custom',
+        {
+          title,
+          description: customDesc.trim() || `Custom profile with ${customTweakIds.size} curated tweaks.`,
+          tweakIds: Array.from(customTweakIds),
+          preferredPlan: customPlan === 'none' ? null : customPlan,
+        }
+      );
+      if (!mountedRef.current) return;
+      setComposerOpen(false);
+      setBanner({
+        kind: 'ok',
+        text: `Saved custom optimization profile "${res.profile.title}".`,
+      });
+      await loadAll();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save custom profile.',
+      });
+    } finally {
+      mutatingRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
+    }
+  }
+
+  function handleExportProfile(preset: OptimizerPreset) {
+    const payload = {
+      schema: 'dgc-rigpulse-profile-v1',
+      exportedAt: new Date().toISOString(),
+      profile: {
+        title: preset.title,
+        description: preset.description,
+        tweakIds: preset.tweakIds,
+        preferredPlan: preset.preferredPlan,
+        recommendedForBattery: preset.recommendedForBattery,
+      },
+    };
+    const slug = preset.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'profile';
+    const blob = new Blob([JSON.stringify(payload, null, 2) + '\n'], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rigpulse-profile-${slug}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setBanner({ kind: 'ok', text: `Exported "${preset.title}" profile JSON.` });
+  }
+
+  async function handleImportProfileFile(file: File | null) {
+    if (!file || busyKey !== null || mutatingRef.current) return;
+    if (file.size > 256 * 1024) {
+      setBanner({ kind: 'err', text: 'Profile JSON file is too large (max 256 KB).' });
+      return;
+    }
+    mutatingRef.current = true;
+    setBusyKey('preset:import-custom');
+    setBanner(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Imported JSON must be a RigPulse profile object.');
+      }
+      const res = await apiPost<{ ok: true; profile: OptimizerPreset }>(
+        '/api/optimizer/presets/custom/import',
+        parsed as Record<string, unknown>
+      );
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'ok',
+        text: `Imported custom profile "${res.profile.title}" (${res.profile.tweakIds.length} verified tweaks).`,
+      });
+      await loadAll();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to import profile JSON.',
+      });
+    } finally {
+      mutatingRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
+    }
+  }
+
+  async function handleDeleteCustomProfile(preset: OptimizerPreset) {
+    if (busyKey !== null || mutatingRef.current) return;
+    mutatingRef.current = true;
+    setBusyKey(`preset:delete:${preset.id}`);
+    setBanner(null);
+    try {
+      await apiPost('/api/optimizer/presets/custom/delete', { id: preset.id });
+      if (!mountedRef.current) return;
+      setConfirmDeleteId(null);
+      setBanner({ kind: 'ok', text: `Deleted custom profile "${preset.title}".` });
+      await loadAll();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to delete custom profile.',
+      });
+    } finally {
+      mutatingRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
+    }
+  }
+
+  const startupCounts = useMemo(() => {
+    let enabled = 0;
+    let disabled = 0;
+    let high = 0;
+    let orphaned = 0;
+    for (const s of startup) {
+      if (s.enabled) enabled += 1;
+      else disabled += 1;
+      if (s.impact === 'high') high += 1;
+      if (s.impact === 'orphaned') orphaned += 1;
+    }
+    return { all: startup.length, enabled, disabled, high, orphaned };
+  }, [startup]);
+
   const filteredStartup = useMemo(() => {
     const q = startupQuery.trim().toLowerCase();
-    if (!q) return startup;
-    return startup.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.command.toLowerCase().includes(q)
-    );
-  }, [startup, startupQuery]);
+    return startup.filter((s) => {
+      if (startupFilter === 'enabled' && !s.enabled) return false;
+      if (startupFilter === 'disabled' && s.enabled) return false;
+      if (startupFilter === 'high' && s.impact !== 'high') return false;
+      if (startupFilter === 'orphaned' && s.impact !== 'orphaned') return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.command.toLowerCase().includes(q) ||
+        (s.publisher || '').toLowerCase().includes(q) ||
+        (s.fileDescription || '').toLowerCase().includes(q)
+      );
+    });
+  }, [startup, startupQuery, startupFilter]);
 
   const filteredTasks = useMemo(() => {
     const q = tasksQuery.trim().toLowerCase();
@@ -654,26 +848,160 @@ export function OptimizerView({
         </div>
       </section>
 
-      {/* One-Click Optimization Presets */}
+      {/* One-Click Optimization Presets & Custom Profiles */}
       {presets.length > 0 && (
         <section className="surface-card-crafted rounded-[20px] p-5">
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal size={16} className="text-emerald-accent" />
-              <h2 className="font-display text-base font-bold text-ink">Optimization Profiles</h2>
+            <div>
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal size={16} className="text-emerald-accent" />
+                <h2 className="font-display text-base font-bold text-ink">Optimization Profiles</h2>
+              </div>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                Built-in and custom profiles. Every tweak applied is individually reversible in Safety &amp; Rollback.
+              </p>
             </div>
-            <span className="text-xs text-ink-muted">
-              Every tweak applied is individually reversible in Safety &amp; Rollback
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  e.target.value = '';
+                  void handleImportProfileFile(f);
+                }}
+              />
+              <button
+                type="button"
+                disabled={busyKey !== null}
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-45"
+              >
+                <Upload size={13} />
+                {busyKey === 'preset:import-custom' ? 'Importing...' : 'Import JSON'}
+              </button>
+              <button
+                type="button"
+                disabled={busyKey !== null}
+                onClick={() => (composerOpen ? setComposerOpen(false) : openCustomComposer())}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-anchor px-3 py-1.5 text-xs font-semibold text-on-anchor transition-opacity hover:opacity-90 disabled:opacity-45 dark:bg-emerald-accent dark:text-anchor"
+              >
+                {composerOpen ? <X size={13} /> : <Plus size={13} />}
+                {composerOpen ? 'Close Builder' : 'New Custom Profile'}
+              </button>
+            </div>
           </div>
+
+          {composerOpen && (
+            <div className="mb-4 rounded-2xl border border-border-strong bg-elevated p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-ink">
+                    Create Custom Optimization Profile
+                  </h3>
+                  <p className="text-xs text-ink-muted">
+                    Saved locally in your RigPulse data folder. Only allowlisted curated tweaks can be included.
+                  </p>
+                </div>
+                <span className="rounded-md bg-card px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary numeric-table">
+                  {customTweakIds.size} selected
+                </span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+                <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
+                  Profile Name
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={customTitle}
+                    onChange={(e) => setCustomTitle(e.target.value)}
+                    placeholder="e.g. Streaming & Low Noise"
+                    className="rounded-xl border border-border bg-card px-3 py-2 text-xs text-ink placeholder:text-ink-muted"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
+                  Description (Optional)
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={customDesc}
+                    onChange={(e) => setCustomDesc(e.target.value)}
+                    placeholder="Short note on when to use this profile"
+                    className="rounded-xl border border-border bg-card px-3 py-2 text-xs text-ink placeholder:text-ink-muted"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
+                  Preferred Power Plan
+                  <select
+                    value={customPlan}
+                    onChange={(e) =>
+                      setCustomPlan(e.target.value as 'none' | 'balanced' | 'high')
+                    }
+                    className="rounded-xl border border-border bg-card px-3 py-2 text-xs text-ink"
+                  >
+                    <option value="none">Keep current power plan</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="high">High / Ultimate Performance</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {supportedTweaks.map((t) => {
+                  const checked = customTweakIds.has(t.id);
+                  return (
+                    <label
+                      key={t.id}
+                      className={cn(
+                        'flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-xs transition-colors',
+                        checked
+                          ? 'border-emerald-accent/50 bg-emerald-accent/10 text-ink'
+                          : 'border-border bg-card text-ink-secondary hover:border-border-strong'
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleCustomTweak(t.id)}
+                        className="accent-emerald-600"
+                      />
+                      <span className="truncate font-medium">{t.title}</span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3.5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setComposerOpen(false)}
+                  className="rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busyKey !== null || customTweakIds.size === 0 || customTitle.trim().length < 2}
+                  onClick={() => void handleSaveCustomProfile()}
+                  className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                >
+                  {busyKey === 'preset:save-custom' ? 'Saving...' : 'Save Profile'}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
             {presets.map((preset) => {
               const isBusy = busyKey === `preset:${preset.id}`;
               const confirming = confirmPresetId === preset.id;
+              const confirmingDelete = confirmDeleteId === preset.id;
               const fullyApplied =
                 preset.applicableCount > 0 && preset.optimizedCount >= preset.applicableCount;
-              const isBatteryPick = hasBattery && preset.recommendedForBattery;
+              const isBatteryPick = hasBattery && preset.recommendedForBattery && !preset.isCustom;
 
               return (
                 <article
@@ -682,7 +1010,16 @@ export function OptimizerView({
                 >
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="font-display text-sm font-bold text-ink">{preset.title}</h3>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <h3 className="truncate font-display text-sm font-bold text-ink">
+                          {preset.title}
+                        </h3>
+                        {preset.isCustom && (
+                          <span className="shrink-0 rounded-md bg-anchor px-1.5 py-0.5 text-[10px] font-semibold text-on-anchor dark:bg-card dark:text-ink">
+                            Custom
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1.5">
                         {isBatteryPick && (
                           <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[10px] font-semibold text-white dark:text-anchor">
@@ -705,10 +1042,57 @@ export function OptimizerView({
                         ? `${preset.adminSkippedCount} HKLM need Admin`
                         : preset.requiresReboot && !fullyApplied
                           ? 'Includes reboot tweak'
-                          : `${preset.preferredPlan === 'high' ? 'High Perf' : 'Balanced'} plan`}
+                          : preset.preferredPlan === 'high'
+                            ? 'High Perf plan'
+                            : preset.preferredPlan === 'balanced'
+                              ? 'Balanced plan'
+                              : 'Keep power plan'}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        title={`Export "${preset.title}" as JSON`}
+                        aria-label={`Export ${preset.title} as JSON`}
+                        onClick={() => handleExportProfile(preset)}
+                        className="rounded-lg border border-border bg-card p-1.5 text-ink-muted transition-colors hover:border-border-strong hover:text-ink"
+                      >
+                        <Download size={13} />
+                      </button>
+
+                      {preset.isCustom &&
+                        (confirmingDelete ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-lg border border-border bg-card px-2 py-1 text-[11px] font-semibold text-ink-secondary hover:text-ink"
+                            >
+                              Keep
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => void handleDeleteCustomProfile(preset)}
+                              className="rounded-lg bg-coral-accent px-2 py-1 text-[11px] font-semibold text-white"
+                            >
+                              Delete
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            title={`Delete "${preset.title}"`}
+                            aria-label={`Delete ${preset.title}`}
+                            disabled={busyKey !== null}
+                            onClick={() => setConfirmDeleteId(preset.id)}
+                            className="rounded-lg border border-border bg-card p-1.5 text-ink-muted transition-colors hover:border-coral-accent/40 hover:text-coral-accent disabled:opacity-40"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        ))}
+
                       {fullyApplied ? (
                         <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-accent/15 px-3 py-1.5 text-xs font-semibold text-emerald-strong dark:text-emerald-accent">
                           <Check size={13} />
@@ -1026,8 +1410,56 @@ export function OptimizerView({
           })}
         </section>
       ) : tab === 'startup' ? (
-        /* Startup Apps Table */
+        /* Startup Apps & Impact Inspector */
         <section className="surface-card-crafted overflow-hidden rounded-[20px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All', count: startupCounts.all },
+                  { id: 'enabled', label: 'Enabled', count: startupCounts.enabled },
+                  { id: 'high', label: 'High Impact', count: startupCounts.high },
+                  { id: 'orphaned', label: 'Orphaned', count: startupCounts.orphaned },
+                  { id: 'disabled', label: 'Disabled', count: startupCounts.disabled },
+                ] as const
+              ).map((pill) => {
+                const active = startupFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setStartupFilter(pill.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-colors numeric-table',
+                      active
+                        ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                        : 'border border-border bg-card text-ink-secondary hover:text-ink'
+                    )}
+                  >
+                    {pill.label}
+                    <span
+                      className={cn(
+                        'rounded px-1.5 py-0.2 font-mono text-[10px]',
+                        active
+                          ? 'bg-white/20 text-inherit dark:bg-black/20'
+                          : pill.id === 'orphaned' && pill.count > 0
+                            ? 'bg-coral-accent text-white'
+                            : pill.id === 'high' && pill.count > 0
+                              ? 'bg-amber-accent text-white dark:text-anchor'
+                              : 'bg-elevated text-ink-muted'
+                      )}
+                    >
+                      {pill.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-ink-muted">
+              Impact badges inspect executable metadata and target existence locally.
+            </span>
+          </div>
+
           <div className="divide-y divide-border">
             {filteredStartup.length === 0 ? (
               <div className="p-8 text-center text-sm text-ink-muted">
@@ -1037,20 +1469,67 @@ export function OptimizerView({
               filteredStartup.map((item) => {
                 const isBusy = busyKey === `startup:${item.id}`;
                 const locked = item.requiresAdmin && !isAdmin;
+                const impact = item.impact ?? 'low';
+                const impactBadgeClass =
+                  impact === 'orphaned'
+                    ? 'bg-coral-accent text-white'
+                    : impact === 'high'
+                      ? 'bg-amber-accent text-white dark:text-anchor'
+                      : impact === 'medium'
+                        ? 'border border-border bg-card text-ink-secondary'
+                        : 'bg-elevated text-ink-muted';
+                const impactLabel =
+                  impact === 'orphaned'
+                    ? 'Orphaned'
+                    : impact === 'high'
+                      ? 'High Impact'
+                      : impact === 'medium'
+                        ? 'Medium Impact'
+                        : 'Low Impact';
+
                 return (
                   <div
                     key={item.id}
                     className="flex flex-col justify-between gap-3 px-5 py-3.5 sm:flex-row sm:items-center"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-display text-sm font-semibold text-ink">
                           {item.name}
                         </span>
                         <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink-secondary">
                           {item.runKey === 'Run32' ? `${item.scope} (32-bit)` : item.scope}
                         </span>
+                        <span
+                          title={item.impactReason || impactLabel}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            impactBadgeClass
+                          )}
+                        >
+                          {impact === 'orphaned' && <AlertTriangle size={11} />}
+                          {impactLabel}
+                        </span>
+                        {item.fileSizeBytes !== null && item.fileSizeBytes !== undefined && (
+                          <span className="font-mono text-[10.5px] text-ink-muted numeric-table">
+                            {formatBytes(item.fileSizeBytes, 1)}
+                          </span>
+                        )}
                       </div>
+                      {(item.publisher || item.fileDescription || impact === 'orphaned') && (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-secondary">
+                          {item.publisher && <span className="font-medium">{item.publisher}</span>}
+                          {item.publisher && item.fileDescription && (
+                            <span className="text-ink-muted">·</span>
+                          )}
+                          {item.fileDescription && <span>{item.fileDescription}</span>}
+                          {impact === 'orphaned' && (
+                            <span className="font-medium text-coral-accent">
+                              Missing executable on disk
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
                         {item.command}
                       </div>

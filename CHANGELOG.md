@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Scoop Bucket & Winget Manifests** (`bucket/dgc-rigpulse.json`, `packaging/winget/`, `scripts/generate-manifests.mjs`, `docs/DISTRIBUTION.md`): Added a live built-in Scoop bucket with `data` persistence and `autoupdate`, validated Winget v1.9.0 manifests for `DGC.RigPulse` (`winget validate` passing), and a manifest generator script (`npm run manifests:generate`).
+- **Startup Impact & Orphaned Target Inspector** (`OptimizerView`, `server/lib/optimizer.mjs`): Resolves startup command executable paths locally (expanding Windows environment variables without executing targets), reads publisher, description, and binary size, flags broken/missing startup executables (`Orphaned`), and adds `All` / `Enabled` / `High Impact` / `Orphaned` / `Disabled` filter pills.
+- **Process Radar Search, Sort & Rolling Session Peaks** (`OverviewView`, `src/lib/useTelemetry.ts`): Added live process filtering by name/PID, a `User Apps` toggle hiding protected Windows kernel processes, clickable column sorting (`Process`, `PID`, `Working Set`, `CPU Time`), and rolling session peak/average metrics across CPU, Memory, Disk I/O, and Network cards with one-click reset.
+- **Custom Optimization Profiles + JSON Export/Import** (`OptimizerView`, `server/lib/optimizer.mjs`, `server/index.mjs`): Save custom profiles locally in `%LOCALAPPDATA%\DGC_RigPulse\custom-profiles.json` (or `.\data\custom-profiles.json` in portable mode), export any built-in or custom profile to JSON, import JSON profiles with strict `CURATED_TWEAKS` allowlist validation, and apply or delete custom profiles with full audit rollback logging.
+
+### Changed
+- **Refreshed Screenshots**: Updated sanitized Light and Dark screenshots in `docs/screenshots/` and added the Safe Windows Optimizer & Profiles preview to `README.md`.
+
+### Fixed
+- **PowerShell 5.1 Module Isolation (`PSModulePath`)** (`server/lib/ps.mjs`, `server/lib/telemetry.mjs`, `server/lib/updater.mjs`): Sanitized inherited `PSModulePath` when spawning `WindowsPowerShell\v1.0\powershell.exe`, fixing `Get-AuthenticodeSignature` failures when launched from PowerShell 7 (`pwsh`) and preventing user-profile module hijacking when elevated.
+
 ## [1.1.0] - 2026-12-20
 
 ### Added

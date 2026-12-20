@@ -7,12 +7,24 @@ const INITIAL_RETRY_MS = 1500;
 const MAX_RETRY_MS = 15000;
 const PROBE_TIMEOUT_MS = 5000;
 
+export interface TelemetrySessionPeaks {
+  sampleCount: number;
+  cpuPeakPct: number;
+  cpuAvgPct: number;
+  ramPeakPct: number;
+  diskPeakBytesPerSec: number;
+  netPeakBitsPerSec: number;
+  gpuPeakPct: number | null;
+  gpuTempPeakC: number | null;
+}
+
 export interface TelemetryStoreState {
   telemetry: TelemetrySnapshot | null;
   cpuHistory: number[];
   ramHistory: number[];
   diskIoHistory: number[];
   netIoHistory: number[];
+  sessionPeaks: TelemetrySessionPeaks;
   connected: boolean;
   connectionError: string | null;
   refreshing: boolean;
@@ -20,7 +32,21 @@ export interface TelemetryStoreState {
 
 export interface UseTelemetryResult extends TelemetryStoreState {
   refreshSnapshot: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  resetSessionPeaks: () => void;
 }
+
+const EMPTY_PEAKS: TelemetrySessionPeaks = {
+  sampleCount: 0,
+  cpuPeakPct: 0,
+  cpuAvgPct: 0,
+  ramPeakPct: 0,
+  diskPeakBytesPerSec: 0,
+  netPeakBitsPerSec: 0,
+  gpuPeakPct: null,
+  gpuTempPeakC: null,
+};
+
+let cpuSampleSum = 0;
 
 let state: TelemetryStoreState = {
   telemetry: null,
@@ -28,10 +54,56 @@ let state: TelemetryStoreState = {
   ramHistory: [],
   diskIoHistory: [],
   netIoHistory: [],
+  sessionPeaks: EMPTY_PEAKS,
   connected: false,
   connectionError: null,
   refreshing: false,
 };
+
+function computeNextPeaks(prev: TelemetrySessionPeaks, snap: TelemetrySnapshot): TelemetrySessionPeaks {
+  const sampleCount = prev.sampleCount + 1;
+  cpuSampleSum += snap.cpu.totalPct;
+  const gpuUtil = snap.gpu.utilizationPct;
+  const gpuTemp = snap.gpu.tempC;
+  return {
+    sampleCount,
+    cpuPeakPct: Math.max(prev.cpuPeakPct, snap.cpu.totalPct),
+    cpuAvgPct: Math.round(cpuSampleSum / sampleCount),
+    ramPeakPct: Math.max(prev.ramPeakPct, snap.memory.usedPct),
+    diskPeakBytesPerSec: Math.max(prev.diskPeakBytesPerSec, snap.diskIo?.totalBytesPerSec ?? 0),
+    netPeakBitsPerSec: Math.max(prev.netPeakBitsPerSec, snap.networkIo?.totalBitsPerSec ?? 0),
+    gpuPeakPct:
+      gpuUtil !== null && gpuUtil !== undefined
+        ? prev.gpuPeakPct === null
+          ? gpuUtil
+          : Math.max(prev.gpuPeakPct, gpuUtil)
+        : prev.gpuPeakPct,
+    gpuTempPeakC:
+      gpuTemp !== null && gpuTemp !== undefined
+        ? prev.gpuTempPeakC === null
+          ? gpuTemp
+          : Math.max(prev.gpuTempPeakC, gpuTemp)
+        : prev.gpuTempPeakC,
+  };
+}
+
+export function resetTelemetrySessionPeaks() {
+  cpuSampleSum = state.telemetry ? state.telemetry.cpu.totalPct : 0;
+  setState({
+    sessionPeaks: state.telemetry
+      ? {
+          sampleCount: 1,
+          cpuPeakPct: state.telemetry.cpu.totalPct,
+          cpuAvgPct: state.telemetry.cpu.totalPct,
+          ramPeakPct: state.telemetry.memory.usedPct,
+          diskPeakBytesPerSec: state.telemetry.diskIo?.totalBytesPerSec ?? 0,
+          netPeakBitsPerSec: state.telemetry.networkIo?.totalBitsPerSec ?? 0,
+          gpuPeakPct: state.telemetry.gpu.utilizationPct ?? null,
+          gpuTempPeakC: state.telemetry.gpu.tempC ?? null,
+        }
+      : EMPTY_PEAKS,
+  });
+}
 
 const listeners = new Set<() => void>();
 
@@ -124,6 +196,7 @@ async function openStream(generation: number) {
             ...state.netIoHistory.slice(-(HISTORY_LIMIT - 1)),
             snap.networkIo?.totalBitsPerSec ?? 0,
           ],
+          sessionPeaks: computeNextPeaks(state.sessionPeaks, snap),
           connected: true,
           connectionError: null,
         });
@@ -229,8 +302,10 @@ export async function refreshTelemetrySnapshot(): Promise<
 export function useTelemetry(): UseTelemetryResult {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const refreshSnapshot = useCallback(() => refreshTelemetrySnapshot(), []);
+  const resetSessionPeaks = useCallback(() => resetTelemetrySessionPeaks(), []);
   return {
     ...snapshot,
     refreshSnapshot,
+    resetSessionPeaks,
   };
 }

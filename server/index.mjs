@@ -19,12 +19,15 @@ import {
   applyOptimizerPreset,
   applyTweak,
   createRestorePoint,
+  deleteCustomProfile,
   getOptimizerPresets,
   getPowerPlans,
   getStartupItems,
   getTweaksStatus,
+  importCustomProfile,
   revertAllAuditActions,
   revertAuditAction,
+  saveCustomProfile,
   setPowerPlan,
   toggleStartupItem,
   unlockUltimatePerformancePlan,
@@ -784,6 +787,24 @@ export function createRigPulseServer(options = {}) {
           const result = await applyOptimizerPreset(body.presetId, {
             hasBattery: Boolean(body.hasBattery),
           });
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/optimizer/presets/custom') {
+          const body = await readJsonBody(req);
+          const result = await saveCustomProfile(body);
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/optimizer/presets/custom/import') {
+          const body = await readJsonBody(req);
+          const result = await importCustomProfile(body);
+          return sendJson(res, result.ok ? 200 : 400, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/optimizer/presets/custom/delete') {
+          const body = await readJsonBody(req);
+          const result = await deleteCustomProfile(body.id);
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 

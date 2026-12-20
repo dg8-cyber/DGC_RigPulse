@@ -1,4 +1,7 @@
+import fs from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   checkIsAdmin,
   checkIsAdminStrict,
@@ -9,10 +12,12 @@ import {
 } from './ps.mjs';
 import {
   appendAuditEntry,
+  assertNotReparsePoint,
   getAuditEntry,
   hasAuditIntegritySignature,
   markAuditReverted,
   readAuditEntries,
+  resolveDataDir,
   verifyAuditEntryIntegrity,
 } from './audit-store.mjs';
 import { setServiceStartupMode, toggleScheduledTask } from './background-audit.mjs';
@@ -143,6 +148,9 @@ export function evaluatePresetSummary(preset, tweaks, { hasBattery = false, isAd
     tweakIds: preset.tweakIds,
     preferredPlan: preset.preferredPlan,
     recommendedForBattery: preset.recommendedForBattery,
+    isCustom: Boolean(preset.isCustom),
+    ...(preset.createdAt ? { createdAt: preset.createdAt } : {}),
+    ...(preset.updatedAt ? { updatedAt: preset.updatedAt } : {}),
     applicableCount,
     optimizedCount,
     pendingCount: Math.max(0, applicableCount - optimizedCount - adminSkippedCount),
@@ -654,8 +662,199 @@ export async function setPowerPlan(guid, { skipAudit = false } = {}) {
   return { ok: true, active: target, previous: prevActive ?? null };
 }
 
+const STARTUP_SHELL_HOSTS = new Set([
+  'cmd.exe',
+  'powershell.exe',
+  'pwsh.exe',
+  'wscript.exe',
+  'cscript.exe',
+  'rundll32.exe',
+  'mshta.exe',
+  'regsvr32.exe',
+]);
+
+const HIGH_IMPACT_STARTUP_RE =
+  /(?:^|[\\/\s._-])(?:steam|epicgameslauncher|discord|ms-teams|teams|onedrive|creative\s*cloud|adobe.*(?:cc|sync|desktop|ipc)|spotify|battle\.net|riotclient|armourycrate|icue|razer|synapse|logioptionsplus|overwolf|dropbox|slack|zoom|docker\s*desktop|wallpaper64|wallpaper32|blizzard|origin|ea\s*desktop|ubisoft|gog\s*galaxy|curseforge|obs64)(?:$|[\\/\s._-])/i;
+
+const MEDIUM_IMPACT_STARTUP_RE =
+  /(?:^|[\\/\s._-])(?:update|updater|helper|tray|agent|sync|cloud|launcher|telemetry|monitor|assistant|companion|companionapp|overlay|hub|center|controlpanel|ghub|nvcontainer|nvidia|radeon|amdsoftware|realtek|nahimic|steelseries|corsair|asus|msi|gigabyte)(?:$|[\\/\s._-])/i;
+
+function expandWindowsEnvVars(input, env = process.env) {
+  if (!input || !input.includes('%')) return input;
+  const lowerMap = new Map();
+  for (const [k, v] of Object.entries(env || {})) {
+    if (typeof v === 'string') lowerMap.set(k.toLowerCase(), v);
+  }
+  return input.replace(/%([^%\r\n]+)%/g, (match, name) => {
+    const val = lowerMap.get(String(name).toLowerCase());
+    return val !== undefined ? val : match;
+  });
+}
+
+export function extractStartupExecutablePath(command, env = process.env) {
+  const raw = String(command || '').trim();
+  if (!raw) {
+    return { rawTarget: null, resolvedPath: null, isShellHost: false };
+  }
+
+  let candidate = '';
+  if (raw.startsWith('"')) {
+    const endQuote = raw.indexOf('"', 1);
+    candidate = endQuote > 1 ? raw.slice(1, endQuote).trim() : raw.slice(1).trim();
+  } else {
+    // Match an unquoted path up through a standard Windows executable extension (preserving spaces before it)
+    const extMatch = raw.match(/^(.+?\.(?:exe|com|bat|cmd|msc|vbs|ps1))(?=$|\s|\/|-)/i);
+    if (extMatch) {
+      candidate = extMatch[1].trim();
+    } else {
+      const spaceIdx = raw.search(/\s/);
+      candidate = (spaceIdx > 0 ? raw.slice(0, spaceIdx) : raw).trim();
+    }
+  }
+
+  const expanded = expandWindowsEnvVars(candidate, env).trim();
+  const baseName = path.win32.basename(expanded).toLowerCase();
+  const isShellHost = STARTUP_SHELL_HOSTS.has(baseName);
+  const isLocalAbsolute = /^[a-zA-Z]:[\\/]/.test(expanded);
+
+  return {
+    rawTarget: candidate || null,
+    resolvedPath: isLocalAbsolute ? expanded : null,
+    isShellHost,
+  };
+}
+
+export function classifyStartupImpact({
+  name = '',
+  command = '',
+  resolvedPath = null,
+  targetExists = null,
+  fileSizeBytes = null,
+  publisher = null,
+  fileDescription = null,
+  isShellHost = false,
+} = {}) {
+  if (resolvedPath && targetExists === false) {
+    return {
+      impact: 'orphaned',
+      impactReason: 'Target executable no longer exists on disk (broken startup entry).',
+    };
+  }
+
+  const sizeMb =
+    typeof fileSizeBytes === 'number' && Number.isFinite(fileSizeBytes) && fileSizeBytes >= 0
+      ? fileSizeBytes / (1024 * 1024)
+      : null;
+  const hay = [name, resolvedPath, command, publisher, fileDescription].filter(Boolean).join(' ');
+
+  if (HIGH_IMPACT_STARTUP_RE.test(hay)) {
+    return {
+      impact: 'high',
+      impactReason:
+        sizeMb !== null && sizeMb >= 10
+          ? `Heavy desktop/cloud or game launcher (${sizeMb.toFixed(1)} MB binary).`
+          : 'Heavy desktop, cloud sync, or game launcher known to increase logon load.',
+    };
+  }
+
+  if (sizeMb !== null && sizeMb >= 50) {
+    return {
+      impact: 'high',
+      impactReason: `Large startup executable (${sizeMb.toFixed(1)} MB binary).`,
+    };
+  }
+
+  if (isShellHost) {
+    return {
+      impact: 'medium',
+      impactReason: 'Launches via Windows script/shell host (inspect command arguments).',
+    };
+  }
+
+  if (MEDIUM_IMPACT_STARTUP_RE.test(hay) || (sizeMb !== null && sizeMb >= 5)) {
+    return {
+      impact: 'medium',
+      impactReason:
+        sizeMb !== null && sizeMb >= 5
+          ? `Background tray/helper agent (${sizeMb.toFixed(1)} MB binary).`
+          : 'Background updater, tray companion, or vendor helper.',
+    };
+  }
+
+  return {
+    impact: 'low',
+    impactReason: 'Lightweight startup utility or OS helper.',
+  };
+}
+
+export function enrichStartupItem(rawItem, env = process.env) {
+  const parsed = extractStartupExecutablePath(rawItem.command, env);
+  const resolvedPath =
+    typeof rawItem.executablePath === 'string' && rawItem.executablePath.trim()
+      ? rawItem.executablePath.trim()
+      : parsed.resolvedPath;
+  const targetExists =
+    typeof rawItem.targetExists === 'boolean' ? rawItem.targetExists : null;
+  const fileSizeBytes =
+    typeof rawItem.fileSizeBytes === 'number' && Number.isFinite(rawItem.fileSizeBytes) && rawItem.fileSizeBytes >= 0
+      ? rawItem.fileSizeBytes
+      : null;
+  const publisher =
+    typeof rawItem.publisher === 'string' && rawItem.publisher.trim() ? rawItem.publisher.trim() : null;
+  const fileDescription =
+    typeof rawItem.fileDescription === 'string' && rawItem.fileDescription.trim()
+      ? rawItem.fileDescription.trim()
+      : null;
+
+  const { impact, impactReason } = classifyStartupImpact({
+    name: rawItem.name,
+    command: rawItem.command,
+    resolvedPath,
+    targetExists,
+    fileSizeBytes,
+    publisher,
+    fileDescription,
+    isShellHost: parsed.isShellHost,
+  });
+
+  return {
+    id: rawItem.id,
+    scope: rawItem.scope,
+    runKey: rawItem.runKey || 'Run',
+    name: rawItem.name,
+    command: rawItem.command,
+    enabled: Boolean(rawItem.enabled),
+    requiresAdmin: Boolean(rawItem.requiresAdmin),
+    executablePath: resolvedPath,
+    targetExists,
+    fileSizeBytes,
+    publisher,
+    fileDescription,
+    impact,
+    impactReason,
+  };
+}
+
 export async function getStartupItems() {
   const script = `
+    function Resolve-StartupPath([string]$cmd) {
+      if ([string]::IsNullOrWhiteSpace($cmd)) { return $null }
+      $raw = $cmd.Trim()
+      $cand = ''
+      if ($raw.StartsWith('"')) {
+        $end = $raw.IndexOf('"', 1)
+        $cand = if ($end -gt 1) { $raw.Substring(1, $end - 1).Trim() } else { $raw.Substring(1).Trim() }
+      } elseif ($raw -match '^(.+?\\.(?:exe|com|bat|cmd|msc|vbs|ps1))(?=$|\\s|/|\\-)') {
+        $cand = $Matches[1].Trim()
+      } else {
+        $cand = ($raw -split '\\s+')[0].Trim()
+      }
+      if ([string]::IsNullOrWhiteSpace($cand)) { return $null }
+      $expanded = [Environment]::ExpandEnvironmentVariables($cand).Trim()
+      if ($expanded -match '^[A-Za-z]:[\\\\/]') { return $expanded }
+      return $null
+    }
+
     function Read-RunScope($scope, $runKey, $runPath, $approvedPath) {
       $items = @()
       if (-not (Test-Path -LiteralPath $runPath)) { return $items }
@@ -679,15 +878,46 @@ export async function getStartupItems() {
             $enabled = (($bytes[0] -band 1) -eq 0)
           }
         }
+        $cmdStr = [string]$p.Value
+        $exePath = Resolve-StartupPath $cmdStr
+        $targetExists = $null
+        $fileSizeBytes = $null
+        $publisher = $null
+        $fileDescription = $null
+        if ($exePath) {
+          try {
+            $existsNow = [System.IO.File]::Exists($exePath)
+            $targetExists = [bool]$existsNow
+            if ($existsNow) {
+              $fi = Get-Item -LiteralPath $exePath -ErrorAction SilentlyContinue
+              if ($fi) {
+                $fileSizeBytes = [int64]$fi.Length
+                if ($fi.VersionInfo) {
+                  if (-not [string]::IsNullOrWhiteSpace($fi.VersionInfo.CompanyName)) {
+                    $publisher = [string]$fi.VersionInfo.CompanyName
+                  }
+                  if (-not [string]::IsNullOrWhiteSpace($fi.VersionInfo.FileDescription)) {
+                    $fileDescription = [string]$fi.VersionInfo.FileDescription
+                  }
+                }
+              }
+            }
+          } catch { }
+        }
         $idPrefix = if ($runKey -eq 'Run32') { "$scope::Run32" } else { $scope }
         $items += [PSCustomObject]@{
           id = "$idPrefix::$($p.Name)"
           scope = $scope
           runKey = $runKey
           name = $p.Name
-          command = [string]$p.Value
+          command = $cmdStr
           enabled = $enabled
           requiresAdmin = ($scope -eq 'HKLM')
+          executablePath = $exePath
+          targetExists = $targetExists
+          fileSizeBytes = $fileSizeBytes
+          publisher = $publisher
+          fileDescription = $fileDescription
         }
       }
       return $items
@@ -700,12 +930,12 @@ export async function getStartupItems() {
     $all | ConvertTo-Json -Depth 3 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 10000 });
+  const res = await runPowerShellJson(script, { timeoutMs: 12000 });
   if (!res.ok) {
     return { ok: false, items: [], error: res.error };
   }
   const list = Array.isArray(res.data) ? res.data : res.data ? [res.data] : [];
-  return { ok: true, items: list };
+  return { ok: true, items: list.map((item) => enrichStartupItem(item)) };
 }
 
 export async function toggleStartupItem(
@@ -1427,10 +1657,217 @@ export async function revertAuditAction(auditId) {
   }
 }
 
+const MAX_CUSTOM_PROFILES = 20;
+const CUSTOM_PROFILE_ID_RE = /^custom-[a-z0-9][a-z0-9-]{1,48}$/;
+const BUILTIN_PRESET_IDS = new Set(OPTIMIZER_PRESETS.map((p) => p.id));
+let customProfilesWriteQueue = Promise.resolve();
+
+function getCustomProfilesPath() {
+  return path.join(resolveDataDir(), 'custom-profiles.json');
+}
+
+function sanitizeProfileText(value, maxLen) {
+  return String(value ?? '')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function validateCustomProfileInput(input, { allowExistingId = true } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: 'Profile payload must be a JSON object.' };
+  }
+  const title = sanitizeProfileText(input.title, 60);
+  if (title.length < 2) {
+    return { ok: false, error: 'Profile name must be at least 2 characters.' };
+  }
+  const description = sanitizeProfileText(
+    input.description || 'Custom user optimization profile.',
+    240
+  );
+
+  if (!Array.isArray(input.tweakIds) || input.tweakIds.length === 0) {
+    return { ok: false, error: 'Select at least one curated tweak for the custom profile.' };
+  }
+  const validTweakMap = new Map(CURATED_TWEAKS.map((t) => [t.id, t]));
+  const dedupedTweakIds = [];
+  const seen = new Set();
+  for (const rawId of input.tweakIds) {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!id || !validTweakMap.has(id)) {
+      return { ok: false, error: `Unknown or unsupported tweak ID "${String(rawId)}".` };
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      dedupedTweakIds.push(id);
+    }
+  }
+
+  let preferredPlan = null;
+  if (input.preferredPlan === 'high' || input.preferredPlan === 'balanced') {
+    preferredPlan = input.preferredPlan;
+  } else if (input.preferredPlan !== null && input.preferredPlan !== undefined && input.preferredPlan !== '') {
+    return { ok: false, error: 'preferredPlan must be "high", "balanced", or null.' };
+  }
+
+  const hasDesktopOnly = dedupedTweakIds.some((id) => Boolean(validTweakMap.get(id)?.desktopOnly));
+  const recommendedForBattery =
+    typeof input.recommendedForBattery === 'boolean'
+      ? input.recommendedForBattery
+      : preferredPlan !== 'high' && !hasDesktopOnly;
+
+  let id = null;
+  if (allowExistingId && typeof input.id === 'string' && input.id.trim()) {
+    const candidateId = input.id.trim();
+    if (!CUSTOM_PROFILE_ID_RE.test(candidateId) || BUILTIN_PRESET_IDS.has(candidateId)) {
+      return { ok: false, error: `Invalid custom profile ID "${candidateId}".` };
+    }
+    id = candidateId;
+  } else {
+    const slug =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 28) || 'profile';
+    id = `custom-${slug}-${crypto.randomBytes(3).toString('hex')}`;
+  }
+
+  return {
+    ok: true,
+    profile: {
+      id,
+      title,
+      badge: 'Custom',
+      description,
+      tweakIds: dedupedTweakIds,
+      preferredPlan,
+      recommendedForBattery,
+      isCustom: true,
+    },
+  };
+}
+
+export async function readCustomProfiles() {
+  const filePath = getCustomProfilesPath();
+  try {
+    await assertNotReparsePoint(filePath);
+    const raw = await fs.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed?.profiles) ? parsed.profiles : Array.isArray(parsed) ? parsed : [];
+    const valid = [];
+    const seenIds = new Set();
+    for (const item of list) {
+      const check = validateCustomProfileInput(item, { allowExistingId: true });
+      if (!check.ok) continue;
+      if (seenIds.has(check.profile.id)) continue;
+      seenIds.add(check.profile.id);
+      valid.push({
+        ...check.profile,
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : null,
+        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : null,
+      });
+      if (valid.length >= MAX_CUSTOM_PROFILES) break;
+    }
+    return valid;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    return [];
+  }
+}
+
+async function writeCustomProfilesAtomic(profiles) {
+  const dir = resolveDataDir();
+  const filePath = getCustomProfilesPath();
+  await fs.mkdir(dir, { recursive: true });
+  await assertNotReparsePoint(dir);
+  await assertNotReparsePoint(filePath);
+  const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const payload = JSON.stringify(
+    {
+      schema: 'dgc-rigpulse-custom-profiles-v1',
+      updatedAt: new Date().toISOString(),
+      profiles,
+    },
+    null,
+    2
+  );
+  await fs.writeFile(tmpPath, payload + '\n', { encoding: 'utf8', flag: 'wx' });
+  try {
+    await fs.rename(tmpPath, filePath);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+function enqueueCustomProfileWrite(fn) {
+  const next = customProfilesWriteQueue.then(fn, fn);
+  customProfilesWriteQueue = next.catch(() => {});
+  return next;
+}
+
+export async function saveCustomProfile(input) {
+  const check = validateCustomProfileInput(input, { allowExistingId: true });
+  if (!check.ok) return check;
+  return enqueueCustomProfileWrite(async () => {
+    const existing = await readCustomProfiles();
+    const now = new Date().toISOString();
+    const idx = existing.findIndex((p) => p.id === check.profile.id);
+    if (idx === -1 && existing.length >= MAX_CUSTOM_PROFILES) {
+      return {
+        ok: false,
+        error: `Maximum of ${MAX_CUSTOM_PROFILES} custom profiles reached. Delete an unused profile first.`,
+      };
+    }
+    const saved = {
+      ...check.profile,
+      createdAt: idx >= 0 ? existing[idx].createdAt || now : now,
+      updatedAt: now,
+    };
+    const nextList = [...existing];
+    if (idx >= 0) nextList[idx] = saved;
+    else nextList.push(saved);
+    await writeCustomProfilesAtomic(nextList);
+    return { ok: true, profile: saved };
+  });
+}
+
+export async function importCustomProfile(rawPayload) {
+  const candidate =
+    rawPayload && typeof rawPayload === 'object' && rawPayload.profile && typeof rawPayload.profile === 'object'
+      ? rawPayload.profile
+      : rawPayload;
+  const check = validateCustomProfileInput(candidate, { allowExistingId: false });
+  if (!check.ok) return check;
+  return saveCustomProfile(check.profile);
+}
+
+export async function deleteCustomProfile(profileId) {
+  const cleanId = typeof profileId === 'string' ? profileId.trim() : '';
+  if (!CUSTOM_PROFILE_ID_RE.test(cleanId) || BUILTIN_PRESET_IDS.has(cleanId)) {
+    return { ok: false, error: 'Only saved custom profiles can be deleted.' };
+  }
+  return enqueueCustomProfileWrite(async () => {
+    const existing = await readCustomProfiles();
+    const nextList = existing.filter((p) => p.id !== cleanId);
+    if (nextList.length === existing.length) {
+      return { ok: false, error: `Custom profile "${cleanId}" was not found.` };
+    }
+    await writeCustomProfilesAtomic(nextList);
+    return { ok: true, deletedId: cleanId };
+  });
+}
+
 export async function getOptimizerPresets({ hasBattery = false } = {}) {
-  const status = await getTweaksStatus();
+  const [status, customProfiles] = await Promise.all([getTweaksStatus(), readCustomProfiles()]);
   if (!status.ok) return status;
-  const presets = OPTIMIZER_PRESETS.map((preset) =>
+  const allPresets = [
+    ...OPTIMIZER_PRESETS.map((p) => ({ ...p, isCustom: false })),
+    ...customProfiles,
+  ];
+  const presets = allPresets.map((preset) =>
     evaluatePresetSummary(preset, status.tweaks, {
       hasBattery: Boolean(hasBattery),
       isAdmin: status.isAdmin,
@@ -1441,7 +1878,11 @@ export async function getOptimizerPresets({ hasBattery = false } = {}) {
 
 export async function applyOptimizerPreset(presetId, { hasBattery = false } = {}) {
   const cleanId = typeof presetId === 'string' ? presetId.trim() : '';
-  const preset = OPTIMIZER_PRESETS.find((p) => p.id === cleanId);
+  let preset = OPTIMIZER_PRESETS.find((p) => p.id === cleanId);
+  if (!preset) {
+    const customProfiles = await readCustomProfiles();
+    preset = customProfiles.find((p) => p.id === cleanId);
+  }
   if (!preset) {
     return { ok: false, error: `Unknown optimizer preset "${cleanId}".` };
   }
