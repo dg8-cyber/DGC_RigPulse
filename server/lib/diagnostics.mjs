@@ -951,3 +951,430 @@ export async function runNetworkAction(actionId) {
     output,
   };
 }
+
+const ALLOWED_RELIABILITY_DAYS = new Set([1, 7, 14, 30]);
+const STORAGE_DISK_PROVIDER_RE = /^(?:disk|stornvme|storahci|nvme|ntfs|partmgr|volmgr|iaStor|amd_sata|secnvme|spaceport)/i;
+const BUGCHECK_PROVIDER_RE = /^(?:Microsoft-Windows-WER-SystemErrorReporting|BugCheck)$/i;
+const WHEA_PROVIDER_RE = /^Microsoft-Windows-WHEA-Logger$/i;
+const KERNEL_POWER_PROVIDER_RE = /^Microsoft-Windows-Kernel-Power$/i;
+const EVENTLOG_PROVIDER_RE = /^EventLog$/i;
+const DISPLAY_PROVIDER_RE = /^(?:Display|nvlddmkm|amdwddmg|amdkmdag|igfx|igdkmdn64)$/i;
+const APP_ERROR_PROVIDER_RE = /^Application Error$/i;
+const APP_HANG_PROVIDER_RE = /^Application Hang$/i;
+
+export function normalizeReliabilityDays(rawDays) {
+  const num = Number.parseInt(String(rawDays ?? '7'), 10);
+  return ALLOWED_RELIABILITY_DAYS.has(num) ? num : 7;
+}
+
+function cleanEventText(raw, maxLen = 1800) {
+  const text = String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\u0000/g, '')
+    .trim();
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen).trimEnd()}…`;
+}
+
+function normalizeHexCode(val) {
+  const s = String(val ?? '').trim();
+  if (!s) return null;
+  if (/^0x[0-9a-f]{4,16}$/i.test(s)) return s.toLowerCase();
+  if (/^[0-9a-f]{8}$/i.test(s)) return `0x${s.toLowerCase()}`;
+  return null;
+}
+
+function cleanPropString(props, idx) {
+  if (!Array.isArray(props) || idx < 0 || idx >= props.length) return null;
+  const val = String(props[idx] ?? '').trim();
+  return val || null;
+}
+
+export function classifyReliabilityEvent(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const logName = String(raw.logName || '').trim();
+  const eventId = Number(raw.eventId);
+  const provider = String(raw.provider || '').trim();
+  const props = Array.isArray(raw.properties) ? raw.properties : [];
+  const message = cleanEventText(raw.message || '', 1800);
+  const firstLine = message.split('\n').find((l) => l.trim())?.trim() || '';
+  const timestamp = typeof raw.timestamp === 'string' && raw.timestamp.trim() ? raw.timestamp.trim() : null;
+  const recordId = raw.recordId ?? `${logName}-${eventId}-${timestamp || '0'}`;
+
+  if (!Number.isInteger(eventId) || !provider) return null;
+
+  // 1. BSOD / Kernel-Power / Unexpected Shutdown (System log)
+  if (logName === 'System' && eventId === 41 && KERNEL_POWER_PROVIDER_RE.test(provider)) {
+    const bugcheckDec = Number(cleanPropString(props, 0));
+    const bugcheckHex =
+      Number.isInteger(bugcheckDec) && bugcheckDec > 0
+        ? `0x${bugcheckDec.toString(16).padStart(8, '0')}`
+        : null;
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'bsod-power',
+      severity: 'critical',
+      title: bugcheckHex
+        ? `Kernel-Power Unexpected Reboot (BugCheck ${bugcheckHex})`
+        : 'Kernel-Power Unexpected Reboot (Power Loss / Freeze)',
+      targetApp: null,
+      faultingModule: null,
+      errorCode: bugcheckHex,
+      summary:
+        firstLine ||
+        'The system rebooted without cleanly shutting down first (power loss, hard reset, or crash).',
+      details: message,
+    };
+  }
+
+  if (logName === 'System' && eventId === 1001 && BUGCHECK_PROVIDER_RE.test(provider)) {
+    const p0 = cleanPropString(props, 0);
+    const codeMatch = (p0 || message).match(/0x[0-9a-f]{4,16}/i);
+    const errorCode = codeMatch ? codeMatch[0].toLowerCase() : null;
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'bsod-power',
+      severity: 'critical',
+      title: errorCode ? `Windows BugCheck / BSOD (${errorCode})` : 'Windows BugCheck / Blue Screen',
+      targetApp: null,
+      faultingModule: null,
+      errorCode,
+      summary: firstLine || 'The computer rebooted from a Windows kernel bugcheck.',
+      details: message,
+    };
+  }
+
+  if (logName === 'System' && eventId === 6008 && EVENTLOG_PROVIDER_RE.test(provider)) {
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'bsod-power',
+      severity: 'critical',
+      title: 'Unexpected System Shutdown',
+      targetApp: null,
+      faultingModule: null,
+      errorCode: null,
+      summary: firstLine || 'The previous system shutdown was unexpected.',
+      details: message,
+    };
+  }
+
+  // 2. Display Driver Reset (TDR) & Storage / WHEA Hardware Errors (System log)
+  if (logName === 'System' && eventId === 4101 && DISPLAY_PROVIDER_RE.test(provider)) {
+    const driverName = cleanPropString(props, 0);
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'driver-hw',
+      severity: 'warning',
+      title: driverName
+        ? `GPU Display Driver Reset (${driverName})`
+        : 'GPU Display Driver Reset (TDR)',
+      targetApp: driverName,
+      faultingModule: driverName,
+      errorCode: 'TDR-4101',
+      summary:
+        firstLine ||
+        'Display driver stopped responding and was successfully recovered by Windows (TDR).',
+      details: message,
+    };
+  }
+
+  if (logName === 'System' && (eventId === 18 || eventId === 19) && WHEA_PROVIDER_RE.test(provider)) {
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'driver-hw',
+      severity: eventId === 18 ? 'critical' : 'warning',
+      title:
+        eventId === 18
+          ? 'WHEA Fatal Hardware Error (CPU / Bus / PCIe)'
+          : 'WHEA Corrected Hardware Error (CPU / Cache / PCIe)',
+      targetApp: null,
+      faultingModule: null,
+      errorCode: `WHEA-${eventId}`,
+      summary:
+        firstLine ||
+        'Windows Hardware Error Architecture logged a CPU, memory, or PCIe hardware error.',
+      details: message,
+    };
+  }
+
+  if (
+    logName === 'System' &&
+    (eventId === 7 || eventId === 51 || eventId === 129 || eventId === 153) &&
+    STORAGE_DISK_PROVIDER_RE.test(provider)
+  ) {
+    const deviceTarget = cleanPropString(props, 0);
+    const titleById = {
+      7: 'Disk Bad Block Detected',
+      51: 'Storage Paging Error',
+      129: 'Storage Controller Reset (NVMe / SATA)',
+      153: 'Storage I/O Operation Retried',
+    };
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'driver-hw',
+      severity: eventId === 7 ? 'critical' : 'warning',
+      title: titleById[eventId] || `Storage Driver Warning (Event ${eventId})`,
+      targetApp: deviceTarget,
+      faultingModule: provider,
+      errorCode: `DISK-${eventId}`,
+      summary:
+        firstLine ||
+        `Storage subsystem (${provider}) logged event ${eventId} — check NVMe SMART health and cabling.`,
+      details: message,
+    };
+  }
+
+  // 3. Application Crashes & Hangs (Application log — locale-invariant via Properties[])
+  if (logName === 'Application' && eventId === 1000 && APP_ERROR_PROVIDER_RE.test(provider)) {
+    const targetApp = cleanPropString(props, 0);
+    const faultingModule = cleanPropString(props, 3);
+    const errorCode = normalizeHexCode(cleanPropString(props, 6));
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'app-crash',
+      severity: 'error',
+      title: targetApp ? `${targetApp} Crashed` : 'Application Crash',
+      targetApp,
+      faultingModule,
+      errorCode,
+      summary:
+        targetApp && faultingModule
+          ? `Faulting module: ${faultingModule}${errorCode ? ` (${errorCode})` : ''}`
+          : firstLine || 'An application terminated unexpectedly.',
+      details: message,
+    };
+  }
+
+  if (logName === 'Application' && eventId === 1002 && APP_HANG_PROVIDER_RE.test(provider)) {
+    const targetApp = cleanPropString(props, 0);
+    return {
+      id: `${logName}:${recordId}`,
+      timestamp,
+      logName,
+      eventId,
+      provider,
+      category: 'app-crash',
+      severity: 'warning',
+      title: targetApp ? `${targetApp} Stopped Responding` : 'Application Hang',
+      targetApp,
+      faultingModule: null,
+      errorCode: 'HANG-1002',
+      summary:
+        targetApp
+          ? `${targetApp} stopped interacting with Windows and was closed.`
+          : firstLine || 'An application stopped responding.',
+      details: message,
+    };
+  }
+
+  return null;
+}
+
+export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = [] } = {}) {
+  const safeDays = normalizeReliabilityDays(days);
+  const events = [];
+  const seenIds = new Set();
+
+  for (const raw of Array.isArray(rawEvents) ? rawEvents : []) {
+    const item = classifyReliabilityEvent(raw);
+    if (!item || seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    events.push(item);
+  }
+
+  events.sort((a, b) => {
+    const ta = a.timestamp ? Date.parse(a.timestamp) : 0;
+    const tb = b.timestamp ? Date.parse(b.timestamp) : 0;
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+  });
+
+  const cappedEvents = events.slice(0, 100);
+  let bsodPowerCount = 0;
+  let appCrashCount = 0;
+  let driverHardwareCount = 0;
+  const appCounts = new Map();
+
+  for (const ev of cappedEvents) {
+    if (ev.category === 'bsod-power') bsodPowerCount += 1;
+    else if (ev.category === 'app-crash') {
+      appCrashCount += 1;
+      if (ev.targetApp) {
+        const key = ev.targetApp.toLowerCase();
+        const prev = appCounts.get(key);
+        appCounts.set(key, { name: prev ? prev.name : ev.targetApp, count: (prev?.count || 0) + 1 });
+      }
+    } else if (ev.category === 'driver-hw') {
+      driverHardwareCount += 1;
+    }
+  }
+
+  const normalizedDumps = (Array.isArray(minidumps) ? minidumps : [])
+    .filter((d) => d && typeof d.name === 'string' && d.name.trim())
+    .map((d) => ({
+      name: d.name.trim(),
+      modifiedAt: typeof d.modifiedAt === 'string' ? d.modifiedAt : null,
+      sizeBytes: typeof d.sizeBytes === 'number' && Number.isFinite(d.sizeBytes) ? d.sizeBytes : 0,
+    }))
+    .slice(0, 20);
+
+  const topCrashingApps = Array.from(appCounts.values())
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 5);
+
+  const hasCriticalHw = cappedEvents.some(
+    (e) => e.category === 'driver-hw' && e.severity === 'critical'
+  );
+  let status = 'stable';
+  let verdict = `No crashes, unexpected shutdowns, or hardware resets in the last ${safeDays} day${safeDays === 1 ? '' : 's'}.`;
+
+  if (bsodPowerCount > 0 || normalizedDumps.length > 0 || hasCriticalHw) {
+    status = 'critical';
+    const parts = [];
+    if (bsodPowerCount > 0) parts.push(`${bsodPowerCount} BSOD/unexpected reboot`);
+    if (hasCriticalHw) parts.push('critical hardware/disk error');
+    if (normalizedDumps.length > 0) parts.push(`${normalizedDumps.length} minidump(s)`);
+    verdict = `Critical stability events detected (${parts.join(', ')}) over the last ${safeDays} day${safeDays === 1 ? '' : 's'}.`;
+  } else if (driverHardwareCount > 0 || appCrashCount > 0) {
+    status = 'attention';
+    const parts = [];
+    if (appCrashCount > 0) parts.push(`${appCrashCount} app crash/hang`);
+    if (driverHardwareCount > 0) parts.push(`${driverHardwareCount} driver/disk reset`);
+    verdict = `${parts.join(' and ')} logged in the last ${safeDays} day${safeDays === 1 ? '' : 's'}.`;
+  }
+
+  return {
+    days: safeDays,
+    summary: {
+      totalEvents: cappedEvents.length,
+      bsodPowerCount,
+      appCrashCount,
+      driverHardwareCount,
+      minidumpCount: normalizedDumps.length,
+      status,
+      verdict,
+      topCrashingApps,
+    },
+    minidumps: normalizedDumps,
+    events: cappedEvents,
+  };
+}
+
+export async function getReliabilityDiagnostics({ days = 7 } = {}) {
+  const safeDays = normalizeReliabilityDays(days);
+  const script = `
+    $since = (Get-Date).AddDays(-${safeDays})
+    $events = New-Object System.Collections.Generic.List[object]
+
+    function Add-LogEvents([string]$logName, [int[]]$ids, [int]$maxCount) {
+      try {
+        $raw = Get-WinEvent -FilterHashtable @{ LogName = $logName; Id = $ids; StartTime = $since } -MaxEvents $maxCount -ErrorAction Stop
+        foreach ($ev in $raw) {
+          $propVals = @()
+          if ($ev.Properties) {
+            foreach ($p in $ev.Properties) {
+              $propVals += if ($null -ne $p.Value) { [string]$p.Value } else { '' }
+            }
+          }
+          $msg = ''
+          try { $msg = [string]$ev.Message } catch { $msg = '' }
+          $events.Add([PSCustomObject]@{
+            recordId = [int64]$ev.RecordId
+            logName = $logName
+            eventId = [int]$ev.Id
+            provider = [string]$ev.ProviderName
+            timestamp = if ($ev.TimeCreated) { $ev.TimeCreated.ToUniversalTime().ToString('o') } else { $null }
+            properties = $propVals
+            message = $msg
+          })
+        }
+      } catch {
+        # No matching events or log unavailable — continue cleanly
+      }
+    }
+
+    Add-LogEvents 'System' @(41, 1001, 6008, 4101, 7, 18, 19, 51, 129, 153) 80
+    Add-LogEvents 'Application' @(1000, 1002) 80
+
+    $dumps = @()
+    $dumpDir = Join-Path $env:SystemRoot 'Minidump'
+    if (Test-Path -LiteralPath $dumpDir) {
+      try {
+        $dumps = @(Get-ChildItem -LiteralPath $dumpDir -Filter '*.dmp' -File -ErrorAction SilentlyContinue |
+          Where-Object { $_.LastWriteTime -ge $since } |
+          Sort-Object LastWriteTime -Descending |
+          Select-Object -First 20 |
+          ForEach-Object {
+            [PSCustomObject]@{
+              name = $_.Name
+              modifiedAt = $_.LastWriteTimeUtc.ToString('o')
+              sizeBytes = [int64]$_.Length
+            }
+          })
+      } catch {}
+    }
+
+    [PSCustomObject]@{
+      events = $events
+      minidumps = $dumps
+    } | ConvertTo-Json -Depth 5 -Compress
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 15_000 });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      error: res.error || 'Failed to inspect Windows Event Log reliability history.',
+    };
+  }
+
+  const rawEvents = Array.isArray(res.data.events)
+    ? res.data.events
+    : res.data.events
+      ? [res.data.events]
+      : [];
+  const rawDumps = Array.isArray(res.data.minidumps)
+    ? res.data.minidumps
+    : res.data.minidumps
+      ? [res.data.minidumps]
+      : [];
+
+  const normalized = normalizeReliabilitySnapshot(rawEvents, {
+    days: safeDays,
+    minidumps: rawDumps,
+  });
+
+  return {
+    ok: true,
+    scannedAt: new Date().toISOString(),
+    ...normalized,
+  };
+}

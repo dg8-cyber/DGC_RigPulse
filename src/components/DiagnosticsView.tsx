@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertOctagon,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  FileWarning,
   Globe,
   Lock,
   Network,
   Play,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -15,6 +20,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
+import { formatBytes, formatRelativeDate } from '../lib/format';
 import type {
   IntegrityActionItem,
   IntegrityOverview,
@@ -22,9 +28,19 @@ import type {
   NetworkActionMeta,
   NetworkDiagSnapshot,
   NetworkProbeResult,
+  ReliabilityCategory,
+  ReliabilityEventItem,
+  ReliabilitySnapshot,
 } from '../types/rigpulse';
 
-type DiagnosticsTab = 'integrity' | 'network';
+type DiagnosticsTab = 'integrity' | 'network' | 'reliability';
+type ReliabilityFilter = 'all' | ReliabilityCategory;
+const RELIABILITY_WINDOWS = [
+  { days: 1, label: '24h' },
+  { days: 7, label: '7 Days' },
+  { days: 14, label: '14 Days' },
+  { days: 30, label: '30 Days' },
+] as const;
 
 function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '—';
@@ -76,6 +92,13 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [integrity, setIntegrity] = useState<IntegrityOverview | null>(null);
   const [network, setNetwork] = useState<NetworkDiagSnapshot | null>(null);
   const [probe, setProbe] = useState<NetworkProbeResult | null>(null);
+  const [reliability, setReliability] = useState<ReliabilitySnapshot | null>(null);
+  const [reliabilityDays, setReliabilityDays] = useState<number>(7);
+  const [reliabilityLoading, setReliabilityLoading] = useState(false);
+  const [reliabilityFilter, setReliabilityFilter] = useState<ReliabilityFilter>('all');
+  const [reliabilityQuery, setReliabilityQuery] = useState('');
+  const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
+  const [copiedEventId, setCopiedEventId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [runningIntegrityId, setRunningIntegrityId] = useState<string | null>(null);
   const [confirmRepairId, setConfirmRepairId] = useState<string | null>(null);
@@ -86,8 +109,11 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [copiedLog, setCopiedLog] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const copyEventTimerRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const reliabilityAbortRef = useRef<AbortController | null>(null);
+  const reliabilitySeqRef = useRef(0);
   const mountedRef = useRef(true);
   const localIntegrityPostActiveRef = useRef(false);
   const integrityPostTokenRef = useRef(0);
@@ -162,6 +188,38 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     []
   );
 
+  const loadReliability = useCallback(async (days: number) => {
+    reliabilityAbortRef.current?.abort();
+    const controller = new AbortController();
+    reliabilityAbortRef.current = controller;
+    const seq = ++reliabilitySeqRef.current;
+    setReliabilityLoading(true);
+    try {
+      const res = await apiGet<ReliabilitySnapshot>(
+        `/api/diagnostics/reliability?days=${days}`,
+        controller.signal
+      );
+      if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
+      setReliability(res);
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to inspect Windows crash & reliability logs.',
+      });
+    } finally {
+      if (!controller.signal.aborted && mountedRef.current && seq === reliabilitySeqRef.current) {
+        setReliabilityLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'reliability' && (!reliability || reliability.days !== reliabilityDays)) {
+      void loadReliability(reliabilityDays);
+    }
+  }, [tab, reliability, reliabilityDays, loadReliability]);
+
   useEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
@@ -171,8 +229,12 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
       mountedRef.current = false;
       controller.abort();
       loadAbortRef.current?.abort();
+      reliabilityAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (copyEventTimerRef.current !== null) {
+        window.clearTimeout(copyEventTimerRef.current);
       }
     };
   }, [loadAll]);
@@ -354,6 +416,50 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
+  async function handleCopyEvent(ev: ReliabilityEventItem) {
+    const lines = [
+      `${ev.title} [Event ${ev.eventId} · ${ev.provider} · ${ev.logName}]`,
+      ev.timestamp ? `Time (UTC): ${ev.timestamp}` : null,
+      ev.targetApp ? `Target: ${ev.targetApp}` : null,
+      ev.faultingModule ? `Faulting Module: ${ev.faultingModule}` : null,
+      ev.errorCode ? `Code: ${ev.errorCode}` : null,
+      '',
+      ev.details || ev.summary,
+    ]
+      .filter((l) => l !== null)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(lines);
+      if (!mountedRef.current) return;
+      setCopiedEventId(ev.id);
+      if (copyEventTimerRef.current !== null) window.clearTimeout(copyEventTimerRef.current);
+      copyEventTimerRef.current = window.setTimeout(() => {
+        copyEventTimerRef.current = null;
+        if (mountedRef.current) setCopiedEventId(null);
+      }, 1800);
+    } catch {
+      // ignore clipboard restriction
+    }
+  }
+
+  const filteredReliabilityEvents = useMemo(() => {
+    const raw = reliability?.events ?? [];
+    const q = reliabilityQuery.trim().toLowerCase();
+    return raw.filter((ev) => {
+      if (reliabilityFilter !== 'all' && ev.category !== reliabilityFilter) return false;
+      if (!q) return true;
+      return (
+        ev.title.toLowerCase().includes(q) ||
+        ev.provider.toLowerCase().includes(q) ||
+        String(ev.eventId).includes(q) ||
+        (ev.targetApp || '').toLowerCase().includes(q) ||
+        (ev.faultingModule || '').toLowerCase().includes(q) ||
+        (ev.errorCode || '').toLowerCase().includes(q) ||
+        ev.summary.toLowerCase().includes(q)
+      );
+    });
+  }, [reliability?.events, reliabilityFilter, reliabilityQuery]);
+
   const readOnlyActions = (integrity?.actions ?? []).filter((a) => a.mode === 'read-only');
   const repairActions = (integrity?.actions ?? []).filter((a) => a.mode === 'repair');
   const primaryAdapter =
@@ -383,18 +489,21 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             )}
           </div>
           <p className="mt-1 text-sm text-ink-secondary">
-            Official Windows component store &amp; system file verification (DISM / SFC) plus live
-            gateway latency, DNS benchmark, and TCP stack diagnostics.
+            Official Windows component store &amp; system file verification (DISM / SFC), live
+            gateway/DNS/TCP diagnostics, and 100% local Windows crash &amp; reliability history.
           </p>
         </div>
 
         <button
           type="button"
-          disabled={loading}
-          onClick={() => void loadAll()}
+          disabled={loading || reliabilityLoading}
+          onClick={() => {
+            void loadAll();
+            if (tab === 'reliability' || reliability) void loadReliability(reliabilityDays);
+          }}
           className="inline-flex shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50 sm:self-auto"
         >
-          <RefreshCw size={14} className={cn(loading && 'animate-spin')} />
+          <RefreshCw size={14} className={cn((loading || reliabilityLoading) && 'animate-spin')} />
           Refresh State
         </button>
       </section>
@@ -440,6 +549,19 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         >
           <Network size={14} />
           Network, DNS &amp; TCP
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('reliability')}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors numeric-table',
+            tab === 'reliability'
+              ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+              : 'border border-border bg-card text-ink-secondary hover:text-ink'
+          )}
+        >
+          <AlertOctagon size={14} />
+          Crash &amp; Reliability{reliability ? ` (${reliability.summary.totalEvents})` : ''}
         </button>
       </div>
 
@@ -758,7 +880,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             </section>
           )}
         </div>
-      ) : (
+      ) : tab === 'network' ? (
         /* Network, DNS & TCP Diagnostics Tab */
         <div className="flex flex-col gap-6">
           {/* Asymmetric Hero Anchor + 3 Live Probe KPI Cards */}
@@ -1147,6 +1269,310 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   })}
                 </div>
               </div>
+            </div>
+          </section>
+        </div>
+      ) : (
+        /* Crash & Reliability Inspector */
+        <div className="flex flex-col gap-6">
+          {/* Summary KPI Strip */}
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">System Stability</span>
+                {reliability && (
+                  <span
+                    className={cn(
+                      'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                      reliability.summary.status === 'stable'
+                        ? 'bg-emerald-accent text-white dark:text-anchor'
+                        : reliability.summary.status === 'attention'
+                          ? 'bg-amber-accent text-white dark:text-anchor'
+                          : 'bg-coral-accent text-white'
+                    )}
+                  >
+                    {reliability.summary.status === 'stable'
+                      ? 'Stable'
+                      : reliability.summary.status === 'attention'
+                        ? 'Attention'
+                        : 'Critical'}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 text-xs leading-relaxed text-ink-secondary">
+                {reliabilityLoading && !reliability
+                  ? 'Inspecting Windows Event Logs...'
+                  : reliability?.summary.verdict || 'Ready to inspect Windows reliability history.'}
+              </div>
+            </div>
+
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">BSOD &amp; Power Loss</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">IDs 41 · 1001 · 6008</span>
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-display text-2xl font-bold text-ink numeric-kpi">
+                  {reliability ? reliability.summary.bsodPowerCount : '—'}
+                </span>
+                {reliability && reliability.summary.minidumpCount > 0 && (
+                  <span className="rounded-md bg-coral-accent px-2 py-0.5 font-mono text-[10.5px] font-semibold text-white numeric-table">
+                    {reliability.summary.minidumpCount} dump
+                    {reliability.summary.minidumpCount === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">App Crashes &amp; Hangs</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">IDs 1000 · 1002</span>
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-display text-2xl font-bold text-ink numeric-kpi">
+                  {reliability ? reliability.summary.appCrashCount : '—'}
+                </span>
+                {reliability && reliability.summary.topCrashingApps[0] && (
+                  <span
+                    title={`Most frequent: ${reliability.summary.topCrashingApps[0].name}`}
+                    className="max-w-[150px] truncate rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary numeric-table"
+                  >
+                    {reliability.summary.topCrashingApps[0].name} (×
+                    {reliability.summary.topCrashingApps[0].count})
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">GPU TDR &amp; Disk / WHEA</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">4101 · Disk · WHEA</span>
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-display text-2xl font-bold text-ink numeric-kpi">
+                  {reliability ? reliability.summary.driverHardwareCount : '—'}
+                </span>
+                <span className="text-[11px] text-ink-muted">Last {reliabilityDays}d</span>
+              </div>
+            </div>
+          </section>
+
+          {/* Minidump Files Alert Strip (only shown when dumps exist) */}
+          {reliability && reliability.minidumps.length > 0 && (
+            <section className="surface-card-crafted rounded-[20px] border-coral-accent/30 p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileWarning size={16} className="text-coral-accent" />
+                  <h2 className="font-display text-sm font-bold text-ink">
+                    Recent Windows Minidumps ({reliability.minidumps.length})
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] text-ink-muted">C:\Windows\Minidump</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {reliability.minidumps.map((dump) => (
+                  <div
+                    key={dump.name}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3 py-2 text-xs"
+                  >
+                    <span className="truncate font-mono font-medium text-ink">{dump.name}</span>
+                    <span className="shrink-0 font-mono text-[10.5px] text-ink-muted numeric-table">
+                      {formatBytes(dump.sizeBytes, 1)}
+                      {dump.modifiedAt ? ` · ${formatRelativeDate(dump.modifiedAt)}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Filter, Time Window & Event Timeline */}
+          <section className="surface-card-crafted overflow-hidden rounded-[20px]">
+            <div className="flex flex-col justify-between gap-3 border-b border-border bg-elevated/50 px-5 py-3.5 lg:flex-row lg:items-center">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'All Events', count: reliability?.summary.totalEvents ?? 0 },
+                    { id: 'bsod-power', label: 'BSOD / Power', count: reliability?.summary.bsodPowerCount ?? 0 },
+                    { id: 'app-crash', label: 'App Crashes', count: reliability?.summary.appCrashCount ?? 0 },
+                    { id: 'driver-hw', label: 'Driver / Hardware', count: reliability?.summary.driverHardwareCount ?? 0 },
+                  ] as const
+                ).map((pill) => {
+                  const active = reliabilityFilter === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setReliabilityFilter(pill.id)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-colors numeric-table',
+                        active
+                          ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                          : 'border border-border bg-card text-ink-secondary hover:text-ink'
+                      )}
+                    >
+                      {pill.label}
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.2 font-mono text-[10px]',
+                          active
+                            ? 'bg-white/20 text-inherit dark:bg-black/20'
+                            : pill.id === 'bsod-power' && pill.count > 0
+                              ? 'bg-coral-accent text-white'
+                              : pill.count > 0 && pill.id !== 'all'
+                                ? 'bg-amber-accent text-white dark:text-anchor'
+                                : 'bg-elevated text-ink-muted'
+                        )}
+                      >
+                        {pill.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+                  {RELIABILITY_WINDOWS.map((win) => (
+                    <button
+                      key={win.days}
+                      type="button"
+                      disabled={reliabilityLoading}
+                      onClick={() => setReliabilityDays(win.days)}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                        reliabilityDays === win.days
+                          ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                          : 'text-ink-secondary hover:text-ink'
+                      )}
+                    >
+                      {win.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full sm:w-52">
+                  <Search
+                    size={13}
+                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-muted"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Filter reliability events"
+                    value={reliabilityQuery}
+                    onChange={(e) => setReliabilityQuery(e.target.value)}
+                    placeholder="Filter app, module, ID..."
+                    className="w-full rounded-lg border border-border bg-card py-1.5 pr-2.5 pl-7 text-xs text-ink placeholder:text-ink-muted"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="divide-y divide-border">
+              {reliabilityLoading && !reliability ? (
+                <div className="p-10 text-center text-sm text-ink-muted">
+                  Reading System &amp; Application event logs...
+                </div>
+              ) : filteredReliabilityEvents.length === 0 ? (
+                <div className="p-10 text-center">
+                  <div className="font-display text-sm font-bold text-ink">
+                    {reliability && reliability.summary.totalEvents === 0
+                      ? 'Clean Reliability Record'
+                      : 'No Matching Events'}
+                  </div>
+                  <p className="mt-1 text-xs text-ink-muted">
+                    {reliability && reliability.summary.totalEvents === 0
+                      ? `Zero BSODs, unexpected shutdowns, application crashes, or driver/disk resets recorded in the last ${reliabilityDays} day${reliabilityDays === 1 ? '' : 's'}.`
+                      : 'Try clearing the search query or switching to All Events.'}
+                  </p>
+                </div>
+              ) : (
+                filteredReliabilityEvents.map((ev) => {
+                  const expanded = expandedEventId === ev.id;
+                  const severityClass =
+                    ev.severity === 'critical'
+                      ? 'bg-coral-accent text-white'
+                      : ev.severity === 'error'
+                        ? 'bg-coral-accent/90 text-white'
+                        : 'bg-amber-accent text-white dark:text-anchor';
+                  const severityLabel =
+                    ev.severity === 'critical'
+                      ? 'Critical'
+                      : ev.severity === 'error'
+                        ? 'Crash'
+                        : 'Warning';
+
+                  return (
+                    <div key={ev.id} className="px-5 py-3.5">
+                      <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                                severityClass
+                              )}
+                            >
+                              {severityLabel}
+                            </span>
+                            <span className="font-display text-sm font-bold text-ink">
+                              {ev.title}
+                            </span>
+                            <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary numeric-table">
+                              Event {ev.eventId} · {ev.provider}
+                            </span>
+                            {ev.errorCode && (
+                              <span className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink numeric-table">
+                                {ev.errorCode}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="mt-1 text-xs text-ink-secondary">{ev.summary}</p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {ev.timestamp && (
+                            <span
+                              title={ev.timestamp}
+                              className="font-mono text-[11px] text-ink-muted numeric-table"
+                            >
+                              {formatRelativeDate(ev.timestamp)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyEvent(ev)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                          >
+                            {copiedEventId === ev.id ? <Check size={11} /> : <Copy size={11} />}
+                            {copiedEventId === ev.id ? 'Copied' : 'Copy'}
+                          </button>
+                          {ev.details && (
+                            <button
+                              type="button"
+                              aria-expanded={expanded}
+                              onClick={() => setExpandedEventId(expanded ? null : ev.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                            >
+                              {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                              Details
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {expanded && ev.details && (
+                        <pre className="mt-3 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-sunken p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
+                          {ev.details}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </section>
         </div>

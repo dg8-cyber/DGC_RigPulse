@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Windows Crash & Reliability Inspector** (`DiagnosticsView`, `server/lib/diagnostics.mjs`, `server/index.mjs`): Added a read-only **Crash & Reliability** sub-tab inspecting Windows `System` and `Application` Event Logs over configurable `24h` / `7d` / `14d` / `30d` windows (Kernel-Power `41`, BugCheck `1001`, Unexpected Shutdown `6008`, GPU Display Driver TDR `4101`, Storage/NVMe `7`/`51`/`129`/`153`, WHEA `18`/`19`, and locale-invariant Application Crash `1000` / Hang `1002` with faulting module & exception code extraction) plus recent `C:\Windows\Minidump` metadata, category filters, search, expandable raw logs, and one-click copy.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

@@ -372,6 +372,49 @@ export interface NetworkProbeResult {
   dnsResults: DnsBenchmarkItem[];
 }
 
+export type ReliabilityCategory = 'bsod-power' | 'app-crash' | 'driver-hw';
+export type ReliabilitySeverity = 'critical' | 'error' | 'warning';
+
+export interface ReliabilityEventItem {
+  id: string;
+  timestamp: string | null;
+  logName: string;
+  eventId: number;
+  provider: string;
+  category: ReliabilityCategory;
+  severity: ReliabilitySeverity;
+  title: string;
+  targetApp: string | null;
+  faultingModule: string | null;
+  errorCode: string | null;
+  summary: string;
+  details: string;
+}
+
+export interface ReliabilityMinidumpItem {
+  name: string;
+  modifiedAt: string | null;
+  sizeBytes: number;
+}
+
+export interface ReliabilitySnapshot {
+  ok: true;
+  scannedAt: string;
+  days: number;
+  summary: {
+    totalEvents: number;
+    bsodPowerCount: number;
+    appCrashCount: number;
+    driverHardwareCount: number;
+    minidumpCount: number;
+    status: 'stable' | 'attention' | 'critical';
+    verdict: string;
+    topCrashingApps: Array<{ name: string; count: number }>;
+  };
+  minidumps: ReliabilityMinidumpItem[];
+  events: ReliabilityEventItem[];
+}
+
 export interface DriverEntry {
   deviceName: string;
   deviceClass: string;

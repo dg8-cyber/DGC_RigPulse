@@ -34,9 +34,12 @@ import {
   sanitizeHealthReport,
 } from '../lib/report.mjs';
 import {
+  classifyReliabilityEvent,
   cleanIntegrityOutput,
   decodeWindowsBuffer,
   isValidIpv4,
+  normalizeReliabilityDays,
+  normalizeReliabilitySnapshot,
   parseIntegrityResult,
   summarizePingSamples,
 } from '../lib/diagnostics.mjs';
@@ -2857,6 +2860,121 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
       if (prevDataDir === undefined) delete process.env.DGC_RIGPULSE_DATA_DIR;
       else process.env.DGC_RIGPULSE_DATA_DIR = prevDataDir;
       await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies Windows crash/reliability events locale-invariantly and serves /api/diagnostics/reliability', async () => {
+    assert.equal(normalizeReliabilityDays('1'), 1);
+    assert.equal(normalizeReliabilityDays('30'), 30);
+    assert.equal(normalizeReliabilityDays('999'), 7);
+    assert.equal(normalizeReliabilityDays('bad'), 7);
+
+    // Non-matching provider for overloaded Event ID 1001 must be ignored
+    const ignored = classifyReliabilityEvent({
+      logName: 'System',
+      eventId: 1001,
+      provider: 'SomeUnrelatedService',
+      timestamp: '2026-12-20T12:00:00Z',
+    });
+    assert.equal(ignored, null);
+
+    // Locale-invariant Application Error (Event 1000) via Properties[]
+    const appCrash = classifyReliabilityEvent({
+      recordId: 101,
+      logName: 'Application',
+      eventId: 1000,
+      provider: 'Application Error',
+      timestamp: '2026-12-20T15:00:00Z',
+      properties: ['game.exe', '1.0', '0', 'nvgpucomp64.dll', '32.0', '0', 'c0000005'],
+      message: 'Localized German/Japanese crash description',
+    });
+    assert.equal(appCrash?.category, 'app-crash');
+    assert.equal(appCrash?.targetApp, 'game.exe');
+    assert.equal(appCrash?.faultingModule, 'nvgpucomp64.dll');
+    assert.equal(appCrash?.errorCode, '0xc0000005');
+
+    // Kernel-Power 41 with BugCheck decimal code + Display TDR 4101 + Disk 129
+    const snap = normalizeReliabilitySnapshot(
+      [
+        {
+          recordId: 201,
+          logName: 'System',
+          eventId: 41,
+          provider: 'Microsoft-Windows-Kernel-Power',
+          timestamp: '2026-12-20T16:00:00Z',
+          properties: ['278'], // 0x00000116 VIDEO_TDR_FAILURE
+          message: 'Kernel-Power reboot',
+        },
+        {
+          recordId: 202,
+          logName: 'System',
+          eventId: 4101,
+          provider: 'Display',
+          timestamp: '2026-12-20T15:30:00Z',
+          properties: ['amdwddmg'],
+          message: 'Display driver amdwddmg stopped responding',
+        },
+        {
+          recordId: 203,
+          logName: 'System',
+          eventId: 129,
+          provider: 'stornvme',
+          timestamp: '2026-12-20T14:00:00Z',
+          properties: ['\\Device\\RaidPort0'],
+          message: 'Reset to device was issued',
+        },
+        {
+          recordId: 101,
+          logName: 'Application',
+          eventId: 1000,
+          provider: 'Application Error',
+          timestamp: '2026-12-20T15:00:00Z',
+          properties: ['game.exe', '1.0', '0', 'nvgpucomp64.dll', '32.0', '0', 'c0000005'],
+          message: 'App crash',
+        },
+      ],
+      {
+        days: 7,
+        minidumps: [{ name: '122026-1024-01.dmp', modifiedAt: '2026-12-20T16:00:00Z', sizeBytes: 1_500_000 }],
+      }
+    );
+
+    assert.equal(snap.summary.status, 'critical');
+    assert.equal(snap.summary.bsodPowerCount, 1);
+    assert.equal(snap.summary.appCrashCount, 1);
+    assert.equal(snap.summary.driverHardwareCount, 2);
+    assert.equal(snap.summary.minidumpCount, 1);
+    assert.equal(snap.events[0].errorCode, '0x00000116');
+    assert.equal(snap.summary.topCrashingApps[0]?.name, 'game.exe');
+
+    // Stable verdict when zero events
+    const cleanSnap = normalizeReliabilitySnapshot([], { days: 14, minidumps: [] });
+    assert.equal(cleanSnap.summary.status, 'stable');
+    assert.equal(cleanSnap.summary.totalEvents, 0);
+
+    // Live authenticated HTTP route smoke test
+    const srv = createRigPulseServer({ port: 0, autoExit: false, allowViteDevOrigin: false });
+    await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+    const port = srv.server.address().port;
+    try {
+      const res = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/diagnostics/reliability?days=7',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          'X-RigPulse-Token': srv.sessionToken,
+        },
+      });
+      assert.equal(res.status, 200);
+      const data = JSON.parse(res.body);
+      assert.equal(data.ok, true);
+      assert.equal(data.days, 7);
+      assert.ok(['stable', 'attention', 'critical'].includes(data.summary.status));
+      assert.ok(Array.isArray(data.events));
+      assert.ok(Array.isArray(data.minidumps));
+    } finally {
+      await new Promise((resolve) => srv.server.close(resolve));
     }
   });
 });

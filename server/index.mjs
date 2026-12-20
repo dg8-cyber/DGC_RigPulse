@@ -41,6 +41,7 @@ import {
 import {
   getIntegrityOverview,
   getNetworkDiagnostics,
+  getReliabilityDiagnostics,
   runIntegrityAction,
   runNetworkAction,
   runNetworkProbe,
@@ -856,6 +857,12 @@ export function createRigPulseServer(options = {}) {
           const body = await readJsonBody(req);
           const result = await runNetworkAction(body.actionId);
           return sendJson(res, result.ok ? 200 : result.status || 400, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/diagnostics/reliability') {
+          const days = url.searchParams.get('days') || '7';
+          const result = await getReliabilityDiagnostics({ days });
+          return sendJson(res, result.ok ? 200 : 500, result);
         }
 
         // Drivers & Winget Health
