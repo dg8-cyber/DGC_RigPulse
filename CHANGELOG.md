@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-20
+
 ### Added
 - **Scoop Bucket & Winget Manifests** (`bucket/dgc-rigpulse.json`, `packaging/winget/`, `scripts/generate-manifests.mjs`, `docs/DISTRIBUTION.md`): Added a live built-in Scoop bucket with `data` persistence and `autoupdate`, validated Winget v1.9.0 manifests for `DGC.RigPulse` (`winget validate` passing), and a manifest generator script (`npm run manifests:generate`).
 - **Startup Impact & Orphaned Target Inspector** (`OptimizerView`, `server/lib/optimizer.mjs`): Resolves startup command executable paths locally (expanding Windows environment variables without executing targets), reads publisher, description, and binary size, flags broken/missing startup executables (`Orphaned`), and adds `All` / `Enabled` / `High Impact` / `Orphaned` / `Disabled` filter pills.
@@ -76,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...v1.1.0
 [1.0.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.1...v1.0.2
