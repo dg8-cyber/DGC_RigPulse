@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/dg8-cyber/DGC_RigPulse/security/advisories/new
+    about: Privately report security issues under our Security Policy (SECURITY.md).
+  - name: Code Signing & Privacy Policy
+    url: https://github.com/dg8-cyber/DGC_RigPulse/blob/main/docs/CODE_SIGNING.md
+    about: Read our SignPath Foundation signing provenance and zero-telemetry privacy policy.

@@ -1,0 +1,76 @@
+name: Bug Report
+description: Report a bug, crash, or incorrect telemetry/optimizer behavior in DGC_RigPulse
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **DGC_RigPulse**!
+        For security vulnerabilities, please **do not** open a public issue — use [GitHub Private Vulnerability Reporting](https://github.com/dg8-cyber/DGC_RigPulse/security/advisories/new) instead (see `SECURITY.md`).
+
+  - type: input
+    id: version
+    attributes:
+      label: DGC_RigPulse Version
+      description: Shown in the bottom of the sidebar or in Safety & Updates.
+      placeholder: "e.g. v1.0.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-mode
+    attributes:
+      label: Install Mode
+      options:
+        - Windows Installer (Setup.exe)
+        - Portable ZIP (portable.txt)
+        - Source Checkout (npm run dev / start)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: privilege
+    attributes:
+      label: Privilege Mode
+      options:
+        - Administrator (Elevated via UAC)
+        - Standard User (Non-elevated)
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows Version & Build
+      description: Run `winver` or copy from the Sanitized System Health Report.
+      placeholder: "e.g. Windows 11 Pro 24H2 (Build 26100)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open DGC_RigPulse and navigate to '...'
+        2. Click '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: report
+    attributes:
+      label: Sanitized System Health Report / Logs (Optional)
+      description: |
+        In **Safety & Updates → System Health Report**, keep **Privacy Redaction** enabled and click **Copy Markdown**, then paste below. Make sure no personal usernames, IPs, or secrets are included.
+      render: markdown

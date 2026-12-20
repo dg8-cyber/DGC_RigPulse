@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to **DGC_RigPulse** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- **Browser Cache Cleaner** (`CleanerView`, `server/lib/cleaner.mjs`): Added cache-only cleaning targets under a new **Browsers** filter for Microsoft Edge, Google Chrome, Brave, and Mozilla Firefox. Dynamically discovers profile cache folders (`Cache\Cache_Data`, `Code Cache`, `GPUCache`, `GrShaderCache`, `cache2`, `startupCache`, `shader-cache`) with `LOCALAPPDATA` root and symlink/reparse checks—never touching cookies, sessions, bookmarks, or history.
+- **Laptop Battery Health Inspector** (`HardwareView`, `server/lib/hardware.mjs`): Displays real-time charge level, AC/charging status, Design vs. Full-Charged Capacity (`Wh`), health/wear percentages, cycle count, chemistry, and voltage via `Win32_Battery` and `root\WMI` (`BatteryStaticData`, `BatteryFullChargedCapacity`, `BatteryCycleCount`). Automatically hides on desktop systems without a battery.
+- **One-Click Optimization Profiles** (`OptimizerView`, `server/lib/optimizer.mjs`): Added **Gaming & Low-Latency**, **Balanced Creator**, and **Quiet / Battery Saver** presets with per-tweak applicability counts, automatic laptop/battery gating, power plan alignment, and full per-item audit rollback logging.
+- **Reversible Scheduled Tasks & Third-Party Services Audit** (`OptimizerView`, `server/lib/background-audit.mjs`): Inspect and toggle non-Microsoft scheduled tasks and third-party Windows services (`Automatic` / `Manual` / `Disabled`), strictly excluding `\Microsoft\` tasks, `System32`/`svchost.exe` binaries, and core OS services. Every change is logged and one-click reversible.
+- **Batch Revert All** (`SafetyView`, `server/lib/optimizer.mjs`): Reverts all active reversible RigPulse changes in reverse chronological order with two-step confirmation and per-item failure reporting.
+- **Sanitized System Health Report Exporter** (`SafetyView`, `server/lib/report.mjs`): Exports hardware, SMART health, battery, live telemetry, optimizer state, diagnostics, driver summary, and audit summary as Markdown (download or copy) or JSON, with privacy redaction enabled by default (hostname, IPs, private LAN DNS, MAC addresses, and Windows user paths).
+- **Updater Authenticode Verification** (`server/lib/updater.mjs`): Verifies Windows Authenticode digital signatures (`Get-AuthenticodeSignature`) alongside mandatory `SHA256SUMS.txt` verification for downloaded installers and extracted portable launchers, rejecting tampered/untrusted signatures and blocking signed-to-unsigned downgrade attacks once signed releases are installed.
+- **Release Tooling & Templates**: Added `CHANGELOG.md`, structured GitHub issue and pull request templates, and `scripts/bump-version.mjs` (`npm run version:bump`) to keep version metadata synchronized across the repository.
+
+### Changed
+- **Code Signing Readiness**: Added SignPath Foundation compliant Code Signing Policy (`docs/CODE_SIGNING.md`), README attribution, and SHA-pinned SignPath signing steps gated by `CODE_SIGNING_PROVIDER=signpath` in `.github/workflows/release.yml`.
+
+## [1.0.3] - 2026-12-20
+
+### Added
+- **HMAC-Authenticated Audit Log**: Added tamper-evident HMAC integrity chaining and concurrency locks for `%LOCALAPPDATA%\DGC_RigPulse\audit-log.json` and updater settings.
+- **CI & Release Verification**: Added SignPath-compatible `-SkipExeBuild` flag to `scripts/build-release.ps1` and upgraded GitHub Actions workflows to Node 24 actions.
+
+### Fixed
+- **OEM & Locale Resilience**: Hardened PowerShell/CIM parsing for non-English Windows locales, SMBIOS placeholder filtering (`To Be Filled By O.E.M.`, `Unknown`), and `powercfg` / `winget` output parsing.
+- **Security Hardening**: Tightened updater redirect allowlists, symlink/reparse checks, Admin-only update staging ACLs, and strict host/origin validation.
+- **UI Polish**: Refreshed sanitized dark/light screenshots and fixed layout alignment across Safety, Hardware, and Overview views.
+
+## [1.0.2] - 2026-12-19
+
+### Added
+- **NVMe/SSD SMART Health** (`HardwareView`, `server/lib/hardware.mjs`): Zero-Ring-0 drive health, temperature, wear/life remaining, power-on hours, and uncorrected media error counters via `Get-StorageReliabilityCounter`.
+- **Live Disk I/O & Network Sparklines** (`OverviewView`, `server/lib/telemetry.mjs`): Real-time Disk Read/Write (`MB/s`) and Network Download/Upload (`Mbps`) throughput sparklines with virtual Hyper-V/`vEthernet` deduplication.
+
+### Fixed
+- **Optimizer Stability**: Fixed edge cases in Windows 10/11 build-gated registry tweaks and added strict input validation across API routes.
+
+## [1.0.1] - 2026-12-19
+
+### Added
+- **System Integrity & Network/DNS Diagnostics** (`DiagnosticsView`, `server/lib/diagnostics.mjs`): Allowlisted Windows DISM & SFC read-only checks and guided repairs, pending-reboot detection, LAN/internet ping jitter probes, DNS resolution benchmarks, TCP/IP global stack inspection, and safe DNS Flush / Winsock Reset actions.
+- **SHA-256 Verified Auto-Updater** (`SafetyView`, `server/lib/updater.mjs`): Built-in GitHub Releases updater with mandatory `SHA256SUMS.txt` verification for both Windows Installer and Portable ZIP modes.
+
+### Changed
+- **DGC_RigPulse Rebrand & Zero-Prerequisite Packaging**: Rebranded launcher to `DGC_RigPulse.exe`, bundled verified x64 `node.exe` runtime for zero-prereq Portable ZIP and Inno Setup Windows Installer builds, and hardened local security headers.
+
+## [1.0.0] - 2026-12-19
+
+### Added
+- Initial public release of **RigPulse / DGC_RigPulse**:
+  - Live Telemetry & Process Radar powered by a persistent PowerShell CIM worker.
+  - Deep Hardware Specifications inspector with 64-bit GPU VRAM reporting.
+  - Dry-run-first Smart Deep Cleaner (Windows, GPU shader, Recycle Bin, and developer caches).
+  - Safe Windows 10/11 Optimizer, `powercfg` Power Plan switcher, and reversible `StartupApproved\Run` manager.
+  - Official Driver & Runtime Health Center (`Win32_PnPSignedDriver`, `pnputil` backup, Windows Update WHQL scanner, and `winget` manager).
+  - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
+  - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
+
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.2...v1.0.3
+[1.0.2]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/dg8-cyber/DGC_RigPulse/releases/tag/v1.0.0

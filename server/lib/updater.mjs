@@ -29,6 +29,262 @@ const ALLOWED_CDN_DOWNLOAD_HOSTS = new Set([
   'release-assets.githubusercontent.com',
 ]);
 
+export const DEFAULT_TRUSTED_SIGNERS = Object.freeze(['SignPath Foundation']);
+
+export function getAllowedAuthenticodeSigners() {
+  const names = new Set(DEFAULT_TRUSTED_SIGNERS);
+  const extra = String(process.env.RIGPULSE_ALLOWED_SIGNERS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const name of extra) names.add(name);
+  return names;
+}
+
+export function parseX500Subject(subject) {
+  if (typeof subject !== 'string' || !subject.trim() || /[\r\n\0]/.test(subject)) {
+    return null;
+  }
+  const segments = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < subject.length; i++) {
+    const ch = subject[i];
+    if (inQuotes) {
+      if (ch === '\\' && i + 1 < subject.length) {
+        cur += ch + subject[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        if (i + 1 < subject.length && subject[i + 1] === '"') {
+          cur += '""';
+          i++;
+          continue;
+        }
+        inQuotes = false;
+      }
+      cur += ch;
+    } else {
+      if (ch === '\\' && i + 1 < subject.length) {
+        cur += ch + subject[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inQuotes = true;
+        cur += ch;
+        continue;
+      }
+      if (ch === ',') {
+        segments.push(cur);
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+  }
+  if (inQuotes) return null;
+  segments.push(cur);
+
+  const attrs = new Map();
+  for (const seg of segments) {
+    const eqIdx = seg.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = seg.slice(0, eqIdx).trim().toUpperCase();
+    const rawVal = seg.slice(eqIdx + 1).trim();
+    let val = rawVal;
+    if (rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"')) {
+      const inner = rawVal.slice(1, -1);
+      let unescaped = '';
+      for (let j = 0; j < inner.length; j++) {
+        const vc = inner[j];
+        if (vc === '\\' && j + 1 < inner.length) {
+          unescaped += inner[j + 1];
+          j++;
+        } else if (vc === '"' && j + 1 < inner.length && inner[j + 1] === '"') {
+          unescaped += '"';
+          j++;
+        } else {
+          unescaped += vc;
+        }
+      }
+      val = unescaped.trim();
+    } else {
+      val = rawVal.replace(/\\(.)/g, '$1').trim();
+    }
+    if (!attrs.has(key)) {
+      attrs.set(key, val);
+    }
+  }
+
+  const cn = attrs.get('CN') || attrs.get('OID.2.5.4.3') || null;
+  const org = attrs.get('O') || attrs.get('OID.2.5.4.10') || null;
+  if (!cn && !org) return null;
+  return {
+    raw: subject.trim(),
+    cn,
+    org,
+    displayName: cn || org,
+  };
+}
+
+export function evaluateAuthenticodePolicy(
+  artifactSig,
+  {
+    currentLauncherSig = null,
+    requireSigned = false,
+    allowedSigners = getAllowedAuthenticodeSigners(),
+  } = {}
+) {
+  const status = String(artifactSig?.status || 'UnknownError').trim();
+  const allowedSet =
+    allowedSigners instanceof Set ? allowedSigners : new Set(Array.from(allowedSigners || []));
+  const currentIsSigned =
+    currentLauncherSig && String(currentLauncherSig.status || '').trim() === 'Valid';
+  const currentSigner = currentIsSigned ? parseX500Subject(currentLauncherSig.signerSubject) : null;
+
+  if (status !== 'Valid' && status !== 'NotSigned') {
+    const detail = artifactSig?.statusMessage ? ` (${artifactSig.statusMessage})` : '';
+    return {
+      ok: false,
+      signed: false,
+      status,
+      signer: null,
+      thumbprint: null,
+      error: `Authenticode signature verification failed: ${status}${detail}. Refusing potentially tampered or untrusted update package.`,
+    };
+  }
+
+  if (status === 'NotSigned') {
+    if (currentIsSigned) {
+      return {
+        ok: false,
+        signed: false,
+        status,
+        signer: null,
+        thumbprint: null,
+        error: `Signature downgrade blocked: current DGC_RigPulse.exe is Authenticode-signed (${currentSigner?.displayName || 'verified publisher'}), refusing unsigned update package.`,
+      };
+    }
+    if (requireSigned) {
+      return {
+        ok: false,
+        signed: false,
+        status,
+        signer: null,
+        thumbprint: null,
+        error:
+          'Unsigned update package blocked because Authenticode signature enforcement (RIGPULSE_REQUIRE_AUTHENTICODE) is enabled.',
+      };
+    }
+    return {
+      ok: true,
+      signed: false,
+      status,
+      signer: null,
+      thumbprint: null,
+      mode: 'unsigned-sha256-only',
+      note: 'Package is unsigned (pre-signing release); verified via SHA256SUMS.txt.',
+    };
+  }
+
+  // status === 'Valid'
+  const signer = parseX500Subject(artifactSig?.signerSubject);
+  if (!signer) {
+    return {
+      ok: false,
+      signed: false,
+      status,
+      signer: null,
+      thumbprint: null,
+      error: 'Authenticode signature is missing a valid signer CN/Organization subject.',
+    };
+  }
+
+  const matchesAllowed =
+    (signer.org !== null && allowedSet.has(signer.org)) ||
+    (signer.cn !== null && allowedSet.has(signer.cn));
+  const matchesCurrent =
+    Boolean(currentSigner) &&
+    ((currentSigner.org !== null && signer.org === currentSigner.org) ||
+      (currentSigner.cn !== null && signer.cn === currentSigner.cn));
+
+  if (!matchesAllowed && !matchesCurrent) {
+    return {
+      ok: false,
+      signed: false,
+      status,
+      signer: signer.displayName,
+      thumbprint: artifactSig?.signerThumbprint || null,
+      error: `Untrusted Authenticode publisher "${signer.displayName}". Expected ${Array.from(allowedSet).join(', ') || 'matching publisher'}.`,
+    };
+  }
+
+  return {
+    ok: true,
+    signed: true,
+    status: 'Valid',
+    signer: signer.displayName,
+    signerSubject: signer.raw,
+    thumbprint: typeof artifactSig?.signerThumbprint === 'string' ? artifactSig.signerThumbprint.trim() : null,
+    mode: 'authenticode-verified',
+    note: `Authenticode verified (${signer.displayName}).`,
+  };
+}
+
+export async function inspectAuthenticodeSignature(filePath) {
+  if (process.platform !== 'win32') {
+    return {
+      status: 'NotSupportedFileFormat',
+      statusMessage: 'Authenticode inspection requires Windows.',
+      signerSubject: null,
+      signerThumbprint: null,
+      timestampIssuer: null,
+    };
+  }
+  const safePath = escapePsSingleQuoted(String(filePath || ''));
+  const script = `
+$ErrorActionPreference = 'Stop'
+$sig = Get-AuthenticodeSignature -LiteralPath '${safePath}'
+[PSCustomObject]@{
+  status = [string]$sig.Status
+  statusMessage = [string]$sig.StatusMessage
+  signerSubject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { $null }
+  signerThumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { $null }
+  timestampIssuer = if ($sig.TimeStamperCertificate) { [string]$sig.TimeStamperCertificate.Subject } else { $null }
+} | ConvertTo-Json -Compress
+`;
+  const res = await runPowerShell(script, { timeoutMs: 15_000 });
+  if (!res.ok || !res.stdout.trim()) {
+    return {
+      status: 'UnknownError',
+      statusMessage: res.stderr?.trim() || res.error || 'Could not inspect Authenticode signature.',
+      signerSubject: null,
+      signerThumbprint: null,
+      timestampIssuer: null,
+    };
+  }
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    return {
+      status: typeof parsed.status === 'string' ? parsed.status : 'UnknownError',
+      statusMessage: typeof parsed.statusMessage === 'string' ? parsed.statusMessage : '',
+      signerSubject: typeof parsed.signerSubject === 'string' ? parsed.signerSubject : null,
+      signerThumbprint: typeof parsed.signerThumbprint === 'string' ? parsed.signerThumbprint : null,
+      timestampIssuer: typeof parsed.timestampIssuer === 'string' ? parsed.timestampIssuer : null,
+    };
+  } catch {
+    return {
+      status: 'UnknownError',
+      statusMessage: 'Malformed Authenticode signature response.',
+      signerSubject: null,
+      signerThumbprint: null,
+      timestampIssuer: null,
+    };
+  }
+}
+
 let cachedCheck = null;
 let cachedAt = 0;
 let installInFlight = false;
@@ -892,6 +1148,7 @@ async function spawnWindowsUpdateHelper({
   appDir,
   serverPid,
   serverExecPath = process.execPath,
+  authenticodePolicy = null,
 }) {
   const scriptDir = stagingRoot || os.tmpdir();
   await fs.mkdir(scriptDir, { recursive: true });
@@ -906,6 +1163,81 @@ async function spawnWindowsUpdateHelper({
   const safeServerExecPath = escapePsSingleQuoted(String(serverExecPath || ''));
   const serverStartTicks = await getProcessStartTicks(Number(serverPid));
   const safeServerStartTicks = escapePsSingleQuoted(serverStartTicks);
+  const requireSigned = Boolean(authenticodePolicy?.requireSigned);
+  const expectedThumbprint = escapePsSingleQuoted(String(authenticodePolicy?.expectedThumbprint || ''));
+  const allowedSignerList = Array.from(authenticodePolicy?.allowedSigners || getAllowedAuthenticodeSigners())
+    .map((s) => `'${escapePsSingleQuoted(String(s))}'`)
+    .join(', ');
+
+  const authenticodePsHelper = `
+$requireSigned = $${requireSigned ? 'true' : 'false'}
+$expectedThumbprint = '${expectedThumbprint}'
+$allowedSigners = @(${allowedSignerList})
+function Test-TrustedSubjectName([string]$subject, [string[]]$trusted) {
+  if ([string]::IsNullOrWhiteSpace($subject) -or $subject -match '[\\r\\n]') { return $false }
+  $segments = New-Object System.Collections.Generic.List[string]
+  $sb = New-Object System.Text.StringBuilder
+  $inQuotes = $false
+  for ($i = 0; $i -lt $subject.Length; $i++) {
+    $ch = $subject[$i]
+    if ($inQuotes) {
+      if ($ch -eq '\\' -and ($i + 1) -lt $subject.Length) {
+        [void]$sb.Append($ch); [void]$sb.Append($subject[$i + 1]); $i++; continue
+      }
+      if ($ch -eq '"') {
+        if (($i + 1) -lt $subject.Length -and $subject[$i + 1] -eq '"') {
+          [void]$sb.Append('""'); $i++; continue
+        }
+        $inQuotes = $false
+      }
+      [void]$sb.Append($ch)
+    } else {
+      if ($ch -eq '\\' -and ($i + 1) -lt $subject.Length) {
+        [void]$sb.Append($ch); [void]$sb.Append($subject[$i + 1]); $i++; continue
+      }
+      if ($ch -eq '"') { $inQuotes = $true; [void]$sb.Append($ch); continue }
+      if ($ch -eq ',') { $segments.Add($sb.ToString()); [void]$sb.Clear(); continue }
+      [void]$sb.Append($ch)
+    }
+  }
+  if ($inQuotes) { return $false }
+  $segments.Add($sb.ToString())
+  foreach ($seg in $segments) {
+    $eqIdx = $seg.IndexOf('=')
+    if ($eqIdx -le 0) { continue }
+    $key = $seg.Substring(0, $eqIdx).Trim().ToUpperInvariant()
+    if ($key -ne 'CN' -and $key -ne 'O' -and $key -ne 'OID.2.5.4.3' -and $key -ne 'OID.2.5.4.10') { continue }
+    $rawVal = $seg.Substring($eqIdx + 1).Trim()
+    $val = $rawVal
+    if ($rawVal.Length -ge 2 -and $rawVal.StartsWith('"') -and $rawVal.EndsWith('"')) {
+      $val = $rawVal.Substring(1, $rawVal.Length - 2).Replace('""', '"').Trim()
+    }
+    if ($trusted -ccontains $val) { return $true }
+  }
+  return $false
+}
+function Assert-BinaryAuthenticode([string]$filePath, [bool]$mustBeSigned, [string]$pinnedThumbprint, [string[]]$trustedNames) {
+  $sig = Get-AuthenticodeSignature -LiteralPath $filePath
+  $st = [string]$sig.Status
+  if ($st -ne 'Valid' -and $st -ne 'NotSigned') {
+    throw "Authenticode signature verification failed for $(Split-Path -Leaf $filePath): $st"
+  }
+  if ($st -eq 'NotSigned') {
+    if ($mustBeSigned) {
+      throw "Signature downgrade blocked: $(Split-Path -Leaf $filePath) is unsigned."
+    }
+    return
+  }
+  $thumb = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { '' }
+  $subj = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }
+  if ($pinnedThumbprint -and ($thumb -ine $pinnedThumbprint)) {
+    throw "Authenticode certificate thumbprint mismatch for $(Split-Path -Leaf $filePath)."
+  }
+  if ($trustedNames.Count -gt 0 -and -not (Test-TrustedSubjectName $subj $trustedNames)) {
+    throw "Untrusted Authenticode publisher for $(Split-Path -Leaf $filePath): $subj"
+  }
+}
+`;
 
   const pidWaitSnippet = `
 $targetPath = '${safeServerExecPath}'
@@ -951,13 +1283,15 @@ $expectedHash = '${safeExpectedHash}'
 $appDir = '${safeAppDir}'
 $launcher = Join-Path $appDir 'DGC_RigPulse.exe'
 ${pidWaitSnippet}
+${authenticodePsHelper}
 try {
-  # Re-verify SHA-256 right before elevated execution to eliminate download-to-run TOCTOU
+  # Re-verify SHA-256 and Authenticode right before elevated execution to eliminate download-to-run TOCTOU
   $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
   if (-not $expectedHash -or $actualHash -ne $expectedHash) {
     Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
     throw "Update installer SHA-256 verification failed right before launch."
   }
+  Assert-BinaryAuthenticode $installer $requireSigned $expectedThumbprint $allowedSigners
 
   $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
   $dirWritable = $false
@@ -1007,6 +1341,7 @@ $stageDir = Join-Path $stagingRoot ('dgc-rigpulse-stage-' + [Guid]::NewGuid().To
 $backupDir = Join-Path $appDir ('.update-backup-' + $stamp + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
 $launcher = Join-Path $appDir 'DGC_RigPulse.exe'
 ${pidWaitSnippet}
+${authenticodePsHelper}
 $movedItems = @()
 $createdItems = @()
 $updateSucceeded = $false
@@ -1088,6 +1423,18 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $stageDir $reqRel))) {
       throw "Invalid portable update archive: missing $reqRel"
     }
+  }
+
+  $stagedLauncher = Join-Path $stageDir 'DGC_RigPulse.exe'
+  if (Test-Path -LiteralPath $stagedLauncher) {
+    Assert-BinaryAuthenticode $stagedLauncher $requireSigned '' $allowedSigners
+  } elseif ($requireSigned) {
+    throw "Invalid portable update archive: missing DGC_RigPulse.exe required for Authenticode verification."
+  }
+  $stagedNode = Join-Path $stageDir 'runtime\\node.exe'
+  $nodeSig = Get-AuthenticodeSignature -LiteralPath $stagedNode
+  if ([string]$nodeSig.Status -notin @('Valid', 'NotSigned')) {
+    throw "Bundled runtime\\node.exe Authenticode verification failed: $($nodeSig.Status)"
   }
 
   New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
@@ -1323,7 +1670,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       ...installState,
       phase: 'verifying',
       progressPct: 100,
-      message: 'Verifying SHA-256 integrity checksum...',
+      message: 'Verifying SHA-256 checksum & Authenticode signature...',
     };
 
     const match = crypto.timingSafeEqual(
@@ -1333,6 +1680,45 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     if (!match) {
       await fs.unlink(artifactPath).catch(() => {});
       throw new Error('SHA-256 checksum mismatch! Downloaded update was deleted for your safety.');
+    }
+
+    // 3b. Authenticode signature verification (prevents tampered certs & signed->unsigned downgrades)
+    const envRequireSigned = /^(1|true|yes)$/i.test(
+      String(process.env.RIGPULSE_REQUIRE_AUTHENTICODE || '').trim()
+    );
+    const allowedSigners = getAllowedAuthenticodeSigners();
+    const currentLauncherPath = path.join(PROJECT_ROOT, 'DGC_RigPulse.exe');
+    let currentLauncherSig = null;
+    if (fsSync.existsSync(currentLauncherPath)) {
+      currentLauncherSig = await inspectAuthenticodeSignature(currentLauncherPath);
+      if (currentLauncherSig?.status === 'Valid') {
+        const parsedCurrent = parseX500Subject(currentLauncherSig.signerSubject);
+        if (parsedCurrent?.org) allowedSigners.add(parsedCurrent.org);
+        if (parsedCurrent?.cn) allowedSigners.add(parsedCurrent.cn);
+      }
+    }
+
+    let authenticodeOutcome = {
+      ok: true,
+      signed: false,
+      status: 'Deferred',
+      signer: null,
+      thumbprint: null,
+      note: 'Portable archive launcher Authenticode verified upon extraction.',
+    };
+    const mustRequireSigned = envRequireSigned || currentLauncherSig?.status === 'Valid';
+
+    if (installMode === 'installed') {
+      const artifactSig = await inspectAuthenticodeSignature(artifactPath);
+      authenticodeOutcome = evaluateAuthenticodePolicy(artifactSig, {
+        currentLauncherSig,
+        requireSigned: mustRequireSigned,
+        allowedSigners,
+      });
+      if (!authenticodeOutcome.ok) {
+        await fs.unlink(artifactPath).catch(() => {});
+        throw new Error(authenticodeOutcome.error);
+      }
     }
 
     // 4. Spawn detached Windows updater script before recording audit & requesting exit
@@ -1354,6 +1740,11 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
         stagingRoot: updatesDir,
         appDir: PROJECT_ROOT,
         serverPid: process.pid,
+        authenticodePolicy: {
+          requireSigned: mustRequireSigned || Boolean(authenticodeOutcome.signed),
+          expectedThumbprint: authenticodeOutcome.thumbprint || '',
+          allowedSigners,
+        },
       });
     } catch (spawnErr) {
       await fs.unlink(artifactPath).catch(() => {});
@@ -1368,10 +1759,15 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
         target: chosenAsset.name,
         summary: `Verified & launched DGC_RigPulse v${latest.latestVersion} update (${installMode})`,
         before: { version: latest.currentVersion },
-        after: { version: latest.latestVersion, sha256: actualHash },
+        after: {
+          version: latest.latestVersion,
+          sha256: actualHash,
+          authenticodeStatus: authenticodeOutcome.status,
+          authenticodeSigner: authenticodeOutcome.signer,
+        },
         reversible: false,
         status: 'applied',
-        details: `SHA-256 verified against GitHub Releases SHA256SUMS.txt`,
+        details: `SHA-256 verified against GitHub Releases SHA256SUMS.txt. ${authenticodeOutcome.note}`,
       });
     } catch {
       // Do not skip shutdown after the detached update helper has already launched

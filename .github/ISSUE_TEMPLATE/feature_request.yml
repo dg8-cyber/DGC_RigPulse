@@ -1,0 +1,34 @@
+name: Feature Request
+description: Suggest a transparent, zero-bloat improvement for DGC_RigPulse
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        DGC_RigPulse follows strict **zero-bloat, zero-Ring-0, and reversible-by-default** design principles.
+        Suggestions should provide a real, verifiable benefit without risking Windows stability or installing kernel drivers.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Gap
+      description: Describe the real-world Windows maintenance, diagnostics, or tuning task you want to solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this work in the UI and backend? Mention the native Windows API, PowerShell cmdlet, or registry key if known.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety & Reversibility Check
+      options:
+        - label: This feature does NOT require a Ring-0 kernel driver (stays anti-cheat safe)
+        - label: Any system modification can capture prior state and support one-click rollback in Safety & Updates

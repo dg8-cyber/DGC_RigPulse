@@ -35,7 +35,8 @@
     "build:release": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
     "start": "node server/index.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test server/test/*.test.mjs"
+    "test": "node --test server/test/*.test.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.5",

@@ -72,11 +72,23 @@ import {
 import {
   checkForUpdates,
   compareSemver,
+  evaluateAuthenticodePolicy,
+  inspectAuthenticodeSignature,
   isTrustedReleaseAssetUrl,
   parseSemver,
   parseSha256Sums,
+  parseX500Subject,
   selectReleaseAssets,
 } from '../lib/updater.mjs';
+import {
+  bumpAppManifestText,
+  bumpChangelogText,
+  bumpPackageJsonText,
+  bumpPackageLockText,
+  bumpReadmeText,
+  resolveTargetVersion,
+  toWindowsAssemblyVersion,
+} from '../../scripts/bump-version.mjs';
 import { createRigPulseServer, resolveSafeDistPath } from '../index.mjs';
 
 function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, body = null }) {
@@ -2423,5 +2435,176 @@ describe('DGC_RigPulse v1.1.0 features', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+describe('DGC_RigPulse Track 1 release tooling & Authenticode verification', () => {
+  it('parses X.500 subjects and enforces Authenticode upgrade/downgrade policy', async () => {
+    const sp = parseX500Subject('CN=SignPath Foundation, O=SignPath Foundation, L=Lewes, S=Delaware, C=US');
+    assert.deepEqual(sp, {
+      raw: 'CN=SignPath Foundation, O=SignPath Foundation, L=Lewes, S=Delaware, C=US',
+      cn: 'SignPath Foundation',
+      org: 'SignPath Foundation',
+      displayName: 'SignPath Foundation',
+    });
+
+    const quoted = parseX500Subject('CN="Open Source Developer, DGC", O="SignPath Foundation", C=US');
+    assert.equal(quoted?.cn, 'Open Source Developer, DGC');
+    assert.equal(quoted?.org, 'SignPath Foundation');
+    assert.equal(parseX500Subject('CN=Evil\r\nO=SignPath Foundation'), null);
+    assert.equal(parseX500Subject('CN="Unclosed'), null);
+
+    // 1. Valid SignPath signature accepted when upgrading from unsigned build
+    const validUpgrade = evaluateAuthenticodePolicy(
+      {
+        status: 'Valid',
+        signerSubject: 'CN="Open Source Developer, DGC", O=SignPath Foundation, C=US',
+        signerThumbprint: 'ABCDEF123456',
+      },
+      { currentLauncherSig: { status: 'NotSigned' }, requireSigned: false }
+    );
+    assert.equal(validUpgrade.ok, true);
+    assert.equal(validUpgrade.signed, true);
+    assert.equal(validUpgrade.thumbprint, 'ABCDEF123456');
+
+    // 2. Valid signature from an unknown/rogue publisher is rejected
+    const rogueSigned = evaluateAuthenticodePolicy(
+      {
+        status: 'Valid',
+        signerSubject: 'CN=Untrusted Shell Corp, O=Untrusted Shell Corp, C=US',
+        signerThumbprint: 'DEADBEEF',
+      },
+      { currentLauncherSig: { status: 'NotSigned' }, requireSigned: false }
+    );
+    assert.equal(rogueSigned.ok, false);
+    assert.match(rogueSigned.error, /Untrusted Authenticode publisher/i);
+
+    // 3. Signed -> Unsigned downgrade attack is blocked even when requireSigned is false
+    const downgrade = evaluateAuthenticodePolicy(
+      { status: 'NotSigned', signerSubject: null },
+      {
+        currentLauncherSig: {
+          status: 'Valid',
+          signerSubject: 'CN=SignPath Foundation, O=SignPath Foundation, C=US',
+        },
+        requireSigned: false,
+      }
+    );
+    assert.equal(downgrade.ok, false);
+    assert.match(downgrade.error, /Signature downgrade blocked/i);
+
+    // 4. Unsigned pre-signing release allowed only when current is unsigned and requireSigned is false
+    const unsignedAllowed = evaluateAuthenticodePolicy(
+      { status: 'NotSigned', signerSubject: null },
+      { currentLauncherSig: { status: 'NotSigned' }, requireSigned: false }
+    );
+    assert.equal(unsignedAllowed.ok, true);
+    assert.equal(unsignedAllowed.signed, false);
+
+    // 5. Strict requireSigned blocks unsigned releases
+    const strictBlocked = evaluateAuthenticodePolicy(
+      { status: 'NotSigned', signerSubject: null },
+      { currentLauncherSig: { status: 'NotSigned' }, requireSigned: true }
+    );
+    assert.equal(strictBlocked.ok, false);
+    assert.match(strictBlocked.error, /RIGPULSE_REQUIRE_AUTHENTICODE/i);
+
+    // 6. Tampered / untrusted signature statuses are ALWAYS rejected
+    for (const badStatus of ['HashMismatch', 'NotTrusted', 'UnknownError', 'Incompatible']) {
+      const bad = evaluateAuthenticodePolicy(
+        { status: badStatus, statusMessage: 'Signature invalid' },
+        { currentLauncherSig: { status: 'NotSigned' }, requireSigned: false }
+      );
+      assert.equal(bad.ok, false, `Expected ${badStatus} to be rejected`);
+      assert.match(bad.error, new RegExp(badStatus));
+    }
+
+    // 7. Live Windows inspection on node.exe (signed by OpenJS/Node.js Foundation) & unsigned temp file
+    if (process.platform === 'win32') {
+      const nodeSig = await inspectAuthenticodeSignature(process.execPath);
+      assert.equal(nodeSig.status, 'Valid');
+      assert.ok(nodeSig.signerSubject && /OpenJS|Node\.js/i.test(nodeSig.signerSubject));
+      assert.ok(nodeSig.signerThumbprint && nodeSig.signerThumbprint.length >= 20);
+
+      const fs = await import('node:fs/promises');
+      const os = await import('node:os');
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-sig-'));
+      try {
+        const fakeExe = path.join(tmpDir, 'unsigned.exe');
+        await fs.writeFile(fakeExe, 'not-a-signed-pe');
+        const fakeSig = await inspectAuthenticodeSignature(fakeExe);
+        assert.notEqual(fakeSig.status, 'Valid');
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('bumps version metadata across package, lockfile, manifest, README, and CHANGELOG cleanly', async () => {
+    assert.equal(resolveTargetVersion('1.0.3', 'minor'), '1.1.0');
+    assert.equal(resolveTargetVersion('1.0.3', 'patch'), '1.0.4');
+    assert.equal(resolveTargetVersion('1.0.3', 'major'), '2.0.0');
+    assert.equal(resolveTargetVersion('1.0.3', 'v1.2.0-rc.1'), '1.2.0-rc.1');
+    assert.equal(toWindowsAssemblyVersion('1.2.3-rc.1'), '1.2.3.0');
+    assert.throws(() => resolveTargetVersion('1.0.3', '1.0.3'), /identical/i);
+    assert.throws(() => resolveTargetVersion('1.0.3', 'not-semver'), /Invalid SemVer/i);
+
+    const pkgOut = bumpPackageJsonText('{\n  "name": "dgc-rigpulse",\n  "version": "1.0.3"\n}\n', '1.1.0');
+    assert.equal(JSON.parse(pkgOut).version, '1.1.0');
+
+    const lockOut = bumpPackageLockText(
+      JSON.stringify({ name: 'dgc-rigpulse', version: '1.0.3', packages: { '': { name: 'dgc-rigpulse', version: '1.0.3' } } }, null, 2) + '\n',
+      '1.1.0'
+    );
+    const parsedLock = JSON.parse(lockOut);
+    assert.equal(parsedLock.version, '1.1.0');
+    assert.equal(parsedLock.packages[''].version, '1.1.0');
+
+    const manifestOut = bumpAppManifestText(
+      '<assembly><assemblyIdentity version="1.0.3.0" processorArchitecture="amd64" name="DGC_RigPulse.Launcher" type="win32"/></assembly>',
+      '1.1.0'
+    );
+    assert.ok(manifestOut.includes('version="1.1.0.0"'));
+
+    const readmeOut = bumpReadmeText(
+      '- `DGC_RigPulse-v1.0.3-win-x64-Setup.exe`\n- `DGC_RigPulse-v1.0.3-win-x64-portable.zip`\n',
+      '1.1.0'
+    );
+    assert.ok(readmeOut.includes('DGC_RigPulse-v1.1.0-win-x64-Setup.exe'));
+    assert.ok(readmeOut.includes('DGC_RigPulse-v1.1.0-win-x64-portable.zip'));
+
+    const changelogSample = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '### Added',
+      '- Browser cache cleaner',
+      '',
+      '## [1.0.3] - 2026-12-20',
+      '',
+      '### Fixed',
+      '- Locale parsing',
+      '',
+      '[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...HEAD',
+      '[1.0.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.2...v1.0.3',
+      '',
+    ].join('\n');
+    const changelogOut = bumpChangelogText(changelogSample, '1.1.0', { date: '2026-12-21' });
+    assert.ok(changelogOut.includes('## [Unreleased]\n\n## [1.1.0] - 2026-12-21\n\n### Added\n- Browser cache cleaner'));
+    assert.ok(changelogOut.includes('[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.1.0...HEAD'));
+    assert.ok(changelogOut.includes('[1.1.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...v1.1.0'));
+    assert.throws(() => bumpChangelogText(changelogOut, '1.1.0', { date: '2026-12-21' }), /already contains/i);
+
+    // Dry-run CLI smoke test (leaves repo untouched and stays version-agnostic across future releases)
+    const { execFileSync } = await import('node:child_process');
+    const dryOut = execFileSync(
+      process.execPath,
+      [path.resolve('scripts/bump-version.mjs'), 'minor', '--dry-run'],
+      { encoding: 'utf8', timeout: 10_000 }
+    );
+    assert.match(dryOut, /\[dry-run\] Bumping DGC_RigPulse \d+\.\d+\.\d+ -> \d+\.\d+\.\d+/);
+    assert.ok(dryOut.includes('updated: package.json'));
+    assert.ok(dryOut.includes('updated: CHANGELOG.md'));
   });
 });
