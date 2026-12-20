@@ -12,7 +12,7 @@ import {
   ensureProtectedAdminDir,
   getDataDir,
 } from './audit-store.mjs';
-import { buildCleanPowerShellEnv, checkIsAdminStrict, escapePsSingleQuoted, PS_EXE, runPowerShell } from './ps.mjs';
+import { buildCleanPowerShellEnv, checkIsAdminStrict, escapePsSingleQuoted, PS_EXE, runPowerShellJson } from './ps.mjs';
 import { stopTelemetryWorker } from './telemetry.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -140,8 +140,22 @@ export function evaluateAuthenticodePolicy(
   const status = String(artifactSig?.status || 'UnknownError').trim();
   const allowedSet =
     allowedSigners instanceof Set ? allowedSigners : new Set(Array.from(allowedSigners || []));
-  const currentIsSigned =
-    currentLauncherSig && String(currentLauncherSig.status || '').trim() === 'Valid';
+  const currentStatus =
+    currentLauncherSig && typeof currentLauncherSig === 'object'
+      ? String(currentLauncherSig.status || 'UnknownError').trim()
+      : null;
+  if (currentStatus !== null && currentStatus !== 'Valid' && currentStatus !== 'NotSigned') {
+    const detail = currentLauncherSig?.statusMessage ? ` (${currentLauncherSig.statusMessage})` : '';
+    return {
+      ok: false,
+      signed: false,
+      status,
+      signer: null,
+      thumbprint: null,
+      error: `Could not verify Authenticode status of the current DGC_RigPulse.exe (${currentStatus}${detail}). Refusing update to prevent silent signature downgrade.`,
+    };
+  }
+  const currentIsSigned = currentStatus === 'Valid';
   const currentSigner = currentIsSigned ? parseX500Subject(currentLauncherSig.signerSubject) : null;
 
   if (status !== 'Valid' && status !== 'NotSigned') {
@@ -255,34 +269,24 @@ $sig = Get-AuthenticodeSignature -LiteralPath '${safePath}'
   timestampIssuer = if ($sig.TimeStamperCertificate) { [string]$sig.TimeStamperCertificate.Subject } else { $null }
 } | ConvertTo-Json -Compress
 `;
-  const res = await runPowerShell(script, { timeoutMs: 15_000 });
-  if (!res.ok || !res.stdout.trim()) {
+  const res = await runPowerShellJson(script, { timeoutMs: 15_000 });
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
     return {
       status: 'UnknownError',
-      statusMessage: res.stderr?.trim() || res.error || 'Could not inspect Authenticode signature.',
+      statusMessage: res.error || 'Could not inspect Authenticode signature.',
       signerSubject: null,
       signerThumbprint: null,
       timestampIssuer: null,
     };
   }
-  try {
-    const parsed = JSON.parse(res.stdout.trim());
-    return {
-      status: typeof parsed.status === 'string' ? parsed.status : 'UnknownError',
-      statusMessage: typeof parsed.statusMessage === 'string' ? parsed.statusMessage : '',
-      signerSubject: typeof parsed.signerSubject === 'string' ? parsed.signerSubject : null,
-      signerThumbprint: typeof parsed.signerThumbprint === 'string' ? parsed.signerThumbprint : null,
-      timestampIssuer: typeof parsed.timestampIssuer === 'string' ? parsed.timestampIssuer : null,
-    };
-  } catch {
-    return {
-      status: 'UnknownError',
-      statusMessage: 'Malformed Authenticode signature response.',
-      signerSubject: null,
-      signerThumbprint: null,
-      timestampIssuer: null,
-    };
-  }
+  const parsed = res.data;
+  return {
+    status: typeof parsed.status === 'string' ? parsed.status : 'UnknownError',
+    statusMessage: typeof parsed.statusMessage === 'string' ? parsed.statusMessage : '',
+    signerSubject: typeof parsed.signerSubject === 'string' ? parsed.signerSubject : null,
+    signerThumbprint: typeof parsed.signerThumbprint === 'string' ? parsed.signerThumbprint : null,
+    timestampIssuer: typeof parsed.timestampIssuer === 'string' ? parsed.timestampIssuer : null,
+  };
 }
 
 let cachedCheck = null;
@@ -1692,7 +1696,14 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     let currentLauncherSig = null;
     if (fsSync.existsSync(currentLauncherPath)) {
       currentLauncherSig = await inspectAuthenticodeSignature(currentLauncherPath);
-      if (currentLauncherSig?.status === 'Valid') {
+      const curStatus = String(currentLauncherSig?.status || 'UnknownError').trim();
+      if (curStatus !== 'Valid' && curStatus !== 'NotSigned') {
+        await fs.unlink(artifactPath).catch(() => {});
+        throw new Error(
+          `Could not verify Authenticode status of installed DGC_RigPulse.exe (${curStatus}${currentLauncherSig?.statusMessage ? `: ${currentLauncherSig.statusMessage}` : ''}). Refusing update to prevent silent signature downgrade.`
+        );
+      }
+      if (curStatus === 'Valid') {
         const parsedCurrent = parseX500Subject(currentLauncherSig.signerSubject);
         if (parsedCurrent?.org) allowedSigners.add(parsedCurrent.org);
         if (parsedCurrent?.cn) allowedSigners.add(parsedCurrent.cn);

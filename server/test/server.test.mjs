@@ -3051,4 +3051,136 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     assert.equal(badRollback.ok, false);
     assert.match(badRollback.error, /not allowlisted/i);
   });
+
+  it('swarm audit regressions: reliability >100 summary & Ntfs, updater fail-closed, report CGNAT/path/host redaction, MDCoreSvc, bare shell hosts & corrupt profile quarantine', async () => {
+    // 1. Reliability summary counts & status evaluate full event list before 100-row cap
+    const manyAppCrashes = Array.from({ length: 100 }, (_, i) => ({
+      recordId: 1000 + i,
+      logName: 'Application',
+      eventId: 1000,
+      provider: 'Application Error',
+      timestamp: new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString(),
+      properties: ['noisy.exe', '1.0', '0', 'mod.dll', '1.0', '0', 'c0000005'],
+      message: 'crash',
+    }));
+    const overflowSnap = normalizeReliabilitySnapshot(
+      [
+        ...manyAppCrashes,
+        {
+          recordId: 500,
+          logName: 'System',
+          eventId: 41,
+          provider: 'Microsoft-Windows-Kernel-Power',
+          timestamp: '2026-12-18T10:00:00Z',
+          properties: ['0'],
+          message: 'Kernel-Power reboot',
+        },
+        {
+          recordId: 501,
+          logName: 'System',
+          eventId: 51,
+          provider: 'Microsoft-Windows-Ntfs',
+          timestamp: '2026-12-18T09:00:00Z',
+          properties: ['\\Device\\HarddiskVolume3'],
+          message: 'Paging error',
+        },
+      ],
+      { days: 7, minidumps: [] }
+    );
+    assert.equal(overflowSnap.summary.status, 'critical');
+    assert.equal(overflowSnap.summary.totalEvents, 102);
+    assert.equal(overflowSnap.summary.bsodPowerCount, 1);
+    assert.equal(overflowSnap.summary.driverHardwareCount, 1);
+    assert.equal(overflowSnap.events.length, 100);
+
+    // 2. Updater fails closed when currentLauncherSig inspection returns non-Valid / non-NotSigned
+    for (const badCur of ['UnknownError', 'NotTrusted', 'HashMismatch']) {
+      const blocked = evaluateAuthenticodePolicy(
+        { status: 'NotSigned', signerSubject: null },
+        { currentLauncherSig: { status: badCur, statusMessage: 'inspection failed' } }
+      );
+      assert.equal(blocked.ok, false, `Expected fail-closed for currentLauncherSig=${badCur}`);
+      assert.match(blocked.error, /prevent silent signature downgrade/i);
+    }
+
+    // 3. Report privacy redaction covers CGNAT/Tailscale DNS, forward-slash paths, audit host/IP, and USB serials
+    assert.equal(redactUserPath('C:/Users/alice/AppData/Local/Temp/x'), 'C:/Users/<USER>/AppData/Local/Temp/x');
+    const cleanReport = sanitizeHealthReport(
+      {
+        system: { hostname: 'GAMING-RIG-42', appVersion: '1.2.0' },
+        network: {
+          adapters: [
+            {
+              name: 'Tailscale',
+              status: 'Up',
+              ipv4: '100.64.1.2',
+              dnsServers: ['100.100.100.100', '::ffff:192.168.1.1', '1.1.1.1'],
+            },
+          ],
+        },
+        drivers: {
+          problems: [{ deviceName: 'USB Cam', deviceId: 'USB\\VID_1234&PID_5678\\SN999999999' }],
+        },
+        audit: {
+          recentSummaries: [
+            'Failed C:/Users/alice/foo on GAMING-RIG-42 (192.168.1.42)',
+          ],
+        },
+      },
+      { redactPrivacy: true }
+    );
+    assert.deepEqual(cleanReport.network.adapters[0].dnsServers, [
+      '[REDACTED-LAN-DNS]',
+      '[REDACTED-LAN-DNS]',
+      '1.1.1.1',
+    ]);
+    assert.equal(cleanReport.drivers.problems[0].deviceId, 'USB\\VID_1234&PID_5678\\[REDACTED-INSTANCE]');
+    assert.equal(
+      cleanReport.audit.recentSummaries[0],
+      'Failed C:/Users/<USER>/foo on [REDACTED-HOST] ([REDACTED-IP])'
+    );
+
+    // 4. Defender Core Service (MDCoreSvc) protected even if company metadata is null
+    assert.equal(
+      isProtectedWindowsService({
+        name: 'MDCoreSvc',
+        pathName: '"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.0\\MpDefenderCoreService.exe"',
+        company: null,
+      }),
+      true
+    );
+
+    // 5. Bare extension-less shell hosts classified as shell hosts (medium impact)
+    for (const cmd of [
+      'cmd /c echo hi',
+      'powershell -WindowStyle Hidden -File C:\\Scripts\\run.ps1',
+      'wscript C:\\temp\\run.vbs',
+      'rundll32 shell32.dll,Control_RunDLL',
+    ]) {
+      const parsed = extractStartupExecutablePath(cmd);
+      assert.equal(parsed.isShellHost, true, `Expected isShellHost=true for "${cmd}"`);
+    }
+
+    // 6. Corrupt custom-profiles.json is quarantined and saveCustomProfile fails closed (never silent wipe)
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-corrupt-prof-'));
+    const prevDataDir = process.env.DGC_RIGPULSE_DATA_DIR;
+    process.env.DGC_RIGPULSE_DATA_DIR = tmpDir;
+    try {
+      await fs.writeFile(path.join(tmpDir, 'custom-profiles.json'), '{ "profiles": [ truncated', 'utf8');
+      const saveAttempt = await saveCustomProfile({
+        title: 'Fresh Profile',
+        tweakIds: ['game-mode'],
+      });
+      assert.equal(saveAttempt.ok, false);
+      assert.match(saveAttempt.error, /corrupted and backed up/i);
+      const files = await fs.readdir(tmpDir);
+      assert.ok(files.some((f) => f.startsWith('custom-profiles.json.corrupt.')));
+    } finally {
+      if (prevDataDir === undefined) delete process.env.DGC_RIGPULSE_DATA_DIR;
+      else process.env.DGC_RIGPULSE_DATA_DIR = prevDataDir;
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

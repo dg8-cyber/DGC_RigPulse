@@ -27,6 +27,7 @@ const PROTECTED_SERVICE_NAMES = new Set([
   'lanmanserver',
   'lanmanworkstation',
   'lsm',
+  'mdcoresvc',
   'mdcorewk',
   'mpssvc',
   'msdtc',
@@ -124,7 +125,8 @@ export async function getThirdPartyServices() {
       }
       $exePath = $null
       if ($pn -match '^"([^"]+\\.exe)"') { $exePath = $Matches[1] }
-      elseif ($pn -match '^([^\\s]+\\.exe)') { $exePath = $Matches[1] }
+      elseif ($pn -match '^([^\\s]+\\.exe)(?=$|\\s)') { $exePath = $Matches[1] }
+      elseif ($pn -match '^(.+?\\.exe)(?=$|\\s)') { $exePath = $Matches[1].Trim() }
       $company = $null
       if ($exePath -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
         try {
@@ -222,7 +224,8 @@ export async function setServiceStartupMode(serviceName, targetStartType, { skip
       $pn = if ($svc.PathName) { ([string]$svc.PathName).Trim() } else { '' }
       $exePath = $null
       if ($pn -match '^"([^"]+\\.exe)"') { $exePath = $Matches[1] }
-      elseif ($pn -match '^([^\\s]+\\.exe)') { $exePath = $Matches[1] }
+      elseif ($pn -match '^([^\\s]+\\.exe)(?=$|\\s)') { $exePath = $Matches[1] }
+      elseif ($pn -match '^(.+?\\.exe)(?=$|\\s)') { $exePath = $Matches[1].Trim() }
       $company = $null
       if ($exePath -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
         try {

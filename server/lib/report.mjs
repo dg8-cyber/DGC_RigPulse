@@ -12,11 +12,33 @@ import { readAuditEntries } from './audit-store.mjs';
 import { getAppVersion } from './updater.mjs';
 
 const PRIVATE_IP_RE =
-  /^(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|fe80:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|::1$)/i;
+  /^(?:(?:(?:::ffff:)?(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.))|fe80:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|::1$)/i;
+
+const EMBEDDED_IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
 
 export function redactUserPath(value) {
   if (typeof value !== 'string' || !value) return value;
-  return value.replace(/([a-zA-Z]:\\Users\\)([^\\/:*?"<>|\r\n]+)/gi, '$1<USER>');
+  return value.replace(/([a-zA-Z]:[\\/]Users[\\/])([^\\/:*?"<>|\r\n]+)/gi, '$1<USER>');
+}
+
+function redactFreeformText(value, hostname) {
+  if (typeof value !== 'string' || !value) return value;
+  let out = redactUserPath(value).replace(EMBEDDED_IPV4_RE, '[REDACTED-IP]');
+  if (typeof hostname === 'string' && hostname.trim().length >= 2) {
+    const escaped = hostname.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '[REDACTED-HOST]');
+  }
+  return out;
+}
+
+function redactDeviceId(deviceId) {
+  if (typeof deviceId !== 'string' || !deviceId) return deviceId;
+  // Preserve bus + VID/PID hardware class while redacting trailing instance serial segment
+  const parts = deviceId.split('\\');
+  if (parts.length >= 3) {
+    return `${parts[0]}\\${parts[1]}\\[REDACTED-INSTANCE]`;
+  }
+  return deviceId;
 }
 
 function redactIpValue(value) {
@@ -108,7 +130,16 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
   const drivers = raw.drivers
     ? {
         summary: raw.drivers.summary || null,
-        problems: Array.isArray(raw.drivers.problems) ? raw.drivers.problems : [],
+        problems: (Array.isArray(raw.drivers.problems) ? raw.drivers.problems : []).map((p) =>
+          p && typeof p === 'object'
+            ? {
+                ...p,
+                ...(redact && typeof p.deviceId === 'string'
+                  ? { deviceId: redactDeviceId(p.deviceId) }
+                  : {}),
+              }
+            : p
+        ),
       }
     : null;
 
@@ -120,7 +151,7 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
         recentSummaries: (Array.isArray(raw.audit.recentSummaries)
           ? raw.audit.recentSummaries
           : []
-        ).map((s) => (redact ? redactUserPath(s) : s)),
+        ).map((s) => (redact ? redactFreeformText(s, raw.system?.hostname) : s)),
       }
     : null;
 

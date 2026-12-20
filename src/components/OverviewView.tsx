@@ -318,7 +318,7 @@ export function OverviewView({
             <Sparkline values={cpuHistory} tone={cpuTone} />
           </div>
 
-          {sessionPeaks.sampleCount > 1 && (
+          {sessionPeaks.sampleCount > 0 && (
             <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] text-ink-muted numeric-table">
               <span>
                 Session peak <strong className="text-ink">{sessionPeaks.cpuPeakPct}%</strong> · avg{' '}

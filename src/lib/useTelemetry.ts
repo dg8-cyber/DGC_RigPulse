@@ -131,6 +131,31 @@ let probeController: AbortController | null = null;
 let retryTimer: number | null = null;
 let reconnectAttempt = 0;
 let connectGeneration = 0;
+let telemetrySeq = 0;
+let refreshInFlightCount = 0;
+
+function applyTelemetrySample(snap: TelemetrySnapshot, { fromSse }: { fromSse: boolean }) {
+  telemetrySeq += 1;
+  setState({
+    telemetry: snap,
+    cpuHistory: [...state.cpuHistory.slice(-(HISTORY_LIMIT - 1)), snap.cpu.totalPct],
+    ramHistory: [...state.ramHistory.slice(-(HISTORY_LIMIT - 1)), snap.memory.usedPct],
+    diskIoHistory: [
+      ...state.diskIoHistory.slice(-(HISTORY_LIMIT - 1)),
+      snap.diskIo?.totalBytesPerSec ?? 0,
+    ],
+    netIoHistory: [
+      ...state.netIoHistory.slice(-(HISTORY_LIMIT - 1)),
+      snap.networkIo?.totalBitsPerSec ?? 0,
+    ],
+    sessionPeaks: computeNextPeaks(state.sessionPeaks, snap),
+    ...(fromSse
+      ? { connected: true, connectionError: null }
+      : state.connected
+        ? { connectionError: null }
+        : {}),
+  });
+}
 
 function abortActiveProbe() {
   if (probeController) {
@@ -184,22 +209,7 @@ async function openStream(generation: number) {
       try {
         const snap = JSON.parse((evt as MessageEvent).data) as TelemetrySnapshot;
         reconnectAttempt = 0;
-        setState({
-          telemetry: snap,
-          cpuHistory: [...state.cpuHistory.slice(-(HISTORY_LIMIT - 1)), snap.cpu.totalPct],
-          ramHistory: [...state.ramHistory.slice(-(HISTORY_LIMIT - 1)), snap.memory.usedPct],
-          diskIoHistory: [
-            ...state.diskIoHistory.slice(-(HISTORY_LIMIT - 1)),
-            snap.diskIo?.totalBytesPerSec ?? 0,
-          ],
-          netIoHistory: [
-            ...state.netIoHistory.slice(-(HISTORY_LIMIT - 1)),
-            snap.networkIo?.totalBitsPerSec ?? 0,
-          ],
-          sessionPeaks: computeNextPeaks(state.sessionPeaks, snap),
-          connected: true,
-          connectionError: null,
-        });
+        applyTelemetrySample(snap, { fromSse: true });
       } catch {
         // ignore malformed event
       }
@@ -286,16 +296,24 @@ export function startTelemetryStream(): () => void {
 export async function refreshTelemetrySnapshot(): Promise<
   { ok: true } | { ok: false; error: string }
 > {
+  const startSeq = telemetrySeq;
+  refreshInFlightCount += 1;
   setState({ refreshing: true });
   try {
     const res = await apiGet<{ ok: true; snapshot: TelemetrySnapshot }>('/api/telemetry/snapshot');
-    setState({ telemetry: res.snapshot, connectionError: null });
+    // Only apply if no newer SSE frame or refresh landed while this request was in flight
+    if (telemetrySeq === startSeq) {
+      applyTelemetrySample(res.snapshot, { fromSse: false });
+    }
     return { ok: true };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Manual telemetry refresh failed.';
     return { ok: false, error: message };
   } finally {
-    setState({ refreshing: false });
+    refreshInFlightCount = Math.max(0, refreshInFlightCount - 1);
+    if (refreshInFlightCount === 0) {
+      setState({ refreshing: false });
+    }
   }
 }
 

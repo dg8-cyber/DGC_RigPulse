@@ -337,7 +337,7 @@ async function readProtectedRevertedIds() {
 
 let revertedWriteQueue = Promise.resolve();
 
-async function renameWithRetry(src, dest) {
+export async function renameWithRetry(src, dest) {
   const delays = [25, 50, 100, 200];
   for (let attempt = 0; ; attempt += 1) {
     try {

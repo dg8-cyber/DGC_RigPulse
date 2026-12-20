@@ -953,7 +953,7 @@ export async function runNetworkAction(actionId) {
 }
 
 const ALLOWED_RELIABILITY_DAYS = new Set([1, 7, 14, 30]);
-const STORAGE_DISK_PROVIDER_RE = /^(?:disk|stornvme|storahci|nvme|ntfs|partmgr|volmgr|iaStor|amd_sata|secnvme|spaceport)/i;
+const STORAGE_DISK_PROVIDER_RE = /^(?:disk|stornvme|storahci|nvme|ntfs|microsoft-windows-ntfs|partmgr|volmgr|iaStor|amd_sata|secnvme|spaceport)/i;
 const BUGCHECK_PROVIDER_RE = /^(?:Microsoft-Windows-WER-SystemErrorReporting|BugCheck)$/i;
 const WHEA_PROVIDER_RE = /^Microsoft-Windows-WHEA-Logger$/i;
 const KERNEL_POWER_PROVIDER_RE = /^Microsoft-Windows-Kernel-Power$/i;
@@ -1217,13 +1217,12 @@ export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = 
     return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
   });
 
-  const cappedEvents = events.slice(0, 100);
   let bsodPowerCount = 0;
   let appCrashCount = 0;
   let driverHardwareCount = 0;
   const appCounts = new Map();
 
-  for (const ev of cappedEvents) {
+  for (const ev of events) {
     if (ev.category === 'bsod-power') bsodPowerCount += 1;
     else if (ev.category === 'app-crash') {
       appCrashCount += 1;
@@ -1250,9 +1249,10 @@ export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = 
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
     .slice(0, 5);
 
-  const hasCriticalHw = cappedEvents.some(
+  const hasCriticalHw = events.some(
     (e) => e.category === 'driver-hw' && e.severity === 'critical'
   );
+  const cappedEvents = events.slice(0, 100);
   let status = 'stable';
   let verdict = `No crashes, unexpected shutdowns, or hardware resets in the last ${safeDays} day${safeDays === 1 ? '' : 's'}.`;
 
@@ -1274,7 +1274,7 @@ export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = 
   return {
     days: safeDays,
     summary: {
-      totalEvents: cappedEvents.length,
+      totalEvents: events.length,
       bsodPowerCount,
       appCrashCount,
       driverHardwareCount,
@@ -1290,13 +1290,18 @@ export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = 
 
 export async function getReliabilityDiagnostics({ days = 7 } = {}) {
   const safeDays = normalizeReliabilityDays(days);
+  const windowMs = safeDays * 86_400_000;
+  // Filter by BOTH Provider[@Name] and EventID in XPath so noisy unrelated providers
+  // sharing IDs 18/19/129/153/1000/1001/1002 never exhaust -MaxEvents and drop real crashes.
+  // XPath -FilterXml also gracefully ignores providers not registered on a given machine.
   const script = `
     $since = (Get-Date).AddDays(-${safeDays})
     $events = New-Object System.Collections.Generic.List[object]
 
-    function Add-LogEvents([string]$logName, [int[]]$ids, [int]$maxCount) {
+    function Add-XmlLogEvents([string]$logName, [string]$xpath, [int]$maxCount) {
       try {
-        $raw = Get-WinEvent -FilterHashtable @{ LogName = $logName; Id = $ids; StartTime = $since } -MaxEvents $maxCount -ErrorAction Stop
+        $xml = "<QueryList><Query Id='0' Path='$logName'><Select Path='$logName'>$xpath</Select></Query></QueryList>"
+        $raw = Get-WinEvent -FilterXml $xml -MaxEvents $maxCount -ErrorAction Stop
         foreach ($ev in $raw) {
           $propVals = @()
           if ($ev.Properties) {
@@ -1321,8 +1326,21 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
       }
     }
 
-    Add-LogEvents 'System' @(41, 1001, 6008, 4101, 7, 18, 19, 51, 129, 153) 80
-    Add-LogEvents 'Application' @(1000, 1002) 80
+    $sysXpath = "*[System[TimeCreated[timediff(@SystemTime) &lt;= ${windowMs}] and (" +
+      "(Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or " +
+      "(Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting' or @Name='BugCheck'] and EventID=1001) or " +
+      "(Provider[@Name='EventLog'] and EventID=6008) or " +
+      "(Provider[@Name='Display' or @Name='nvlddmkm' or @Name='amdwddmg' or @Name='amdkmdag' or @Name='igfx' or @Name='igdkmdn64'] and EventID=4101) or " +
+      "(Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (EventID=18 or EventID=19)) or " +
+      "(Provider[@Name='disk' or @Name='Disk' or @Name='stornvme' or @Name='storahci' or @Name='nvme' or @Name='Ntfs' or @Name='Microsoft-Windows-Ntfs' or @Name='partmgr' or @Name='volmgr' or @Name='spaceport'] and (EventID=7 or EventID=51 or EventID=129 or EventID=153))" +
+      ")]]"
+    $appXpath = "*[System[TimeCreated[timediff(@SystemTime) &lt;= ${windowMs}] and (" +
+      "(Provider[@Name='Application Error'] and EventID=1000) or " +
+      "(Provider[@Name='Application Hang'] and EventID=1002)" +
+      ")]]"
+
+    Add-XmlLogEvents 'System' $sysXpath 80
+    Add-XmlLogEvents 'Application' $appXpath 80
 
     $dumps = @()
     $dumpDir = Join-Path $env:SystemRoot 'Minidump'

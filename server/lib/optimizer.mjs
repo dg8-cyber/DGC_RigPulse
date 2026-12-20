@@ -17,6 +17,7 @@ import {
   hasAuditIntegritySignature,
   markAuditReverted,
   readAuditEntries,
+  renameWithRetry,
   resolveDataDir,
   verifyAuditEntryIntegrity,
 } from './audit-store.mjs';
@@ -679,14 +680,14 @@ export async function setPowerPlan(guid, { skipAudit = false } = {}) {
 }
 
 const STARTUP_SHELL_HOSTS = new Set([
-  'cmd.exe',
-  'powershell.exe',
-  'pwsh.exe',
-  'wscript.exe',
-  'cscript.exe',
-  'rundll32.exe',
-  'mshta.exe',
-  'regsvr32.exe',
+  'cmd',
+  'powershell',
+  'pwsh',
+  'wscript',
+  'cscript',
+  'rundll32',
+  'mshta',
+  'regsvr32',
 ]);
 
 const HIGH_IMPACT_STARTUP_RE =
@@ -718,19 +719,24 @@ export function extractStartupExecutablePath(command, env = process.env) {
     const endQuote = raw.indexOf('"', 1);
     candidate = endQuote > 1 ? raw.slice(1, endQuote).trim() : raw.slice(1).trim();
   } else {
-    // Match an unquoted path up through a standard Windows executable extension (preserving spaces before it)
-    const extMatch = raw.match(/^(.+?\.(?:exe|com|bat|cmd|msc|vbs|ps1))(?=$|\s|\/|-)/i);
-    if (extMatch) {
-      candidate = extMatch[1].trim();
+    const firstSpaceIdx = raw.search(/\s/);
+    const firstToken = (firstSpaceIdx > 0 ? raw.slice(0, firstSpaceIdx) : raw).trim();
+    const firstBaseNoExt = path.win32
+      .basename(expandWindowsEnvVars(firstToken, env).trim())
+      .toLowerCase()
+      .replace(/\.exe$/, '');
+    if (STARTUP_SHELL_HOSTS.has(firstBaseNoExt)) {
+      candidate = firstToken;
     } else {
-      const spaceIdx = raw.search(/\s/);
-      candidate = (spaceIdx > 0 ? raw.slice(0, spaceIdx) : raw).trim();
+      // Match an unquoted path up through a standard Windows executable extension (preserving spaces before it)
+      const extMatch = raw.match(/^(.+?\.(?:exe|com|bat|cmd|msc|vbs|ps1))(?=$|\s|\/|-)/i);
+      candidate = extMatch ? extMatch[1].trim() : firstToken;
     }
   }
 
   const expanded = expandWindowsEnvVars(candidate, env).trim();
-  const baseName = path.win32.basename(expanded).toLowerCase();
-  const isShellHost = STARTUP_SHELL_HOSTS.has(baseName);
+  const baseNameNoExt = path.win32.basename(expanded).toLowerCase().replace(/\.exe$/, '');
+  const isShellHost = STARTUP_SHELL_HOSTS.has(baseNameNoExt);
   const isLocalAbsolute = /^[a-zA-Z]:[\\/]/.test(expanded);
 
   return {
@@ -905,7 +911,7 @@ export async function getStartupItems() {
             $existsNow = [System.IO.File]::Exists($exePath)
             $targetExists = [bool]$existsNow
             if ($existsNow) {
-              $fi = Get-Item -LiteralPath $exePath -ErrorAction SilentlyContinue
+              $fi = Get-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
               if ($fi) {
                 $fileSizeBytes = [int64]$fi.Length
                 if ($fi.VersionInfo) {
@@ -1406,6 +1412,7 @@ export async function applyTweak(
     explicitValue = undefined,
     explicitKind = undefined,
     explicitCompanions = undefined,
+    legacyTargetOverride = undefined,
   } = {}
 ) {
   const tweak = CURATED_TWEAKS.find((t) => t.id === tweakId);
@@ -1438,6 +1445,25 @@ export async function applyTweak(
 
   // Resolve companion registry operations strictly against this tweak's allowlist
   const allowedCompanions = Array.isArray(tweak.companionValues) ? tweak.companionValues : [];
+  let primaryPath = tweak.registryPath;
+  let primaryValueName = tweak.valueName;
+
+  if (skipAudit && legacyTargetOverride) {
+    const legacyMatch = allowedCompanions.find(
+      (c) =>
+        c.registryPath === legacyTargetOverride.registryPath &&
+        c.valueName === legacyTargetOverride.valueName
+    );
+    if (!legacyMatch) {
+      return { ok: false, error: 'Legacy rollback target is not allowlisted for this tweak.' };
+    }
+    if (legacyMatch.requiresAdmin && !isAdmin) {
+      return { ok: false, error: `Reverting "${tweak.title}" requires Administrator privileges.` };
+    }
+    primaryPath = legacyMatch.registryPath;
+    primaryValueName = legacyMatch.valueName;
+  }
+
   let companionOps = [];
   if (skipAudit && Array.isArray(explicitCompanions)) {
     for (const saved of explicitCompanions) {
@@ -1469,7 +1495,7 @@ export async function applyTweak(
         explicitKind: saved.exists ? (saved.kind || match.registryKind || 'DWord') : undefined,
       });
     }
-  } else {
+  } else if (!(skipAudit && explicitValue !== undefined)) {
     companionOps = allowedCompanions
       .filter((c) => !c.requiresAdmin || isAdmin)
       .map((c) => ({
@@ -1568,17 +1594,29 @@ export async function applyTweak(
         ? tweak.recommendedValue
         : tweak.defaultValue;
 
-  const writeBlocks = [];
+  const writeSteps = [];
   const primaryWrite = buildSingleRegistryWriteBlock(
-    tweak.registryPath,
-    tweak.valueName,
+    primaryPath,
+    primaryValueName,
     targetValue,
     explicitKind
   );
   if (!primaryWrite.ok) return { ok: false, error: primaryWrite.error };
-  writeBlocks.push(primaryWrite.block);
+  const primaryRollback = !skipAudit
+    ? buildSingleRegistryWriteBlock(
+        primaryPath,
+        primaryValueName,
+        beforeState.exists ? beforeState.value : null,
+        beforeState.exists ? (beforeState.kind || tweak.registryKind || 'DWord') : undefined
+      )
+    : null;
+  writeSteps.push({
+    write: primaryWrite.block,
+    rollback: primaryRollback?.ok ? primaryRollback.block : '',
+  });
 
-  for (const c of companionOps) {
+  for (let idx = 0; idx < companionOps.length; idx += 1) {
+    const c = companionOps[idx];
     const compWrite = buildSingleRegistryWriteBlock(
       c.registryPath,
       c.valueName,
@@ -1586,10 +1624,51 @@ export async function applyTweak(
       c.explicitKind
     );
     if (!compWrite.ok) return { ok: false, error: compWrite.error };
-    writeBlocks.push(compWrite.block);
+    const prev = companionsBefore[idx];
+    const compRollback =
+      !skipAudit && prev
+        ? buildSingleRegistryWriteBlock(
+            c.registryPath,
+            c.valueName,
+            prev.exists ? prev.value : null,
+            prev.exists ? (prev.kind || c.explicitKind || 'DWord') : undefined
+          )
+        : null;
+    writeSteps.push({
+      write: compWrite.block,
+      rollback: compRollback?.ok ? compRollback.block : '',
+    });
   }
 
-  const writeScript = `${writeBlocks.join('\n')}\n'OK'`;
+  let writeScript;
+  if (writeSteps.length > 1 && !skipAudit) {
+    const body = writeSteps
+      .map((s, idx) => `${s.write}\n      $__appliedCount = ${idx + 1}`)
+      .join('\n');
+    const rollbackCases = writeSteps
+      .map(
+        (s, idx) =>
+          s.rollback
+            ? `      if ($__appliedCount -ge ${idx + 1}) { try { ${s.rollback}\n      } catch {} }`
+            : ''
+      )
+      .reverse()
+      .filter(Boolean)
+      .join('\n');
+    writeScript = `
+      $__appliedCount = 0
+      try {
+        ${body}
+      } catch {
+        $__err = $_
+        ${rollbackCases}
+        throw $__err
+      }
+      'OK'
+    `;
+  } else {
+    writeScript = `${writeSteps.map((s) => s.write).join('\n')}\n'OK'`;
+  }
 
   const writeRes = await runPowerShell(writeScript, { timeoutMs: 8000 });
   if (!writeRes.ok) {
@@ -1804,12 +1883,20 @@ export async function revertAuditAction(auditId) {
     if (entry.before.exists && (entry.before.value === null || entry.before.value === undefined)) {
       return { ok: false, error: 'Saved rollback state is missing original registry value.' };
     }
+    const isLegacyGameDvr =
+      entry.before.tweakId === 'game-dvr' &&
+      !Array.isArray(entry.before.companions) &&
+      String(entry.summary || '').includes('GameDVR_Enabled:') &&
+      !String(entry.summary || '').includes('AppCaptureEnabled:');
     result = await applyTweak(entry.before.tweakId, 'default', {
       skipAudit: true,
       explicitValue: entry.before.exists ? entry.before.value : null,
       explicitKind: entry.before.exists ? (entry.before.kind || 'DWord') : undefined,
       explicitCompanions: Array.isArray(entry.before.companions)
         ? entry.before.companions
+        : [],
+      legacyTargetOverride: isLegacyGameDvr
+        ? { registryPath: 'HKCU:\\System\\GameConfigStore', valueName: 'GameDVR_Enabled' }
         : undefined,
     });
   } else if (entry.action === 'set-service-startup' && entry.before?.name && entry.before?.startType) {
@@ -1930,9 +2017,11 @@ export function validateCustomProfileInput(input, { allowExistingId = true } = {
   };
 }
 
-export async function readCustomProfiles() {
+export async function readCustomProfiles({ strict = false } = {}) {
+  const dir = resolveDataDir();
   const filePath = getCustomProfilesPath();
   try {
+    await assertNotReparsePoint(dir);
     await assertNotReparsePoint(filePath);
     const raw = await fs.readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw);
@@ -1954,6 +2043,24 @@ export async function readCustomProfiles() {
     return valid;
   } catch (err) {
     if (err?.code === 'ENOENT') return [];
+    if (err instanceof SyntaxError) {
+      const backupName = `custom-profiles.json.corrupt.${Date.now()}.${crypto.randomBytes(2).toString('hex')}`;
+      const backupPath = path.join(dir, backupName);
+      try {
+        await assertNotReparsePoint(dir);
+        await assertNotReparsePoint(filePath);
+        await renameWithRetry(filePath, backupPath);
+      } catch {
+        // ignore backup failure if locked
+      }
+      if (strict) {
+        throw new Error(
+          `Existing custom-profiles.json was corrupted and backed up to ${backupName}. Retry your action to create a fresh profile store.`
+        );
+      }
+      return [];
+    }
+    if (strict) throw err;
     return [];
   }
 }
@@ -1976,7 +2083,7 @@ async function writeCustomProfilesAtomic(profiles) {
   );
   await fs.writeFile(tmpPath, payload + '\n', { encoding: 'utf8', flag: 'wx' });
   try {
-    await fs.rename(tmpPath, filePath);
+    await renameWithRetry(tmpPath, filePath);
   } catch (err) {
     await fs.unlink(tmpPath).catch(() => {});
     throw err;
@@ -1993,7 +2100,15 @@ export async function saveCustomProfile(input) {
   const check = validateCustomProfileInput(input, { allowExistingId: true });
   if (!check.ok) return check;
   return enqueueCustomProfileWrite(async () => {
-    const existing = await readCustomProfiles();
+    let existing;
+    try {
+      existing = await readCustomProfiles({ strict: true });
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to read existing custom profiles safely.',
+      };
+    }
     const now = new Date().toISOString();
     const idx = existing.findIndex((p) => p.id === check.profile.id);
     if (idx === -1 && existing.length >= MAX_CUSTOM_PROFILES) {
@@ -2010,7 +2125,14 @@ export async function saveCustomProfile(input) {
     const nextList = [...existing];
     if (idx >= 0) nextList[idx] = saved;
     else nextList.push(saved);
-    await writeCustomProfilesAtomic(nextList);
+    try {
+      await writeCustomProfilesAtomic(nextList);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to persist custom profile.',
+      };
+    }
     return { ok: true, profile: saved };
   });
 }
@@ -2031,12 +2153,27 @@ export async function deleteCustomProfile(profileId) {
     return { ok: false, error: 'Only saved custom profiles can be deleted.' };
   }
   return enqueueCustomProfileWrite(async () => {
-    const existing = await readCustomProfiles();
+    let existing;
+    try {
+      existing = await readCustomProfiles({ strict: true });
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to read existing custom profiles safely.',
+      };
+    }
     const nextList = existing.filter((p) => p.id !== cleanId);
     if (nextList.length === existing.length) {
       return { ok: false, error: `Custom profile "${cleanId}" was not found.` };
     }
-    await writeCustomProfilesAtomic(nextList);
+    try {
+      await writeCustomProfilesAtomic(nextList);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to update custom profiles.',
+      };
+    }
     return { ok: true, deletedId: cleanId };
   });
 }

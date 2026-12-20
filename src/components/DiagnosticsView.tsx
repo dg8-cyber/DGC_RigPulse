@@ -95,6 +95,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [reliability, setReliability] = useState<ReliabilitySnapshot | null>(null);
   const [reliabilityDays, setReliabilityDays] = useState<number>(7);
   const [reliabilityLoading, setReliabilityLoading] = useState(false);
+  const [reliabilityError, setReliabilityError] = useState<string | null>(null);
   const [reliabilityFilter, setReliabilityFilter] = useState<ReliabilityFilter>('all');
   const [reliabilityQuery, setReliabilityQuery] = useState('');
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
@@ -177,6 +178,8 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
 
         if (errors.length > 0) {
           setBanner({ kind: 'err', text: errors.join(' · ') });
+        } else {
+          setBanner((prev) => (prev?.kind === 'err' ? null : prev));
         }
         return integritySynced;
       } finally {
@@ -194,6 +197,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     reliabilityAbortRef.current = controller;
     const seq = ++reliabilitySeqRef.current;
     setReliabilityLoading(true);
+    setReliabilityError(null);
     try {
       const res = await apiGet<ReliabilitySnapshot>(
         `/api/diagnostics/reliability?days=${days}`,
@@ -201,14 +205,16 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
       );
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
       setReliability(res);
+      setReliabilityError(null);
+      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
-      setBanner({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to inspect Windows crash & reliability logs.',
-      });
+      const msg =
+        err instanceof Error ? err.message : 'Failed to inspect Windows crash & reliability logs.';
+      setReliabilityError(msg);
+      setBanner({ kind: 'err', text: msg });
     } finally {
-      if (!controller.signal.aborted && mountedRef.current && seq === reliabilitySeqRef.current) {
+      if (mountedRef.current && seq === reliabilitySeqRef.current) {
         setReliabilityLoading(false);
       }
     }
@@ -1354,7 +1360,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
                   {reliability ? reliability.summary.driverHardwareCount : '—'}
                 </span>
-                <span className="text-[11px] text-ink-muted">Last {reliabilityDays}d</span>
+                <span className="text-[11px] text-ink-muted">
+                  Last {reliability ? reliability.days : reliabilityDays}d
+                </span>
               </div>
             </div>
           </section>
@@ -1440,7 +1448,13 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       key={win.days}
                       type="button"
                       disabled={reliabilityLoading}
-                      onClick={() => setReliabilityDays(win.days)}
+                      onClick={() => {
+                        if (win.days === reliabilityDays && reliabilityError) {
+                          void loadReliability(win.days);
+                        } else {
+                          setReliabilityDays(win.days);
+                        }
+                      }}
                       className={cn(
                         'rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors',
                         reliabilityDays === win.days
@@ -1475,6 +1489,20 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 <div className="p-10 text-center text-sm text-ink-muted">
                   Reading System &amp; Application event logs...
                 </div>
+              ) : reliabilityError && !reliability ? (
+                <div className="flex flex-col items-center gap-3 p-10 text-center">
+                  <div className="font-display text-sm font-bold text-coral-accent">
+                    Could Not Read Windows Event Logs
+                  </div>
+                  <p className="max-w-md text-xs text-ink-secondary">{reliabilityError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void loadReliability(reliabilityDays)}
+                    className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+                  >
+                    Retry Inspection
+                  </button>
+                </div>
               ) : filteredReliabilityEvents.length === 0 ? (
                 <div className="p-10 text-center">
                   <div className="font-display text-sm font-bold text-ink">
@@ -1484,7 +1512,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   </div>
                   <p className="mt-1 text-xs text-ink-muted">
                     {reliability && reliability.summary.totalEvents === 0
-                      ? `Zero BSODs, unexpected shutdowns, application crashes, or driver/disk resets recorded in the last ${reliabilityDays} day${reliabilityDays === 1 ? '' : 's'}.`
+                      ? `Zero BSODs, unexpected shutdowns, application crashes, or driver/disk resets recorded in the last ${reliability.days} day${reliability.days === 1 ? '' : 's'}.`
                       : 'Try clearing the search query or switching to All Events.'}
                   </p>
                 </div>

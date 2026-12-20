@@ -80,10 +80,13 @@ export function OptimizerView({
   const loadAbortRef = useRef<AbortController | null>(null);
   const tasksAbortRef = useRef<AbortController | null>(null);
   const servicesAbortRef = useRef<AbortController | null>(null);
+  const tasksAttemptedRef = useRef(false);
+  const servicesAttemptedRef = useRef(false);
   const mutatingRef = useRef(false);
   const mountedRef = useRef(true);
 
   const loadTasks = useCallback(async () => {
+    tasksAttemptedRef.current = true;
     tasksAbortRef.current?.abort();
     const controller = new AbortController();
     tasksAbortRef.current = controller;
@@ -96,6 +99,7 @@ export function OptimizerView({
       if (controller.signal.aborted || !mountedRef.current) return;
       setTasks(res.tasks);
       setTasksLoaded(true);
+      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
       setBanner({
@@ -103,13 +107,14 @@ export function OptimizerView({
         text: err instanceof Error ? err.message : 'Failed to load scheduled tasks.',
       });
     } finally {
-      if (!controller.signal.aborted && mountedRef.current) {
+      if (mountedRef.current && tasksAbortRef.current === controller) {
         setTasksLoading(false);
       }
     }
   }, []);
 
   const loadServices = useCallback(async () => {
+    servicesAttemptedRef.current = true;
     servicesAbortRef.current?.abort();
     const controller = new AbortController();
     servicesAbortRef.current = controller;
@@ -122,6 +127,7 @@ export function OptimizerView({
       if (controller.signal.aborted || !mountedRef.current) return;
       setServices(res.services);
       setServicesLoaded(true);
+      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
       setBanner({
@@ -129,7 +135,7 @@ export function OptimizerView({
         text: err instanceof Error ? err.message : 'Failed to load third-party services.',
       });
     } finally {
-      if (!controller.signal.aborted && mountedRef.current) {
+      if (mountedRef.current && servicesAbortRef.current === controller) {
         setServicesLoading(false);
       }
     }
@@ -193,6 +199,12 @@ export function OptimizerView({
 
         if (presetResult.status === 'fulfilled') {
           setPresets(presetResult.value.presets);
+        } else {
+          errors.push(
+            presetResult.reason instanceof Error
+              ? presetResult.reason.message
+              : 'Failed to load optimization profiles.'
+          );
         }
 
         if (startResult.status === 'fulfilled') {
@@ -207,6 +219,8 @@ export function OptimizerView({
 
         if (errors.length > 0) {
           setBanner({ kind: 'err', text: errors.join(' · ') });
+        } else {
+          setBanner((prev) => (prev?.kind === 'err' ? null : prev));
         }
       } finally {
         if (!effectiveSignal.aborted && mountedRef.current && seq === loadSeqRef.current) {
@@ -217,25 +231,31 @@ export function OptimizerView({
     [hasBattery]
   );
 
+  // Track mount/unmount lifecycle separately so hasBattery updates never abort tasks/services fetches
   useEffect(() => {
     mountedRef.current = true;
-    const controller = new AbortController();
-    loadAbortRef.current = controller;
-    void loadAll(controller.signal);
     return () => {
       mountedRef.current = false;
-      controller.abort();
       loadAbortRef.current?.abort();
       tasksAbortRef.current?.abort();
       servicesAbortRef.current?.abort();
     };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    void loadAll(controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [loadAll]);
 
-  // Lazy-load Scheduled Tasks & Third-Party Services only when opened
+  // Lazy-load Scheduled Tasks & Third-Party Services once when first opened (never loop on error)
   useEffect(() => {
-    if (tab === 'tasks' && !tasksLoaded && !tasksLoading) {
+    if (tab === 'tasks' && !tasksLoaded && !tasksLoading && !tasksAttemptedRef.current) {
       void loadTasks();
-    } else if (tab === 'services' && !servicesLoaded && !servicesLoading) {
+    } else if (tab === 'services' && !servicesLoaded && !servicesLoading && !servicesAttemptedRef.current) {
       void loadServices();
     }
   }, [tab, tasksLoaded, tasksLoading, servicesLoaded, servicesLoading, loadTasks, loadServices]);
@@ -1128,7 +1148,9 @@ export function OptimizerView({
                             ? 'Applying...'
                             : preset.pendingCount > 0
                               ? `Apply (${preset.pendingCount})`
-                              : 'Admin Required'}
+                              : preset.adminSkippedCount > 0
+                                ? 'Admin Required'
+                                : 'Not Applicable'}
                         </button>
                       )}
                     </div>
