@@ -317,6 +317,14 @@ export function OverviewView({
               </button>
               <button
                 type="button"
+                onClick={() => onNavigate('security')}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/6 px-3.5 py-2 text-xs font-semibold text-on-anchor transition-colors hover:bg-white/12"
+              >
+                <ShieldCheck size={14} />
+                Security Checkup
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate('drivers')}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/6 px-3.5 py-2 text-xs font-semibold text-on-anchor transition-colors hover:bg-white/12"
               >
