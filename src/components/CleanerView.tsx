@@ -1,10 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckSquare, RefreshCw, ShieldAlert, Square, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  CheckSquare,
+  ChevronRight,
+  File,
+  Folder,
+  FolderOpen,
+  HardDrive,
+  RefreshCw,
+  ShieldAlert,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
-import { formatBytes } from '../lib/format';
-import type { CleanerScanResult, CleanerTarget } from '../types/rigpulse';
+import { formatBytes, formatRelativeDate } from '../lib/format';
+import type {
+  CleanerScanResult,
+  CleanerTarget,
+  StorageAnalysisResult,
+  StorageOverview,
+} from '../types/rigpulse';
 
+type CleanerTab = 'caches' | 'storage';
 type CategoryFilter = 'all' | 'system' | 'gpu' | 'browser' | 'dev';
 
 interface TargetCleanOutcome {
@@ -47,7 +66,33 @@ function reconcileAdminSelection(
   return changed ? next : null;
 }
 
+function buildPathBreadcrumbs(fullPath: string): Array<{ label: string; path: string }> {
+  const normalized = fullPath.replace(/\//g, '\\').replace(/\\+$/, '');
+  const match = normalized.match(/^([A-Za-z]:)(?:\\(.*))?$/);
+  if (!match) {
+    return [{ label: fullPath, path: fullPath }];
+  }
+  const drive = `${match[1].toUpperCase()}\\`;
+  const rest = match[2] ? match[2].split('\\').filter(Boolean) : [];
+  const crumbs: Array<{ label: string; path: string }> = [{ label: drive, path: drive }];
+  let acc = drive;
+  for (const part of rest) {
+    acc = acc.endsWith('\\') ? `${acc}${part}` : `${acc}\\${part}`;
+    crumbs.push({ label: part, path: acc });
+  }
+  return crumbs;
+}
+
+function freeSpaceBarColor(freePct: number): string {
+  if (freePct >= 50) return 'bg-emerald-accent';
+  if (freePct >= 20) return 'bg-amber-accent';
+  return 'bg-coral-accent';
+}
+
 export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
+  const [activeTab, setActiveTab] = useState<CleanerTab>('caches');
+
+  // Cache cleaner state
   const [scanState, setScanState] = useState<
     | { status: 'loading' }
     | { status: 'error'; error: string }
@@ -60,12 +105,27 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   const [cleaning, setCleaning] = useState(false);
   const [lastOutcome, setLastOutcome] = useState<CleanOutcome | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Disk Space Explorer state (read-only)
+  const [storageOverview, setStorageOverview] = useState<StorageOverview | null>(null);
+  const [storageOverviewLoading, setStorageOverviewLoading] = useState(false);
+  const [storageOverviewError, setStorageOverviewError] = useState<string | null>(null);
+  const [storageAnalysis, setStorageAnalysis] = useState<StorageAnalysisResult | null>(null);
+  const [storageAnalyzingPath, setStorageAnalyzingPath] = useState<string | null>(null);
+  const [storageAnalyzeError, setStorageAnalyzeError] = useState<string | null>(null);
+  const [explorerBanner, setExplorerBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
   const isAdminRef = useRef(isAdmin);
   isAdminRef.current = isAdmin;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
   const scanSeqRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
+  const storageOverviewAbortRef = useRef<AbortController | null>(null);
+  const storageAnalyzeAbortRef = useRef<AbortController | null>(null);
+  const storageAnalyzeSeqRef = useRef(0);
   const cleaningRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -102,6 +162,74 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
     }
   }, []);
 
+  const runStorageAnalyze = useCallback(async (targetPath: string) => {
+    storageAnalyzeAbortRef.current?.abort();
+    const controller = new AbortController();
+    storageAnalyzeAbortRef.current = controller;
+    const seq = ++storageAnalyzeSeqRef.current;
+    setStorageAnalyzingPath(targetPath);
+    setStorageAnalyzeError(null);
+    setExplorerBanner(null);
+    try {
+      const res = await apiGet<StorageAnalysisResult>(
+        `/api/storage/analyze?path=${encodeURIComponent(targetPath)}`,
+        controller.signal
+      );
+      if (controller.signal.aborted || !mountedRef.current || seq !== storageAnalyzeSeqRef.current) {
+        return;
+      }
+      setStorageAnalysis(res);
+      setStorageAnalyzeError(null);
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || seq !== storageAnalyzeSeqRef.current) {
+        return;
+      }
+      setStorageAnalyzeError(
+        err instanceof Error ? err.message : `Failed to inspect ${targetPath}.`
+      );
+    } finally {
+      if (mountedRef.current && seq === storageAnalyzeSeqRef.current) {
+        setStorageAnalyzingPath(null);
+      }
+    }
+  }, []);
+
+  const loadStorageOverview = useCallback(
+    async (autoAnalyzeFirst = false) => {
+      storageOverviewAbortRef.current?.abort();
+      const controller = new AbortController();
+      storageOverviewAbortRef.current = controller;
+      setStorageOverviewLoading(true);
+      setStorageOverviewError(null);
+      try {
+        const res = await apiGet<StorageOverview>('/api/storage/overview', controller.signal);
+        if (controller.signal.aborted || !mountedRef.current) return;
+        setStorageOverview(res);
+        setStorageOverviewError(null);
+        if (autoAnalyzeFirst) {
+          const defaultShortcut =
+            res.shortcuts.find((s) => s.id === 'user-profile') ??
+            res.shortcuts[0] ??
+            null;
+          const initialPath = defaultShortcut?.path ?? res.drives[0]?.rootPath ?? null;
+          if (initialPath) {
+            void runStorageAnalyze(initialPath);
+          }
+        }
+      } catch (err) {
+        if (controller.signal.aborted || !mountedRef.current) return;
+        setStorageOverviewError(
+          err instanceof Error ? err.message : 'Failed to load local drives and storage overview.'
+        );
+      } finally {
+        if (mountedRef.current) {
+          setStorageOverviewLoading(false);
+        }
+      }
+    },
+    [runStorageAnalyze]
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
@@ -111,8 +239,21 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
       mountedRef.current = false;
       controller.abort();
       scanAbortRef.current?.abort();
+      storageOverviewAbortRef.current?.abort();
+      storageAnalyzeAbortRef.current?.abort();
     };
   }, [runScan]);
+
+  useEffect(() => {
+    if (
+      activeTab === 'storage' &&
+      !storageOverview &&
+      !storageOverviewLoading &&
+      !storageOverviewError
+    ) {
+      void loadStorageOverview(true);
+    }
+  }, [activeTab, storageOverview, storageOverviewLoading, storageOverviewError, loadStorageOverview]);
 
   // Update admin-gated default selections when privilege state settles without re-scanning disk
   useEffect(() => {
@@ -173,6 +314,28 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
+  function handleStopStorageScan() {
+    storageAnalyzeAbortRef.current?.abort();
+    storageAnalyzeSeqRef.current += 1;
+    setStorageAnalyzingPath(null);
+  }
+
+  async function handleOpenExplorer(targetPath: string, selectFile = false) {
+    setExplorerBanner(null);
+    try {
+      await apiPost<{ ok: true; openedPath: string }>('/api/storage/open-explorer', {
+        path: targetPath,
+        selectFile,
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setExplorerBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not open File Explorer.',
+      });
+    }
+  }
+
   const targets = scanState.status === 'ready' ? scanState.data.targets : [];
   const filtered =
     filter === 'all' ? targets : targets.filter((t) => t.category === filter);
@@ -183,271 +346,801 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   const visibleSelectedCount = filtered.filter((t) => selectedIds.has(t.id)).length;
   const hiddenSelectedCount = Math.max(0, selectedIds.size - visibleSelectedCount);
 
+  const breadcrumbs = useMemo(() => {
+    const activePath = storageAnalyzingPath || storageAnalysis?.rootPath;
+    return activePath ? buildPathBreadcrumbs(activePath) : [];
+  }, [storageAnalyzingPath, storageAnalysis?.rootPath]);
+
   return (
     <div className="flex flex-col gap-6">
       {/* Header & Summary Card */}
       <section className="surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-6 sm:flex-row sm:items-center">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-            Smart Deep Cleaner
+            {activeTab === 'caches' ? 'Smart Deep Cleaner' : 'Disk Space Explorer'}
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            Dry-run first. Only verified system, GPU shader, browser cache, and developer caches
-            are scanned—never cookies, logins, personal folders, or symlinks.
+            {activeTab === 'caches'
+              ? 'Dry-run first. Only verified system, GPU shader, browser cache, and developer caches are scanned—never cookies, logins, personal folders, or symlinks.'
+              : 'Read-only, reparse-safe storage breakdown. Drill into large folders, inspect biggest individual files, and jump to File Explorer without risking accidental deletion.'}
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-4">
-          <div className="shrink-0 text-right">
-            <div className="whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-              Reclaimable Found
+        {activeTab === 'caches' ? (
+          <div className="flex shrink-0 items-center gap-4">
+            <div className="shrink-0 text-right">
+              <div className="whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                Reclaimable Found
+              </div>
+              <div className="whitespace-nowrap font-display text-2xl font-bold text-ink numeric-kpi">
+                {scanState.status === 'ready'
+                  ? formatBytes(scanState.data.totalReclaimableBytes)
+                  : '—'}
+              </div>
             </div>
-            <div className="whitespace-nowrap font-display text-2xl font-bold text-ink numeric-kpi">
-              {scanState.status === 'ready'
-                ? formatBytes(scanState.data.totalReclaimableBytes)
-                : '—'}
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={scanState.status === 'loading' || cleaning}
-            onClick={() => {
-              setLastOutcome(null);
-              void runScan();
-            }}
-            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50"
-          >
-            <RefreshCw size={14} className={cn(scanState.status === 'loading' && 'animate-spin')} />
-            Rescan
-          </button>
-        </div>
-      </section>
-
-      {lastOutcome && (() => {
-        const outcomes = lastOutcome.outcomes ?? [];
-        const failedOutcomes = outcomes.filter((o) => !o.ok);
-        const warningOutcomes = outcomes.filter((o) => o.ok && Boolean(o.warning));
-        const hasIssues = failedOutcomes.length > 0 || warningOutcomes.length > 0;
-        return (
-          <div
-            role="status"
-            className={cn(
-              'rounded-xl border px-4 py-3 text-sm font-medium',
-              hasIssues
-                ? 'border-amber-accent/40 bg-amber-accent/10 text-ink'
-                : 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
-            )}
-          >
-            <div>
-              {hasIssues ? 'Cleanup finished with warnings: freed ' : 'Cleanup finished: freed '}
-              <span className="font-mono font-bold numeric-table">
-                {formatBytes(lastOutcome.totalBytesFreed)}
-              </span>{' '}
-              ({lastOutcome.totalFilesDeleted.toLocaleString()} files removed,{' '}
-              {lastOutcome.totalSkipped.toLocaleString()} locked/in-use skipped).
-            </div>
-            {failedOutcomes.length > 0 && (
-              <ul className="mt-2 space-y-1 text-xs text-coral-accent">
-                {failedOutcomes.map((o) => (
-                  <li key={o.id}>
-                    <strong>{o.name}:</strong>{' '}
-                    {o.error
-                      ? o.warning
-                        ? `${o.error} (${o.warning})`
-                        : o.error
-                      : o.warning || 'Target could not be cleaned.'}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {warningOutcomes.length > 0 && (
-              <ul className="mt-2 space-y-1 text-xs text-amber-accent">
-                {warningOutcomes.map((o) => (
-                  <li key={o.id}>
-                    <strong>{o.name}:</strong> {o.warning}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        );
-      })()}
-
-      {actionError && (
-        <div
-          role="alert"
-          className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
-        >
-          {actionError}
-        </div>
-      )}
-
-      {/* Filter pills + Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              { id: 'all', label: 'All Targets' },
-              { id: 'system', label: 'Windows System' },
-              { id: 'gpu', label: 'GPU Shaders' },
-              { id: 'browser', label: 'Browsers' },
-              { id: 'dev', label: 'Dev Caches' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFilter(tab.id)}
-              className={cn(
-                'rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors',
-                filter === tab.id
-                  ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
-                  : 'border border-border bg-card text-ink-secondary hover:text-ink'
-              )}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <span className="font-mono text-xs text-ink-secondary numeric-table">
-            Selected: <strong className="text-ink">{selectedIds.size}</strong> ({formatBytes(selectedBytes)}
-            {hiddenSelectedCount > 0 ? `, ${hiddenSelectedCount} in other tabs` : ''})
-          </span>
-
-          {!confirming ? (
             <button
               type="button"
-              disabled={selectedIds.size === 0 || cleaning || scanState.status !== 'ready'}
-              onClick={() => setConfirming(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+              disabled={scanState.status === 'loading' || cleaning}
+              onClick={() => {
+                setLastOutcome(null);
+                void runScan();
+              }}
+              className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50"
             >
-              <Trash2 size={14} />
-              Clean Selected
+              <RefreshCw size={14} className={cn(scanState.status === 'loading' && 'animate-spin')} />
+              Rescan
             </button>
-          ) : (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={cleaning}
-                onClick={() => void handleClean()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-coral-accent px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
-              >
-                <ShieldAlert size={14} />
-                {cleaning ? 'Cleaning...' : 'Confirm Delete'}
-              </button>
-              <button
-                type="button"
-                disabled={cleaning}
-                onClick={() => setConfirming(false)}
-                className="rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold text-ink-secondary"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Targets Table */}
-      <section className="surface-card-crafted overflow-hidden rounded-[20px]">
-        {scanState.status === 'loading' ? (
-          <div className="p-10 text-center text-sm text-ink-muted">
-            Measuring cache directories safely...
           </div>
-        ) : scanState.status === 'error' ? (
-          <div className="p-10 text-center text-sm text-coral-accent">{scanState.error}</div>
         ) : (
-          <div className="divide-y divide-border">
-            {filtered.map((target) => {
-              const checked = selectedIds.has(target.id);
-              const needsElevation = target.requiresAdmin && !isAdmin;
-              return (
-                <div
-                  key={target.id}
-                  className={cn(
-                    'flex flex-col justify-between gap-3 px-5 py-4 transition-colors sm:flex-row sm:items-center',
-                    checked ? 'bg-emerald-accent/[0.04]' : 'hover:bg-elevated/60'
-                  )}
-                >
-                  <div className="flex min-w-0 items-start gap-3.5">
-                    <button
-                      type="button"
-                      disabled={cleaning}
-                      onClick={() => toggleTarget(target.id)}
-                      aria-pressed={checked}
-                      aria-label={`Select ${target.name}`}
-                      className="-ml-1.5 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p-1.5 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {checked ? (
-                        <CheckSquare size={18} className="text-emerald-accent" />
-                      ) : (
-                        <Square size={18} />
-                      )}
-                    </button>
-
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display text-sm font-semibold text-ink">
-                          {target.name}
-                        </span>
-                        <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-ink-secondary">
-                          {target.category}
-                        </span>
-                        {target.risk === 'moderate' && (
-                          <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
-                            Permanent
-                          </span>
-                        )}
-                        {needsElevation && (
-                          <span className="rounded-md border border-amber-accent/40 px-2 py-0.5 text-[10.5px] font-medium text-amber-accent">
-                            Admin recommended
-                          </span>
-                        )}
-                        {target.ok === false && (
-                          <span className="rounded-md border border-amber-accent/40 bg-amber-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent">
-                            Scan unavailable
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1 text-xs text-ink-secondary">{target.description}</p>
-                      <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
-                        {target.paths.join(' · ')}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center justify-end gap-4 pl-8 sm:pl-0">
-                    <div className="text-right">
-                      {target.ok === false ? (
-                        <>
-                          <div className="font-mono text-sm font-bold text-amber-accent">
-                            Unavailable
-                          </div>
-                          <div className="font-mono text-[11px] text-ink-muted">
-                            Could not inspect
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div className="font-mono text-sm font-bold text-ink numeric-table">
-                            {target.exists ? formatBytes(target.bytes) : 'Not present'}
-                          </div>
-                          <div className="font-mono text-[11px] text-ink-muted numeric-table">
-                            {target.files.toLocaleString()}
-                            {target.truncated ? '+' : ''} files
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+          <div className="flex shrink-0 items-center gap-4">
+            <div className="shrink-0 text-right">
+              <div className="whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                Measured Folder
+              </div>
+              <div className="whitespace-nowrap font-display text-2xl font-bold text-ink numeric-kpi">
+                {storageAnalysis ? formatBytes(storageAnalysis.totalBytes) : '—'}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={storageOverviewLoading || Boolean(storageAnalyzingPath)}
+              onClick={() => {
+                void loadStorageOverview(false);
+                if (storageAnalysis?.rootPath) {
+                  void runStorageAnalyze(storageAnalysis.rootPath);
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50"
+            >
+              <RefreshCw
+                size={14}
+                className={cn((storageOverviewLoading || Boolean(storageAnalyzingPath)) && 'animate-spin')}
+              />
+              Refresh
+            </button>
           </div>
         )}
       </section>
+
+      {/* Primary Sub-Navigation */}
+      <div className="flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          onClick={() => setActiveTab('caches')}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors',
+            activeTab === 'caches'
+              ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+              : 'border border-border bg-card text-ink-secondary hover:text-ink'
+          )}
+        >
+          <Trash2 size={14} />
+          Cache Cleaner
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('storage')}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors',
+            activeTab === 'storage'
+              ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+              : 'border border-border bg-card text-ink-secondary hover:text-ink'
+          )}
+        >
+          <HardDrive size={14} />
+          Disk Space Explorer
+        </button>
+      </div>
+
+      {activeTab === 'caches' ? (
+        <>
+          {lastOutcome &&
+            (() => {
+              const outcomes = lastOutcome.outcomes ?? [];
+              const failedOutcomes = outcomes.filter((o) => !o.ok);
+              const warningOutcomes = outcomes.filter((o) => o.ok && Boolean(o.warning));
+              const hasIssues = failedOutcomes.length > 0 || warningOutcomes.length > 0;
+              return (
+                <div
+                  role="status"
+                  className={cn(
+                    'rounded-xl border px-4 py-3 text-sm font-medium',
+                    hasIssues
+                      ? 'border-amber-accent/40 bg-amber-accent/10 text-ink'
+                      : 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
+                  )}
+                >
+                  <div>
+                    {hasIssues ? 'Cleanup finished with warnings: freed ' : 'Cleanup finished: freed '}
+                    <span className="font-mono font-bold numeric-table">
+                      {formatBytes(lastOutcome.totalBytesFreed)}
+                    </span>{' '}
+                    ({lastOutcome.totalFilesDeleted.toLocaleString()} files removed,{' '}
+                    {lastOutcome.totalSkipped.toLocaleString()} locked/in-use skipped).
+                  </div>
+                  {failedOutcomes.length > 0 && (
+                    <ul className="mt-2 space-y-1 text-xs text-coral-accent">
+                      {failedOutcomes.map((o) => (
+                        <li key={o.id}>
+                          <strong>{o.name}:</strong>{' '}
+                          {o.error
+                            ? o.warning
+                              ? `${o.error} (${o.warning})`
+                              : o.error
+                            : o.warning || 'Target could not be cleaned.'}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {warningOutcomes.length > 0 && (
+                    <ul className="mt-2 space-y-1 text-xs text-amber-accent">
+                      {warningOutcomes.map((o) => (
+                        <li key={o.id}>
+                          <strong>{o.name}:</strong> {o.warning}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })()}
+
+          {actionError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+            >
+              {actionError}
+            </div>
+          )}
+
+          {/* Filter pills + Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All Targets' },
+                  { id: 'system', label: 'Windows System' },
+                  { id: 'gpu', label: 'GPU Shaders' },
+                  { id: 'browser', label: 'Browsers' },
+                  { id: 'dev', label: 'Dev Caches' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilter(tab.id)}
+                  className={cn(
+                    'rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors',
+                    filter === tab.id
+                      ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                      : 'border border-border bg-card text-ink-secondary hover:text-ink'
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="font-mono text-xs text-ink-secondary numeric-table">
+                Selected: <strong className="text-ink">{selectedIds.size}</strong> (
+                {formatBytes(selectedBytes)}
+                {hiddenSelectedCount > 0 ? `, ${hiddenSelectedCount} in other tabs` : ''})
+              </span>
+
+              {!confirming ? (
+                <button
+                  type="button"
+                  disabled={selectedIds.size === 0 || cleaning || scanState.status !== 'ready'}
+                  onClick={() => setConfirming(true)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                >
+                  <Trash2 size={14} />
+                  Clean Selected
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={cleaning}
+                    onClick={() => void handleClean()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-coral-accent px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    <ShieldAlert size={14} />
+                    {cleaning ? 'Cleaning...' : 'Confirm Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cleaning}
+                    onClick={() => setConfirming(false)}
+                    className="rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold text-ink-secondary"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Targets Table */}
+          <section className="surface-card-crafted overflow-hidden rounded-[20px]">
+            {scanState.status === 'loading' ? (
+              <div className="p-10 text-center text-sm text-ink-muted">
+                Measuring cache directories safely...
+              </div>
+            ) : scanState.status === 'error' ? (
+              <div className="p-10 text-center text-sm text-coral-accent">{scanState.error}</div>
+            ) : (
+              <div className="divide-y divide-border">
+                {filtered.map((target) => {
+                  const checked = selectedIds.has(target.id);
+                  const needsElevation = target.requiresAdmin && !isAdmin;
+                  return (
+                    <div
+                      key={target.id}
+                      className={cn(
+                        'flex flex-col justify-between gap-3 px-5 py-4 transition-colors sm:flex-row sm:items-center',
+                        checked ? 'bg-emerald-accent/[0.04]' : 'hover:bg-elevated/60'
+                      )}
+                    >
+                      <div className="flex min-w-0 items-start gap-3.5">
+                        <button
+                          type="button"
+                          disabled={cleaning}
+                          onClick={() => toggleTarget(target.id)}
+                          aria-pressed={checked}
+                          aria-label={`Select ${target.name}`}
+                          className="-ml-1.5 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p-1.5 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {checked ? (
+                            <CheckSquare size={18} className="text-emerald-accent" />
+                          ) : (
+                            <Square size={18} />
+                          )}
+                        </button>
+
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-display text-sm font-semibold text-ink">
+                              {target.name}
+                            </span>
+                            <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-ink-secondary">
+                              {target.category}
+                            </span>
+                            {target.risk === 'moderate' && (
+                              <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                                Permanent
+                              </span>
+                            )}
+                            {needsElevation && (
+                              <span className="rounded-md border border-amber-accent/40 px-2 py-0.5 text-[10.5px] font-medium text-amber-accent">
+                                Admin recommended
+                              </span>
+                            )}
+                            {target.ok === false && (
+                              <span className="rounded-md border border-amber-accent/40 bg-amber-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent">
+                                Scan unavailable
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-ink-secondary">{target.description}</p>
+                          <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
+                            {target.paths.join(' · ')}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center justify-end gap-4 pl-8 sm:pl-0">
+                        <div className="text-right">
+                          {target.ok === false ? (
+                            <>
+                              <div className="font-mono text-sm font-bold text-amber-accent">
+                                Unavailable
+                              </div>
+                              <div className="font-mono text-[11px] text-ink-muted">
+                                Could not inspect
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="font-mono text-sm font-bold text-ink numeric-table">
+                                {target.exists ? formatBytes(target.bytes) : 'Not present'}
+                              </div>
+                              <div className="font-mono text-[11px] text-ink-muted numeric-table">
+                                {target.files.toLocaleString()}
+                                {target.truncated ? '+' : ''} files
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      ) : (
+        /* Read-Only Disk Space & Large-Folder Explorer */
+        <div className="flex flex-col gap-6">
+          {explorerBanner && (
+            <div
+              role="alert"
+              className={cn(
+                'rounded-xl border px-4 py-3 text-sm font-medium',
+                explorerBanner.kind === 'ok'
+                  ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
+                  : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
+              )}
+            >
+              {explorerBanner.text}
+            </div>
+          )}
+
+          {/* Local Drives + System Footprint + Quick-Jump Shortcuts */}
+          {storageOverviewError && !storageOverview ? (
+            <section className="surface-card-crafted flex flex-col items-center gap-3 rounded-[20px] p-8 text-center">
+              <div className="font-display text-sm font-bold text-coral-accent">
+                Could Not Load Local Drives
+              </div>
+              <p className="max-w-md text-xs text-ink-secondary">{storageOverviewError}</p>
+              <button
+                type="button"
+                onClick={() => void loadStorageOverview(true)}
+                className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+              >
+                Retry
+              </button>
+            </section>
+          ) : storageOverviewLoading && !storageOverview ? (
+            <section className="surface-card-crafted rounded-[20px] p-5 text-xs text-ink-muted">
+              Inspecting local fixed drives and Windows storage footprint...
+            </section>
+          ) : storageOverview ? (
+            <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              {/* Fixed Drives + Quick-Jump Column */}
+              <div
+                className={cn(
+                  'flex flex-col gap-4',
+                  storageOverview.systemHogs.length > 0 ? 'xl:col-span-7' : 'xl:col-span-12'
+                )}
+              >
+                <div
+                  className={cn(
+                    'grid grid-cols-1 gap-4',
+                    storageOverview.drives.length >= 2 && 'sm:grid-cols-2'
+                  )}
+                >
+                  {storageOverview.drives.map((drive) => {
+                    const isCurrentDrive =
+                      (storageAnalyzingPath || storageAnalysis?.rootPath || '')
+                        .toUpperCase()
+                        .startsWith(drive.rootPath.toUpperCase());
+                    return (
+                      <button
+                        key={drive.drive}
+                        type="button"
+                        onClick={() => void runStorageAnalyze(drive.rootPath)}
+                        className={cn(
+                          'surface-card-crafted flex flex-col gap-2.5 rounded-[20px] p-4 text-left transition-colors hover:border-border-strong',
+                          isCurrentDrive && 'border-emerald-accent'
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <HardDrive size={15} className="text-emerald-accent" />
+                            <span className="font-display text-sm font-bold text-ink">
+                              {drive.drive} {drive.label}
+                            </span>
+                          </div>
+                          {drive.fileSystem && (
+                            <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-muted">
+                              {drive.fileSystem}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
+                          <div
+                            className={cn('h-full rounded-full', freeSpaceBarColor(drive.freePct))}
+                            style={{ width: `${Math.min(100, Math.max(2, drive.usedPct))}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-ink-secondary numeric-table">
+                          <span>
+                            <strong className="text-ink">{formatBytes(drive.usedBytes, 1)}</strong> /{' '}
+                            {formatBytes(drive.totalBytes, 1)}
+                          </span>
+                          <span
+                            className={cn(
+                              'font-semibold',
+                              drive.freePct < 20
+                                ? 'text-coral-accent'
+                                : drive.freePct < 50
+                                  ? 'text-amber-accent'
+                                  : 'text-emerald-strong dark:text-emerald-accent'
+                            )}
+                          >
+                            {formatBytes(drive.freeBytes, 1)} free
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="surface-card-crafted rounded-[20px] p-4">
+                  <div className="text-xs font-semibold text-ink-muted">Quick-Jump Folders</div>
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {storageOverview.shortcuts.map((sc) => {
+                      const active =
+                        (storageAnalyzingPath || storageAnalysis?.rootPath || '').toLowerCase() ===
+                        sc.path.toLowerCase();
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => void runStorageAnalyze(sc.path)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors',
+                            active
+                              ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                              : 'border border-border bg-elevated text-ink-secondary hover:border-border-strong hover:text-ink'
+                          )}
+                        >
+                          <Folder size={13} />
+                          {sc.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {storageOverview.systemHogs.length > 0 && (
+                <div className="surface-card-crafted flex flex-col justify-between rounded-[20px] p-4 xl:col-span-5">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink-muted">
+                        System &amp; Virtual Disk Footprint
+                      </span>
+                      <span className="font-mono text-[10.5px] text-ink-muted">Read-Only</span>
+                    </div>
+                    <div className="mt-2.5 flex flex-col gap-2">
+                      {storageOverview.systemHogs.slice(0, 4).map((hog) => (
+                        <div
+                          key={hog.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-ink" title={hog.note}>
+                              {hog.label}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-ink-muted">
+                              {hog.note}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-ink numeric-table">
+                              {formatBytes(hog.bytes, 1)}
+                            </span>
+                            <button
+                              type="button"
+                              title="Show in File Explorer"
+                              onClick={() => void handleOpenExplorer(hog.path, hog.kind === 'file')}
+                              className="rounded-md border border-border bg-card p-1 text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                            >
+                              <FolderOpen size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {/* Breadcrumb & Active Scan Bar */}
+          <section className="surface-card-crafted flex flex-col justify-between gap-3 rounded-[20px] px-5 py-3.5 lg:flex-row lg:items-center">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!storageAnalysis?.parentPath || Boolean(storageAnalyzingPath)}
+                onClick={() => {
+                  if (storageAnalysis?.parentPath) {
+                    void runStorageAnalyze(storageAnalysis.parentPath);
+                  }
+                }}
+                aria-label="Go to parent folder"
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-40"
+              >
+                <ArrowUp size={13} />
+                Up
+              </button>
+
+              <nav
+                aria-label="Folder breadcrumbs"
+                className="flex min-w-0 flex-wrap items-center gap-1 font-mono text-xs"
+              >
+                {breadcrumbs.length === 0 ? (
+                  <span className="text-ink-muted">Select a drive or shortcut above to scan</span>
+                ) : (
+                  breadcrumbs.map((crumb, idx) => {
+                    const isLast = idx === breadcrumbs.length - 1;
+                    return (
+                      <div key={crumb.path} className="flex items-center gap-1">
+                        {idx > 0 && <ChevronRight size={12} className="text-ink-muted" />}
+                        <button
+                          type="button"
+                          disabled={isLast && !storageAnalyzingPath}
+                          onClick={() => void runStorageAnalyze(crumb.path)}
+                          className={cn(
+                            'max-w-[200px] truncate rounded-md px-1.5 py-0.5 transition-colors',
+                            isLast
+                              ? 'font-semibold text-ink'
+                              : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                          )}
+                        >
+                          {crumb.label}
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </nav>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {storageAnalyzingPath ? (
+                <button
+                  type="button"
+                  onClick={handleStopStorageScan}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-accent px-3 py-1.5 text-xs font-semibold text-white dark:text-anchor"
+                >
+                  <X size={13} />
+                  Stop Scan
+                </button>
+              ) : (
+                storageAnalysis && (
+                  <>
+                    <span className="font-mono text-[11px] text-ink-muted numeric-table">
+                      {storageAnalysis.scannedFiles.toLocaleString()} files ·{' '}
+                      {storageAnalysis.durationMs < 1000
+                        ? `${storageAnalysis.durationMs} ms`
+                        : `${(storageAnalysis.durationMs / 1000).toFixed(1)}s`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenExplorer(storageAnalysis.rootPath, false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+                    >
+                      <FolderOpen size={13} />
+                      Open in Explorer
+                    </button>
+                  </>
+                )
+              )}
+            </div>
+          </section>
+
+          {storageAnalysis?.truncated && !storageAnalyzingPath && (
+            <div
+              role="status"
+              className="rounded-xl border border-amber-accent/40 bg-amber-accent/10 px-4 py-2.5 text-xs text-ink-secondary"
+            >
+              Bounded quick-scan cap reached (
+              {storageAnalysis.truncatedReason === 'entry-limit'
+                ? '120,000 entry budget'
+                : '8-second time budget'}
+              ). Top-level folders were sampled fairly—click into any folder below for an exact
+              breakdown.
+            </div>
+          )}
+
+          {storageAnalyzeError && !storageAnalyzingPath && (
+            <div
+              role="alert"
+              className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+            >
+              {storageAnalyzeError}
+            </div>
+          )}
+
+          {/* Asymmetric 12-Col Breakdown: Folder Tree (7) + Largest Files (5) */}
+          <section className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+            {/* Folder & Item Breakdown */}
+            <div className="surface-card-crafted overflow-hidden rounded-[20px] xl:col-span-7">
+              <div className="flex items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-3.5">
+                <h2 className="font-display text-sm font-bold text-ink">
+                  Folders &amp; Immediate Items
+                </h2>
+                <span className="font-mono text-[11px] text-ink-muted numeric-table">
+                  {storageAnalysis ? `${storageAnalysis.children.length} shown` : '—'}
+                </span>
+              </div>
+
+              {storageAnalyzingPath ? (
+                <div className="p-10 text-center text-sm text-ink-muted">
+                  Scanning <span className="font-mono text-ink">{storageAnalyzingPath}</span>{' '}
+                  safely (skipping junctions &amp; symlinks)...
+                </div>
+              ) : !storageAnalysis ? (
+                <div className="p-10 text-center text-sm text-ink-muted">
+                  Choose a drive or shortcut above to inspect folder sizes.
+                </div>
+              ) : storageAnalysis.children.length === 0 ? (
+                <div className="p-10 text-center text-sm text-ink-muted">
+                  This folder is empty or contains only protected system junctions.
+                </div>
+              ) : (
+                <div className="divide-y divide-border">
+                  {storageAnalysis.children.map((item) => {
+                    const isDir = item.kind === 'directory';
+                    return (
+                      <div
+                        key={item.path}
+                        className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-elevated/50"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            {isDir ? (
+                              <button
+                                type="button"
+                                onClick={() => void runStorageAnalyze(item.path)}
+                                className="inline-flex min-w-0 items-center gap-2 text-left font-display text-sm font-semibold text-ink transition-colors hover:text-emerald-strong dark:hover:text-emerald-accent"
+                              >
+                                <Folder size={15} className="shrink-0 text-amber-accent" />
+                                <span className="truncate">{item.name}</span>
+                              </button>
+                            ) : (
+                              <span className="inline-flex min-w-0 items-center gap-2 font-display text-sm font-medium text-ink">
+                                <File size={14} className="shrink-0 text-ink-muted" />
+                                <span className="truncate">{item.name}</span>
+                              </span>
+                            )}
+                            {item.truncated && (
+                              <span className="shrink-0 rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted">
+                                Partial
+                              </span>
+                            )}
+                            {item.accessDenied && (
+                              <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted">
+                                Restricted
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-1.5 flex items-center gap-2.5">
+                            <div className="h-1.5 w-32 overflow-hidden rounded-full bg-elevated sm:w-44">
+                              <div
+                                className="h-full rounded-full bg-emerald-accent"
+                                style={{
+                                  width: `${Math.min(100, item.bytes > 0 ? Math.max(2, item.sharePct) : 0)}%`,
+                                }}
+                              />
+                            </div>
+                            <span className="font-mono text-[10.5px] text-ink-muted numeric-table">
+                              {item.sharePct.toFixed(1)}%
+                              {isDir
+                                ? ` · ${item.fileCount.toLocaleString()}${item.truncated ? '+' : ''} files`
+                                : ''}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2.5">
+                          <span className="font-mono text-xs font-bold text-ink numeric-table">
+                            {formatBytes(item.bytes, 1)}
+                          </span>
+                          <button
+                            type="button"
+                            title={isDir ? 'Open folder in Explorer' : 'Show file in Explorer'}
+                            onClick={() => void handleOpenExplorer(item.path, !isDir)}
+                            className="rounded-lg border border-border bg-elevated p-1.5 text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                          >
+                            <FolderOpen size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Largest Individual Files */}
+            <div className="surface-card-crafted overflow-hidden rounded-[20px] xl:col-span-5">
+              <div className="flex items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-3.5">
+                <h2 className="font-display text-sm font-bold text-ink">Largest Files Found</h2>
+                <span className="font-mono text-[11px] text-ink-muted numeric-table">
+                  {storageAnalysis ? `Top ${storageAnalysis.largestFiles.length}` : '—'}
+                </span>
+              </div>
+
+              {storageAnalyzingPath ? (
+                <div className="p-10 text-center text-sm text-ink-muted">
+                  Indexing largest files...
+                </div>
+              ) : !storageAnalysis || storageAnalysis.largestFiles.length === 0 ? (
+                <div className="p-10 text-center text-sm text-ink-muted">
+                  No measurable files found in this folder.
+                </div>
+              ) : (
+                <div className="divide-y divide-border">
+                  {storageAnalysis.largestFiles.map((file) => (
+                    <div
+                      key={file.path}
+                      className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-elevated/50"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            title={file.path}
+                            className="truncate font-display text-xs font-semibold text-ink"
+                          >
+                            {file.name}
+                          </span>
+                          {file.extension && (
+                            <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink-muted">
+                              .{file.extension}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          title={file.path}
+                          className="mt-0.5 truncate font-mono text-[10.5px] text-ink-muted"
+                        >
+                          {file.relativePath}
+                          {file.modifiedAt ? ` · ${formatRelativeDate(file.modifiedAt)}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-ink numeric-table">
+                          {formatBytes(file.bytes, 1)}
+                        </span>
+                        <button
+                          type="button"
+                          title="Select file in File Explorer"
+                          onClick={() => void handleOpenExplorer(file.path, true)}
+                          className="rounded-lg border border-border bg-elevated p-1.5 text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                        >
+                          <FolderOpen size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

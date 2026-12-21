@@ -427,6 +427,120 @@ export interface ReliabilitySnapshot {
   events: ReliabilityEventItem[];
 }
 
+export type SocketProtocol = 'TCP' | 'UDP';
+export type SocketScope = 'loopback' | 'lan' | 'wildcard' | 'external';
+
+export interface ActiveSocketItem {
+  id: string;
+  protocol: SocketProtocol;
+  state: string;
+  scope: SocketScope;
+  localAddress: string;
+  localPort: number;
+  remoteAddress: string | null;
+  remotePort: number | null;
+  pid: number;
+  processName: string;
+  executablePath: string | null;
+  company: string | null;
+  serviceHint: string | null;
+  isSystemProcess: boolean;
+}
+
+export interface ActiveSocketsSnapshot {
+  ok: true;
+  scannedAt: string;
+  isAdmin: boolean;
+  truncated: boolean;
+  summary: {
+    totalSockets: number;
+    listeningCount: number;
+    establishedCount: number;
+    udpCount: number;
+    externalCount: number;
+    wildcardListeningCount: number;
+    wildcardTcpListeningCount: number;
+    uniqueProcesses: number;
+  };
+  sockets: ActiveSocketItem[];
+}
+
+export interface StorageDriveSummary {
+  drive: string;
+  rootPath: string;
+  label: string;
+  fileSystem: string | null;
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+  usedPct: number;
+  freePct: number;
+}
+
+export interface StorageQuickShortcut {
+  id: string;
+  label: string;
+  path: string;
+  category: 'user' | 'system' | 'apps';
+}
+
+export interface StorageSystemHog {
+  id: string;
+  label: string;
+  path: string;
+  bytes: number;
+  kind: 'file' | 'directory';
+  note: string;
+}
+
+export interface StorageOverview {
+  ok: true;
+  scannedAt: string;
+  drives: StorageDriveSummary[];
+  shortcuts: StorageQuickShortcut[];
+  systemHogs: StorageSystemHog[];
+}
+
+export interface StorageEntryItem {
+  name: string;
+  path: string;
+  kind: 'directory' | 'file';
+  bytes: number;
+  fileCount: number;
+  dirCount: number;
+  sharePct: number;
+  modifiedAt: string | null;
+  truncated: boolean;
+  accessDenied: boolean;
+}
+
+export interface StorageLargeFileItem {
+  name: string;
+  path: string;
+  relativePath: string;
+  bytes: number;
+  extension: string | null;
+  modifiedAt: string | null;
+}
+
+export interface StorageAnalysisResult {
+  ok: true;
+  scannedAt: string;
+  rootPath: string;
+  parentPath: string | null;
+  driveRoot: string;
+  durationMs: number;
+  totalBytes: number;
+  directFilesBytes: number;
+  scannedFiles: number;
+  scannedDirs: number;
+  skippedDirs: number;
+  truncated: boolean;
+  truncatedReason: 'time-limit' | 'entry-limit' | null;
+  children: StorageEntryItem[];
+  largestFiles: StorageLargeFileItem[];
+}
+
 export interface DriverEntry {
   deviceName: string;
   deviceClass: string;

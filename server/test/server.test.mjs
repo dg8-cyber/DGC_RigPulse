@@ -37,14 +37,26 @@ import {
 } from '../lib/report.mjs';
 import {
   classifyReliabilityEvent,
+  classifySocketScope,
   cleanIntegrityOutput,
   decodeWindowsBuffer,
+  getPortServiceHint,
+  isLoopbackIp,
+  isPrivateOrLocalIp,
   isValidIpv4,
+  isWildcardIp,
+  normalizeActiveSocketsSnapshot,
   normalizeReliabilityDays,
   normalizeReliabilitySnapshot,
+  normalizeTcpState,
   parseIntegrityResult,
   summarizePingSamples,
 } from '../lib/diagnostics.mjs';
+import {
+  analyzeStoragePath,
+  getParentStoragePath,
+  validateLocalStoragePath,
+} from '../lib/storage-analyzer.mjs';
 import { parseWingetUpgradeOutput, buildOfficialVendorLinks } from '../lib/drivers.mjs';
 import {
   computeAuditRecordHmac,
@@ -3181,6 +3193,244 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
       if (prevDataDir === undefined) delete process.env.DGC_RIGPULSE_DATA_DIR;
       else process.env.DGC_RIGPULSE_DATA_DIR = prevDataDir;
       await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes Active Ports & Sockets scope, states, service hints, system flags, and pre-cap summaries', () => {
+    assert.equal(normalizeTcpState(2), 'Listen');
+    assert.equal(normalizeTcpState(5), 'Established');
+    assert.equal(normalizeTcpState('TimeWait'), 'TimeWait');
+
+    assert.equal(isWildcardIp('0.0.0.0'), true);
+    assert.equal(isWildcardIp('::'), true);
+    assert.equal(isWildcardIp('::ffff:0.0.0.0'), true);
+    assert.equal(isLoopbackIp('127.0.0.1'), true);
+    assert.equal(isLoopbackIp('::1'), true);
+    assert.equal(isLoopbackIp('::ffff:127.0.0.42'), true);
+    assert.equal(isPrivateOrLocalIp('100.64.10.2'), true);
+    assert.equal(isPrivateOrLocalIp('fe80::1234%14'), true);
+    assert.equal(isPrivateOrLocalIp('1.1.1.1'), false);
+
+    assert.equal(
+      classifySocketScope({ protocol: 'TCP', state: 'Listen', localAddress: '0.0.0.0', remoteAddress: null }),
+      'wildcard'
+    );
+    assert.equal(
+      classifySocketScope({ protocol: 'TCP', state: 'Listen', localAddress: '127.0.0.1', remoteAddress: null }),
+      'loopback'
+    );
+    assert.equal(
+      classifySocketScope({ protocol: 'TCP', state: 'Established', localAddress: '192.168.1.5', remoteAddress: '140.82.121.4' }),
+      'external'
+    );
+    assert.equal(
+      classifySocketScope({ protocol: 'TCP', state: 'Established', localAddress: '192.168.1.5', remoteAddress: '192.168.1.1' }),
+      'lan'
+    );
+    assert.equal(getPortServiceHint(4780, null, 'Listen'), 'RigPulse');
+    assert.equal(getPortServiceHint(54321, 443, 'Established'), 'HTTPS');
+
+    const snapshot = normalizeActiveSocketsSnapshot(
+      [
+        { localAddress: '127.0.0.1', localPort: 4780, remoteAddress: '0.0.0.0', remotePort: 0, state: 2, pid: 1200 },
+        { localAddress: '0.0.0.0', localPort: 445, remoteAddress: '0.0.0.0', remotePort: 0, state: 'Listen', pid: 4 },
+        { localAddress: '192.168.1.10', localPort: 51000, remoteAddress: '140.82.121.4', remotePort: 443, state: 5, pid: 2200 },
+        // Duplicate entry must be deduplicated
+        { localAddress: '192.168.1.10', localPort: 51000, remoteAddress: '140.82.121.4', remotePort: 443, state: 'Established', pid: 2200 },
+      ],
+      [
+        { localAddress: '0.0.0.0', localPort: 5353, pid: 800 },
+      ],
+      [
+        { pid: 1200, name: 'node', path: 'C:\\Program Files\\nodejs\\node.exe', company: 'Node.js Foundation' },
+        { pid: 2200, name: 'chrome', path: 'C:\\Program Files\\Google\\Chrome\\chrome.exe', company: 'Google LLC' },
+        { pid: 800, name: 'svchost', path: 'C:\\Windows\\System32\\svchost.exe', company: 'Microsoft Corporation' },
+      ]
+    );
+
+    assert.equal(snapshot.truncated, false);
+    assert.equal(snapshot.summary.totalSockets, 4);
+    assert.equal(snapshot.summary.listeningCount, 2);
+    assert.equal(snapshot.summary.establishedCount, 1);
+    assert.equal(snapshot.summary.udpCount, 1);
+    assert.equal(snapshot.summary.externalCount, 1);
+    assert.equal(snapshot.summary.wildcardListeningCount, 2);
+    assert.equal(snapshot.summary.wildcardTcpListeningCount, 1);
+    assert.equal(snapshot.summary.uniqueProcesses, 4);
+
+    // Wildcard listening TCP socket sorts first
+    assert.equal(snapshot.sockets[0].localPort, 445);
+    assert.equal(snapshot.sockets[0].processName, 'System');
+    assert.equal(snapshot.sockets[0].isSystemProcess, true);
+    assert.equal(snapshot.sockets[0].serviceHint, 'SMB');
+
+    const rigPulseSock = snapshot.sockets.find((s) => s.localPort === 4780);
+    assert.ok(rigPulseSock);
+    assert.equal(rigPulseSock.scope, 'loopback');
+    assert.equal(rigPulseSock.isSystemProcess, false);
+    assert.equal(rigPulseSock.serviceHint, 'RigPulse');
+
+    const extSock = snapshot.sockets.find((s) => s.remoteAddress === '140.82.121.4');
+    assert.ok(extSock);
+    assert.equal(extSock.scope, 'external');
+    assert.equal(extSock.company, 'Google LLC');
+
+    // Summary counts must be computed BEFORE the 400-row display cap
+    const manyTcp = Array.from({ length: 420 }, (_, i) => ({
+      localAddress: '127.0.0.1',
+      localPort: 10000 + i,
+      remoteAddress: '0.0.0.0',
+      remotePort: 0,
+      state: 'Listen',
+      pid: 1200,
+    }));
+    const capped = normalizeActiveSocketsSnapshot(manyTcp, [], []);
+    assert.equal(capped.truncated, true);
+    assert.equal(capped.sockets.length, 400);
+    assert.equal(capped.summary.totalSockets, 420);
+    assert.equal(capped.summary.listeningCount, 420);
+  });
+
+  it('validates local storage paths strictly and analyzes directory trees safely without following junctions', async () => {
+    // Path validation
+    assert.equal(validateLocalStoragePath('c:').ok, true);
+    assert.equal(validateLocalStoragePath('c:').path, 'C:\\');
+    assert.equal(validateLocalStoragePath('c:\\Users\\demo\\').path, 'C:\\Users\\demo');
+    assert.equal(getParentStoragePath('C:\\'), null);
+    assert.equal(getParentStoragePath('C:\\Users\\demo'), 'C:\\Users');
+
+    for (const badPath of [
+      '',
+      '\\\\server\\share\\folder',
+      '\\\\.\\PhysicalDrive0',
+      '\\??\\C:\\Windows',
+      '\\\\?\\UNC\\server\\share',
+      '\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\',
+      'C:\\Users\\*\\Downloads',
+      'relative\\folder',
+      'C:\\Users\\bad\x00path',
+    ]) {
+      assert.equal(validateLocalStoragePath(badPath).ok, false, `Expected reject for "${badPath}"`);
+    }
+
+    // Real bounded directory analysis on an isolated temp tree
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-storage-test-'));
+    try {
+      const bigDir = path.join(tmpRoot, 'BigFolder');
+      const smallDir = path.join(tmpRoot, 'SmallFolder');
+      await fs.mkdir(path.join(bigDir, 'Nested'), { recursive: true });
+      await fs.mkdir(smallDir, { recursive: true });
+
+      await fs.writeFile(path.join(bigDir, 'Nested', 'archive.bin'), Buffer.alloc(64 * 1024, 1));
+      await fs.writeFile(path.join(bigDir, 'notes.txt'), Buffer.alloc(4 * 1024, 2));
+      await fs.writeFile(path.join(smallDir, 'tiny.log'), Buffer.alloc(1024, 3));
+      await fs.writeFile(path.join(tmpRoot, 'root-item.dat'), Buffer.alloc(16 * 1024, 4));
+
+      // Create a directory junction pointing back to BigFolder — analyzer MUST skip it (no double-count)
+      try {
+        await fs.symlink(bigDir, path.join(tmpRoot, 'LoopJunction'), 'junction');
+      } catch {
+        // Ignore if environment disallows junction creation
+      }
+
+      const res = await analyzeStoragePath(tmpRoot);
+      assert.equal(res.ok, true);
+      assert.equal(res.totalBytes, (64 + 4 + 1 + 16) * 1024);
+      assert.equal(res.directFilesBytes, 16 * 1024);
+      assert.equal(res.truncated, false);
+      assert.equal(res.children[0].name, 'BigFolder');
+      assert.equal(res.children[0].bytes, 68 * 1024);
+      assert.equal(res.children[0].kind, 'directory');
+      assert.equal(res.children[1].name, 'root-item.dat');
+      assert.equal(res.children[1].bytes, 16 * 1024);
+      assert.equal(res.children[1].kind, 'file');
+      assert.equal(res.largestFiles[0].name, 'archive.bin');
+      assert.equal(res.largestFiles[0].bytes, 64 * 1024);
+
+      // Verify entry-limit truncation works cleanly
+      const capped = await analyzeStoragePath(tmpRoot, { maxEntries: 3 });
+      assert.equal(capped.ok, true);
+      assert.equal(capped.truncated, true);
+      assert.equal(capped.truncatedReason, 'entry-limit');
+
+      // Non-existent path returns 404
+      const missing = await analyzeStoragePath(path.join(tmpRoot, 'DoesNotExist'));
+      assert.equal(missing.ok, false);
+      assert.equal(missing.status, 404);
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces auth and input validation on sockets and storage explorer API routes', async () => {
+    const { server, sessionToken } = createRigPulseServer({ strictAuth: true });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    try {
+      const unauthSockets = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/diagnostics/sockets',
+      });
+      assert.equal(unauthSockets.status, 401);
+
+      const unauthStorage = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/storage/overview',
+      });
+      assert.equal(unauthStorage.status, 401);
+
+      const badAnalyze = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: `/api/storage/analyze?path=${encodeURIComponent('\\\\server\\share')}`,
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(badAnalyze.status, 400);
+      assert.equal(JSON.parse(badAnalyze.body).ok, false);
+
+      const badOpen = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/storage/open-explorer',
+        headers: {
+          'X-RigPulse-Token': sessionToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ path: '\\\\.\\PhysicalDrive0' }),
+      });
+      assert.equal(badOpen.status, 400);
+      assert.equal(JSON.parse(badOpen.body).ok, false);
+
+      const storageOverviewRes = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/storage/overview',
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(storageOverviewRes.status, 200);
+      const overviewPayload = JSON.parse(storageOverviewRes.body);
+      assert.equal(overviewPayload.ok, true);
+      assert.ok(Array.isArray(overviewPayload.drives));
+      assert.ok(Array.isArray(overviewPayload.shortcuts));
+
+      const socketsRes = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/diagnostics/sockets',
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(socketsRes.status, 200);
+      const socketsPayload = JSON.parse(socketsRes.body);
+      assert.equal(socketsPayload.ok, true);
+      assert.ok(Array.isArray(socketsPayload.sockets));
+      assert.equal(typeof socketsPayload.summary.totalSockets, 'number');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

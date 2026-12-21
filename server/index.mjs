@@ -16,6 +16,11 @@ import {
 import { getHardwareInventory } from './lib/hardware.mjs';
 import { cleanSelectedTargets, scanCleanerTargets } from './lib/cleaner.mjs';
 import {
+  analyzeStoragePath,
+  getStorageOverview,
+  openPathInExplorer,
+} from './lib/storage-analyzer.mjs';
+import {
   applyOptimizerPreset,
   applyTweak,
   createRestorePoint,
@@ -39,6 +44,7 @@ import {
   toggleScheduledTask,
 } from './lib/background-audit.mjs';
 import {
+  getActiveSocketsDiagnostics,
   getIntegrityOverview,
   getNetworkDiagnostics,
   getReliabilityDiagnostics,
@@ -737,6 +743,38 @@ export function createRigPulseServer(options = {}) {
           return sendJson(res, result.ok ? 200 : 400, result);
         }
 
+        // Read-Only Storage & Large-Folder Explorer
+        if (method === 'GET' && pathname === '/api/storage/overview') {
+          const overview = await getStorageOverview();
+          return sendJson(res, 200, overview);
+        }
+
+        if (method === 'GET' && pathname === '/api/storage/analyze') {
+          const targetPath = url.searchParams.get('path') || '';
+          const abortController = new AbortController();
+          const onAbort = () => {
+            if (!res.writableEnded) {
+              abortController.abort();
+            }
+          };
+          res.once('close', onAbort);
+          try {
+            const result = await analyzeStoragePath(targetPath, { signal: abortController.signal });
+            if (abortController.signal.aborted || res.destroyed || res.writableEnded) return;
+            return sendJson(res, result.ok ? 200 : result.status || 400, result);
+          } finally {
+            res.removeListener('close', onAbort);
+          }
+        }
+
+        if (method === 'POST' && pathname === '/api/storage/open-explorer') {
+          const body = await readJsonBody(req);
+          const result = await openPathInExplorer(body.path, {
+            selectFile: Boolean(body.selectFile),
+          });
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
+        }
+
         // Optimizer: Power Plans, Startup, Tweaks
         if (method === 'GET' && pathname === '/api/optimizer/power-plans') {
           const plans = await getPowerPlans();
@@ -862,6 +900,11 @@ export function createRigPulseServer(options = {}) {
         if (method === 'GET' && pathname === '/api/diagnostics/reliability') {
           const days = url.searchParams.get('days') || '7';
           const result = await getReliabilityDiagnostics({ days });
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/diagnostics/sockets') {
+          const result = await getActiveSocketsDiagnostics();
           return sendJson(res, result.ok ? 200 : 500, result);
         }
 

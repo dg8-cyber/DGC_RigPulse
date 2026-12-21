@@ -11,6 +11,7 @@ import {
   Lock,
   Network,
   Play,
+  Radio,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -22,6 +23,8 @@ import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate } from '../lib/format';
 import type {
+  ActiveSocketItem,
+  ActiveSocketsSnapshot,
   IntegrityActionItem,
   IntegrityOverview,
   IntegrityRunResult,
@@ -33,8 +36,9 @@ import type {
   ReliabilitySnapshot,
 } from '../types/rigpulse';
 
-type DiagnosticsTab = 'integrity' | 'network' | 'reliability';
+type DiagnosticsTab = 'integrity' | 'network' | 'sockets' | 'reliability';
 type ReliabilityFilter = 'all' | ReliabilityCategory;
+type SocketFilter = 'all' | 'listening' | 'established' | 'external' | 'udp' | 'wildcard';
 const RELIABILITY_WINDOWS = [
   { days: 1, label: '24h' },
   { days: 7, label: '7 Days' },
@@ -100,6 +104,13 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [reliabilityQuery, setReliabilityQuery] = useState('');
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
   const [copiedEventId, setCopiedEventId] = useState<string | null>(null);
+  const [sockets, setSockets] = useState<ActiveSocketsSnapshot | null>(null);
+  const [socketsLoading, setSocketsLoading] = useState(false);
+  const [socketsError, setSocketsError] = useState<string | null>(null);
+  const [socketFilter, setSocketFilter] = useState<SocketFilter>('all');
+  const [socketUserAppsOnly, setSocketUserAppsOnly] = useState(false);
+  const [socketQuery, setSocketQuery] = useState('');
+  const [copiedSocketId, setCopiedSocketId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [runningIntegrityId, setRunningIntegrityId] = useState<string | null>(null);
   const [confirmRepairId, setConfirmRepairId] = useState<string | null>(null);
@@ -111,10 +122,13 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const copyEventTimerRef = useRef<number | null>(null);
+  const copySocketTimerRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const reliabilityAbortRef = useRef<AbortController | null>(null);
   const reliabilitySeqRef = useRef(0);
+  const socketsAbortRef = useRef<AbortController | null>(null);
+  const socketsSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const localIntegrityPostActiveRef = useRef(false);
   const integrityPostTokenRef = useRef(0);
@@ -220,11 +234,46 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     }
   }, []);
 
+  const loadSockets = useCallback(async () => {
+    socketsAbortRef.current?.abort();
+    const controller = new AbortController();
+    socketsAbortRef.current = controller;
+    const seq = ++socketsSeqRef.current;
+    setSocketsLoading(true);
+    setSocketsError(null);
+    try {
+      const res = await apiGet<ActiveSocketsSnapshot>(
+        '/api/diagnostics/sockets',
+        controller.signal
+      );
+      if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
+      setSockets(res);
+      setSocketsError(null);
+      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
+      const msg =
+        err instanceof Error ? err.message : 'Failed to inspect active Windows ports and sockets.';
+      setSocketsError(msg);
+      setBanner({ kind: 'err', text: msg });
+    } finally {
+      if (mountedRef.current && seq === socketsSeqRef.current) {
+        setSocketsLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     if (tab === 'reliability' && (!reliability || reliability.days !== reliabilityDays)) {
       void loadReliability(reliabilityDays);
     }
   }, [tab, reliability, reliabilityDays, loadReliability]);
+
+  useEffect(() => {
+    if (tab === 'sockets' && !sockets && !socketsLoading && !socketsError) {
+      void loadSockets();
+    }
+  }, [tab, sockets, socketsLoading, socketsError, loadSockets]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -236,11 +285,15 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
       controller.abort();
       loadAbortRef.current?.abort();
       reliabilityAbortRef.current?.abort();
+      socketsAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
       if (copyEventTimerRef.current !== null) {
         window.clearTimeout(copyEventTimerRef.current);
+      }
+      if (copySocketTimerRef.current !== null) {
+        window.clearTimeout(copySocketTimerRef.current);
       }
     };
   }, [loadAll]);
@@ -448,6 +501,60 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
+  async function handleCopySocket(item: ActiveSocketItem) {
+    const localEp = `${item.localAddress.includes(':') ? `[${item.localAddress}]` : item.localAddress}:${item.localPort}`;
+    const remoteEp =
+      item.remoteAddress && item.remotePort !== null
+        ? `${item.remoteAddress.includes(':') ? `[${item.remoteAddress}]` : item.remoteAddress}:${item.remotePort}`
+        : '*:*';
+    const lines = [
+      `${item.processName} (PID ${item.pid})`,
+      `${item.protocol} ${localEp} -> ${remoteEp} [${item.state} · ${item.scope}]`,
+      item.serviceHint ? `Service: ${item.serviceHint}` : null,
+      item.company ? `Publisher: ${item.company}` : null,
+      item.executablePath ? `Path: ${item.executablePath}` : null,
+    ]
+      .filter((l) => l !== null)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(lines);
+      if (!mountedRef.current) return;
+      setCopiedSocketId(item.id);
+      if (copySocketTimerRef.current !== null) window.clearTimeout(copySocketTimerRef.current);
+      copySocketTimerRef.current = window.setTimeout(() => {
+        copySocketTimerRef.current = null;
+        if (mountedRef.current) setCopiedSocketId(null);
+      }, 1800);
+    } catch {
+      // ignore clipboard restriction
+    }
+  }
+
+  const filteredSockets = useMemo(() => {
+    const raw = sockets?.sockets ?? [];
+    const q = socketQuery.trim().toLowerCase();
+    return raw.filter((s) => {
+      if (socketUserAppsOnly && s.isSystemProcess) return false;
+      if (socketFilter === 'listening' && !(s.protocol === 'TCP' && s.state === 'Listen')) return false;
+      if (socketFilter === 'established' && !(s.protocol === 'TCP' && s.state === 'Established')) return false;
+      if (socketFilter === 'external' && s.scope !== 'external') return false;
+      if (socketFilter === 'udp' && s.protocol !== 'UDP') return false;
+      if (socketFilter === 'wildcard' && s.scope !== 'wildcard') return false;
+      if (!q) return true;
+      return (
+        s.processName.toLowerCase().includes(q) ||
+        String(s.pid).includes(q) ||
+        String(s.localPort).includes(q) ||
+        (s.remotePort !== null && String(s.remotePort).includes(q)) ||
+        s.localAddress.toLowerCase().includes(q) ||
+        (s.remoteAddress || '').toLowerCase().includes(q) ||
+        (s.serviceHint || '').toLowerCase().includes(q) ||
+        (s.company || '').toLowerCase().includes(q) ||
+        s.state.toLowerCase().includes(q)
+      );
+    });
+  }, [sockets?.sockets, socketFilter, socketUserAppsOnly, socketQuery]);
+
   const filteredReliabilityEvents = useMemo(() => {
     const raw = reliability?.events ?? [];
     const q = reliabilityQuery.trim().toLowerCase();
@@ -496,20 +603,25 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           </div>
           <p className="mt-1 text-sm text-ink-secondary">
             Official Windows component store &amp; system file verification (DISM / SFC), live
-            gateway/DNS/TCP diagnostics, and 100% local Windows crash &amp; reliability history.
+            gateway/DNS/TCP diagnostics, active listening ports &amp; sockets, and local crash
+            reliability history.
           </p>
         </div>
 
         <button
           type="button"
-          disabled={loading || reliabilityLoading}
+          disabled={loading || reliabilityLoading || socketsLoading}
           onClick={() => {
             void loadAll();
+            if (tab === 'sockets' || sockets) void loadSockets();
             if (tab === 'reliability' || reliability) void loadReliability(reliabilityDays);
           }}
           className="inline-flex shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50 sm:self-auto"
         >
-          <RefreshCw size={14} className={cn((loading || reliabilityLoading) && 'animate-spin')} />
+          <RefreshCw
+            size={14}
+            className={cn((loading || reliabilityLoading || socketsLoading) && 'animate-spin')}
+          />
           Refresh State
         </button>
       </section>
@@ -555,6 +667,19 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         >
           <Network size={14} />
           Network, DNS &amp; TCP
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('sockets')}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors numeric-table',
+            tab === 'sockets'
+              ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+              : 'border border-border bg-card text-ink-secondary hover:text-ink'
+          )}
+        >
+          <Radio size={14} />
+          Ports &amp; Sockets{sockets ? ` (${sockets.summary.totalSockets})` : ''}
         </button>
         <button
           type="button"
@@ -1276,6 +1401,331 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 </div>
               </div>
             </div>
+          </section>
+        </div>
+      ) : tab === 'sockets' ? (
+        /* Active Ports & Sockets Inspector */
+        <div className="flex flex-col gap-6">
+          {/* Summary KPI Strip */}
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">Listening TCP Ports</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">Inbound</span>
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-display text-2xl font-bold text-ink numeric-kpi">
+                  {sockets ? sockets.summary.listeningCount : '—'}
+                </span>
+                {sockets && (
+                  <span
+                    className={cn(
+                      'rounded-md px-2 py-0.5 font-mono text-[10.5px] font-semibold numeric-table',
+                      sockets.summary.wildcardTcpListeningCount > 0
+                        ? 'bg-amber-accent text-white dark:text-anchor'
+                        : 'bg-elevated text-ink-secondary'
+                    )}
+                  >
+                    {sockets.summary.wildcardTcpListeningCount} all-if
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">Established TCP</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">Active Sessions</span>
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-display text-2xl font-bold text-ink numeric-kpi">
+                  {sockets ? sockets.summary.establishedCount : '—'}
+                </span>
+                <span className="font-mono text-[11px] text-ink-muted numeric-table">
+                  {sockets ? `${sockets.summary.uniqueProcesses} processes` : '—'}
+                </span>
+              </div>
+            </div>
+
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">External Connections</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">Non-LAN Peers</span>
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-display text-2xl font-bold text-ink numeric-kpi">
+                  {sockets ? sockets.summary.externalCount : '—'}
+                </span>
+                {sockets && (
+                  <span
+                    className={cn(
+                      'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                      sockets.summary.externalCount > 0
+                        ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                        : 'bg-elevated text-ink-secondary'
+                    )}
+                  >
+                    {sockets.summary.externalCount > 0 ? 'Outbound / Remote' : 'Local Only'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="surface-card-crafted rounded-[20px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">UDP Endpoints</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">Datagram</span>
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-display text-2xl font-bold text-ink numeric-kpi">
+                  {sockets ? sockets.summary.udpCount : '—'}
+                </span>
+                <span className="font-mono text-[11px] text-ink-muted numeric-table">
+                  {sockets ? `${sockets.summary.totalSockets} total` : '—'}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Filter Bar & Sockets Table */}
+          <section className="surface-card-crafted overflow-hidden rounded-[20px]">
+            <div className="flex flex-col justify-between gap-3 border-b border-border bg-elevated/50 px-5 py-3.5 xl:flex-row xl:items-center">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'All', count: sockets?.summary.totalSockets ?? 0 },
+                    { id: 'listening', label: 'Listening', count: sockets?.summary.listeningCount ?? 0 },
+                    { id: 'established', label: 'Established', count: sockets?.summary.establishedCount ?? 0 },
+                    { id: 'external', label: 'External', count: sockets?.summary.externalCount ?? 0 },
+                    { id: 'wildcard', label: '0.0.0.0 / ::', count: sockets?.summary.wildcardListeningCount ?? 0 },
+                    { id: 'udp', label: 'UDP', count: sockets?.summary.udpCount ?? 0 },
+                  ] as const
+                ).map((pill) => {
+                  const active = socketFilter === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setSocketFilter(pill.id)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-colors numeric-table',
+                        active
+                          ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                          : 'border border-border bg-card text-ink-secondary hover:text-ink'
+                      )}
+                    >
+                      {pill.label}
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.2 font-mono text-[10px]',
+                          active
+                            ? 'bg-white/20 text-inherit dark:bg-black/20'
+                            : 'bg-elevated text-ink-muted'
+                        )}
+                      >
+                        {pill.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-pressed={socketUserAppsOnly}
+                  onClick={() => setSocketUserAppsOnly((prev) => !prev)}
+                  className={cn(
+                    'rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors',
+                    socketUserAppsOnly
+                      ? 'bg-emerald-accent text-white dark:text-anchor'
+                      : 'border border-border bg-card text-ink-secondary hover:text-ink'
+                  )}
+                >
+                  User Apps Only
+                </button>
+
+                <div className="relative w-full sm:w-56">
+                  <Search
+                    size={13}
+                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-muted"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Filter active ports and sockets"
+                    value={socketQuery}
+                    onChange={(e) => setSocketQuery(e.target.value)}
+                    placeholder="Filter port, process, PID, IP..."
+                    className="w-full rounded-lg border border-border bg-card py-1.5 pr-2.5 pl-7 text-xs text-ink placeholder:text-ink-muted"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {sockets?.truncated && (
+              <div className="border-b border-border bg-amber-accent/10 px-5 py-2 text-xs text-ink-secondary">
+                Showing the top {sockets.sockets.length} prioritized endpoints out of{' '}
+                <strong className="font-mono text-ink numeric-table">
+                  {sockets.summary.totalSockets}
+                </strong>{' '}
+                active sockets (Listening &amp; Established first).
+              </div>
+            )}
+
+            {socketsLoading && !sockets ? (
+              <div className="p-10 text-center text-sm text-ink-muted">
+                Inspecting active TCP/UDP endpoints and owning processes...
+              </div>
+            ) : socketsError && !sockets ? (
+              <div className="flex flex-col items-center gap-3 p-10 text-center">
+                <div className="font-display text-sm font-bold text-coral-accent">
+                  Could Not Inspect Active Sockets
+                </div>
+                <p className="max-w-md text-xs text-ink-secondary">{socketsError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadSockets()}
+                  className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+                >
+                  Retry Inspection
+                </button>
+              </div>
+            ) : filteredSockets.length === 0 ? (
+              <div className="p-10 text-center">
+                <div className="font-display text-sm font-bold text-ink">
+                  No Matching Ports or Sockets
+                </div>
+                <p className="mt-1 text-xs text-ink-muted">
+                  Try clearing the search query, disabling User Apps Only, or switching to All.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border bg-elevated/30 text-[11px] font-semibold text-ink-muted">
+                      <th className="px-5 py-2.5">Process &amp; PID</th>
+                      <th className="px-3 py-2.5">Proto</th>
+                      <th className="px-3 py-2.5">Local Endpoint</th>
+                      <th className="px-3 py-2.5">Remote Peer</th>
+                      <th className="px-3 py-2.5">State &amp; Exposure</th>
+                      <th className="px-5 py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {filteredSockets.map((item) => {
+                      const localDisplay = `${item.localAddress.includes(':') ? `[${item.localAddress}]` : item.localAddress}:${item.localPort}`;
+                      const remoteDisplay =
+                        item.remoteAddress && item.remotePort !== null
+                          ? `${item.remoteAddress.includes(':') ? `[${item.remoteAddress}]` : item.remoteAddress}:${item.remotePort}`
+                          : '—';
+
+                      const stateBadgeClass =
+                        item.protocol === 'UDP'
+                          ? 'bg-elevated text-ink-secondary'
+                          : item.state === 'Listen'
+                            ? 'bg-emerald-accent text-white dark:text-anchor'
+                            : item.state === 'Established'
+                              ? 'bg-anchor text-on-anchor dark:bg-elevated dark:text-ink'
+                              : 'bg-elevated text-ink-muted';
+
+                      const scopeLabel =
+                        item.scope === 'wildcard'
+                          ? 'All Interfaces'
+                          : item.scope === 'external'
+                            ? 'External'
+                            : item.scope === 'lan'
+                              ? 'LAN / Local'
+                              : 'Localhost';
+
+                      const scopeBadgeClass =
+                        item.scope === 'wildcard' || item.scope === 'external'
+                          ? 'bg-amber-accent text-white dark:text-anchor'
+                          : 'border border-border bg-card text-ink-secondary';
+
+                      return (
+                        <tr key={item.id} className="transition-colors hover:bg-elevated/40">
+                          <td className="px-5 py-3">
+                            <div className="flex items-center gap-2">
+                              <span
+                                title={item.executablePath || item.processName}
+                                className="max-w-[200px] truncate font-display font-semibold text-ink"
+                              >
+                                {item.processName}
+                              </span>
+                              <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted numeric-table">
+                                {item.pid}
+                              </span>
+                            </div>
+                            {(item.company || item.executablePath) && (
+                              <div
+                                title={item.executablePath || item.company || undefined}
+                                className="mt-0.5 max-w-[260px] truncate font-mono text-[10.5px] text-ink-muted"
+                              >
+                                {item.company || item.executablePath}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="px-3 py-3">
+                            <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink-secondary">
+                              {item.protocol}
+                            </span>
+                          </td>
+
+                          <td className="px-3 py-3 font-mono text-ink numeric-table">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold">{localDisplay}</span>
+                              {item.serviceHint && (
+                                <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                                  {item.serviceHint}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-3 font-mono text-ink-secondary numeric-table">
+                            {remoteDisplay}
+                          </td>
+
+                          <td className="px-3 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                                  stateBadgeClass
+                                )}
+                              >
+                                {item.protocol === 'UDP' ? 'Bound' : item.state}
+                              </span>
+                              <span
+                                className={cn(
+                                  'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                                  scopeBadgeClass
+                                )}
+                              >
+                                {scopeLabel}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="px-5 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopySocket(item)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                            >
+                              {copiedSocketId === item.id ? <Check size={11} /> : <Copy size={11} />}
+                              {copiedSocketId === item.id ? 'Copied' : 'Copy'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
         </div>
       ) : (

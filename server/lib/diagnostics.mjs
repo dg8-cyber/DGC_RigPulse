@@ -1396,3 +1396,469 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
     ...normalized,
   };
 }
+
+const TCP_STATE_BY_CODE = {
+  1: 'Closed',
+  2: 'Listen',
+  3: 'SynSent',
+  4: 'SynReceived',
+  5: 'Established',
+  6: 'FinWait1',
+  7: 'FinWait2',
+  8: 'CloseWait',
+  9: 'Closing',
+  10: 'LastAck',
+  11: 'TimeWait',
+  12: 'DeleteTCB',
+  100: 'Bound',
+};
+
+const WELL_KNOWN_PORTS = {
+  20: 'FTP Data',
+  21: 'FTP',
+  22: 'SSH',
+  23: 'Telnet',
+  25: 'SMTP',
+  53: 'DNS',
+  67: 'DHCP',
+  68: 'DHCP',
+  80: 'HTTP',
+  123: 'NTP',
+  135: 'MS-RPC',
+  137: 'NetBIOS',
+  138: 'NetBIOS',
+  139: 'NetBIOS',
+  143: 'IMAP',
+  389: 'LDAP',
+  443: 'HTTPS',
+  445: 'SMB',
+  500: 'IKE / VPN',
+  587: 'SMTP TLS',
+  631: 'IPP Print',
+  993: 'IMAPS',
+  1433: 'SQL Server',
+  1900: 'SSDP / UPnP',
+  2375: 'Docker',
+  3000: 'Dev HTTP',
+  3306: 'MySQL',
+  3389: 'RDP',
+  4500: 'IPsec NAT-T',
+  4780: 'RigPulse',
+  5000: 'Dev HTTP',
+  5173: 'Vite Dev',
+  5353: 'mDNS',
+  5355: 'LLMNR',
+  5432: 'PostgreSQL',
+  5985: 'WinRM HTTP',
+  5986: 'WinRM HTTPS',
+  6379: 'Redis',
+  7680: 'Delivery Opt.',
+  8000: 'HTTP Alt',
+  8080: 'HTTP Proxy',
+  8443: 'HTTPS Alt',
+  9222: 'Chrome CDP',
+  27017: 'MongoDB',
+};
+
+const SYSTEM_SOCKET_PROCESSES = new Set([
+  'system',
+  'system idle process',
+  'svchost',
+  'lsass',
+  'services',
+  'wininit',
+  'csrss',
+  'spoolsv',
+  'dashost',
+  'dllhost',
+  'wmiprvse',
+  'searchhost',
+  'sihost',
+  'msmpeng',
+  'mdcoresvc',
+  'memory compression',
+  'registry',
+]);
+
+const MAX_DISPLAY_SOCKETS = 400;
+
+function stripIpv6Zone(addr) {
+  const raw = String(addr || '').trim();
+  if (!raw) return '';
+  const pct = raw.indexOf('%');
+  return pct >= 0 ? raw.slice(0, pct) : raw;
+}
+
+function unwrapIpv4Mapped(addr) {
+  const clean = stripIpv6Zone(addr).toLowerCase();
+  if (clean.startsWith('::ffff:')) {
+    return clean.slice(7);
+  }
+  return clean;
+}
+
+export function isWildcardIp(addr) {
+  const clean = unwrapIpv4Mapped(addr);
+  return clean === '0.0.0.0' || clean === '::' || clean === '*' || clean === '';
+}
+
+export function isLoopbackIp(addr) {
+  const clean = unwrapIpv4Mapped(addr);
+  if (clean === '::1' || clean === 'localhost') return true;
+  if (IPV4_REGEX.test(clean)) {
+    return clean.startsWith('127.');
+  }
+  return false;
+}
+
+export function isPrivateOrLocalIp(addr) {
+  const clean = unwrapIpv4Mapped(addr);
+  if (!clean || isWildcardIp(clean) || isLoopbackIp(clean)) return true;
+  if (IPV4_REGEX.test(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts[0] === 10) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true; // RFC 6598 CGNAT / Tailscale
+    if (parts[0] >= 224) return true; // Multicast / reserved
+    return false;
+  }
+  // IPv6 link-local (fe80::/10), unique local (fc00::/7), multicast (ff00::/8)
+  if (/^fe[89ab][0-9a-f]:/i.test(clean)) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(clean)) return true;
+  if (/^ff[0-9a-f]{2}:/i.test(clean)) return true;
+  return false;
+}
+
+export function normalizeTcpState(rawState) {
+  if (typeof rawState === 'number' && Number.isInteger(rawState)) {
+    return TCP_STATE_BY_CODE[rawState] || `State(${rawState})`;
+  }
+  const s = String(rawState ?? '').trim();
+  if (!s) return 'Unknown';
+  const asNum = Number(s);
+  if (Number.isInteger(asNum) && TCP_STATE_BY_CODE[asNum]) {
+    return TCP_STATE_BY_CODE[asNum];
+  }
+  return s;
+}
+
+export function classifySocketScope({ protocol, state, localAddress, remoteAddress }) {
+  const isListening = protocol === 'UDP' || state === 'Listen' || state === 'Bound';
+  if (isListening) {
+    if (isLoopbackIp(localAddress)) return 'loopback';
+    if (isWildcardIp(localAddress)) return 'wildcard';
+    return 'lan';
+  }
+  if (!remoteAddress || isWildcardIp(remoteAddress) || isLoopbackIp(remoteAddress)) {
+    return 'loopback';
+  }
+  if (isPrivateOrLocalIp(remoteAddress)) {
+    return 'lan';
+  }
+  return 'external';
+}
+
+export function getPortServiceHint(localPort, remotePort, state) {
+  if (state === 'Listen' || !remotePort) {
+    return WELL_KNOWN_PORTS[localPort] || null;
+  }
+  return WELL_KNOWN_PORTS[remotePort] || WELL_KNOWN_PORTS[localPort] || null;
+}
+
+function isSystemSocketProcess(pid, processName, executablePath) {
+  if (pid === 0 || pid === 4) return true;
+  const lowerName = String(processName || '').trim().toLowerCase().replace(/\.exe$/i, '');
+  if (SYSTEM_SOCKET_PROCESSES.has(lowerName)) return true;
+  const lowerPath = String(executablePath || '').trim().toLowerCase().replace(/\//g, '\\');
+  if (lowerPath && /^[a-z]:\\windows\\(?:system32|syswow64)\\/.test(lowerPath)) {
+    return true;
+  }
+  return false;
+}
+
+function socketSortRank(item) {
+  if (item.protocol === 'TCP' && item.state === 'Listen') {
+    if (item.scope === 'wildcard') return 0;
+    if (item.scope === 'lan') return 1;
+    return 2;
+  }
+  if (item.protocol === 'TCP' && item.state === 'Established') {
+    if (item.scope === 'external') return 3;
+    if (item.scope === 'lan') return 4;
+    return 5;
+  }
+  if (item.protocol === 'UDP') {
+    return item.scope === 'wildcard' ? 6 : 7;
+  }
+  return 8;
+}
+
+export function normalizeActiveSocketsSnapshot(rawTcp, rawUdp, rawProcesses = {}) {
+  const procLookup = new Map();
+  if (rawProcesses && typeof rawProcesses === 'object') {
+    if (Array.isArray(rawProcesses)) {
+      for (const p of rawProcesses) {
+        if (!p || !Number.isInteger(Number(p.pid))) continue;
+        procLookup.set(Number(p.pid), {
+          name: String(p.name || '').trim() || `PID ${p.pid}`,
+          path: typeof p.path === 'string' && p.path.trim() ? p.path.trim() : null,
+          company: typeof p.company === 'string' && p.company.trim() ? p.company.trim() : null,
+        });
+      }
+    } else {
+      for (const [k, p] of Object.entries(rawProcesses)) {
+        const pid = Number(k);
+        if (!Number.isInteger(pid) || !p) continue;
+        procLookup.set(pid, {
+          name: String(p.name || '').trim() || `PID ${pid}`,
+          path: typeof p.path === 'string' && p.path.trim() ? p.path.trim() : null,
+          company: typeof p.company === 'string' && p.company.trim() ? p.company.trim() : null,
+        });
+      }
+    }
+  }
+
+  const resolveProcess = (pid) => {
+    if (pid === 0) {
+      return { name: 'System Idle Process', path: null, company: 'Microsoft Windows' };
+    }
+    if (pid === 4) {
+      return { name: 'System', path: null, company: 'Microsoft Windows' };
+    }
+    const found = procLookup.get(pid);
+    if (found) return found;
+    return { name: `PID ${pid}`, path: null, company: null };
+  };
+
+  const items = [];
+  const seenKeys = new Set();
+
+  for (const row of Array.isArray(rawTcp) ? rawTcp : []) {
+    if (!row || typeof row !== 'object') continue;
+    const localAddress = String(row.localAddress ?? '').trim();
+    const localPort = Number(row.localPort);
+    const pid = Number(row.pid);
+    if (!localAddress || !Number.isInteger(localPort) || localPort < 0 || !Number.isInteger(pid) || pid < 0) {
+      continue;
+    }
+    const state = normalizeTcpState(row.state);
+    const rawRemoteAddr = String(row.remoteAddress ?? '').trim();
+    const rawRemotePort = Number(row.remotePort);
+    const hasRemote =
+      state !== 'Listen' &&
+      state !== 'Bound' &&
+      Boolean(rawRemoteAddr) &&
+      Number.isInteger(rawRemotePort) &&
+      rawRemotePort > 0 &&
+      !isWildcardIp(rawRemoteAddr);
+    const remoteAddress = hasRemote ? rawRemoteAddr : null;
+    const remotePort = hasRemote ? rawRemotePort : null;
+
+    const dedupeKey = `TCP|${localAddress}|${localPort}|${remoteAddress || ''}|${remotePort ?? ''}|${state}|${pid}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const proc = resolveProcess(pid);
+    const scope = classifySocketScope({ protocol: 'TCP', state, localAddress, remoteAddress });
+    items.push({
+      id: dedupeKey,
+      protocol: 'TCP',
+      state,
+      scope,
+      localAddress,
+      localPort,
+      remoteAddress,
+      remotePort,
+      pid,
+      processName: proc.name,
+      executablePath: proc.path,
+      company: proc.company,
+      serviceHint: getPortServiceHint(localPort, remotePort, state),
+      isSystemProcess: isSystemSocketProcess(pid, proc.name, proc.path),
+    });
+  }
+
+  for (const row of Array.isArray(rawUdp) ? rawUdp : []) {
+    if (!row || typeof row !== 'object') continue;
+    const localAddress = String(row.localAddress ?? '').trim();
+    const localPort = Number(row.localPort);
+    const pid = Number(row.pid);
+    if (!localAddress || !Number.isInteger(localPort) || localPort < 0 || !Number.isInteger(pid) || pid < 0) {
+      continue;
+    }
+    const dedupeKey = `UDP|${localAddress}|${localPort}|${pid}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const proc = resolveProcess(pid);
+    const scope = classifySocketScope({
+      protocol: 'UDP',
+      state: 'Listen',
+      localAddress,
+      remoteAddress: null,
+    });
+    items.push({
+      id: dedupeKey,
+      protocol: 'UDP',
+      state: 'Listen',
+      scope,
+      localAddress,
+      localPort,
+      remoteAddress: null,
+      remotePort: null,
+      pid,
+      processName: proc.name,
+      executablePath: proc.path,
+      company: proc.company,
+      serviceHint: getPortServiceHint(localPort, null, 'Listen'),
+      isSystemProcess: isSystemSocketProcess(pid, proc.name, proc.path),
+    });
+  }
+
+  // Compute summary over ALL discovered sockets before display capping
+  let listeningCount = 0;
+  let establishedCount = 0;
+  let udpCount = 0;
+  let externalCount = 0;
+  let wildcardListeningCount = 0;
+  let wildcardTcpListeningCount = 0;
+  const uniquePids = new Set();
+
+  for (const s of items) {
+    uniquePids.add(s.pid);
+    if (s.protocol === 'UDP') {
+      udpCount += 1;
+      if (s.scope === 'wildcard') wildcardListeningCount += 1;
+    } else if (s.state === 'Listen') {
+      listeningCount += 1;
+      if (s.scope === 'wildcard') {
+        wildcardListeningCount += 1;
+        wildcardTcpListeningCount += 1;
+      }
+    } else if (s.state === 'Established') {
+      establishedCount += 1;
+    }
+    if (s.scope === 'external') {
+      externalCount += 1;
+    }
+  }
+
+  items.sort((a, b) => {
+    const rankDiff = socketSortRank(a) - socketSortRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    if (a.localPort !== b.localPort) return a.localPort - b.localPort;
+    return a.processName.localeCompare(b.processName) || a.pid - b.pid;
+  });
+
+  const truncated = items.length > MAX_DISPLAY_SOCKETS;
+  return {
+    truncated,
+    summary: {
+      totalSockets: items.length,
+      listeningCount,
+      establishedCount,
+      udpCount,
+      externalCount,
+      wildcardListeningCount,
+      wildcardTcpListeningCount,
+      uniqueProcesses: uniquePids.size,
+    },
+    sockets: truncated ? items.slice(0, MAX_DISPLAY_SOCKETS) : items,
+  };
+}
+
+export async function getActiveSocketsDiagnostics() {
+  const isAdmin = await checkIsAdmin();
+  const script = `
+    $tcp = @()
+    $udp = @()
+    $pids = New-Object 'System.Collections.Generic.HashSet[int]'
+
+    try {
+      foreach ($c in @(Get-NetTCPConnection -ErrorAction Stop)) {
+        $pidVal = [int]$c.OwningProcess
+        [void]$pids.Add($pidVal)
+        $tcp += [PSCustomObject]@{
+          localAddress = [string]$c.LocalAddress
+          localPort = [int]$c.LocalPort
+          remoteAddress = [string]$c.RemoteAddress
+          remotePort = [int]$c.RemotePort
+          state = [string]$c.State
+          pid = $pidVal
+        }
+      }
+    } catch {}
+
+    try {
+      foreach ($u in @(Get-NetUDPEndpoint -ErrorAction Stop)) {
+        $pidVal = [int]$u.OwningProcess
+        [void]$pids.Add($pidVal)
+        $udp += [PSCustomObject]@{
+          localAddress = [string]$u.LocalAddress
+          localPort = [int]$u.LocalPort
+          pid = $pidVal
+        }
+      }
+    } catch {}
+
+    $procs = @()
+    $companyCache = @{}
+    if ($pids.Count -gt 0) {
+      foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if (-not $pids.Contains([int]$p.Id)) { continue }
+        $exePath = $null
+        $company = $null
+        try { $exePath = $p.Path } catch { $exePath = $null }
+        if ($exePath) {
+          if ($companyCache.ContainsKey($exePath)) {
+            $company = $companyCache[$exePath]
+          } else {
+            try {
+              $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
+              if ($ver -and $ver.CompanyName) { $company = [string]$ver.CompanyName.Trim() }
+            } catch {}
+            $companyCache[$exePath] = $company
+          }
+        }
+        $procs += [PSCustomObject]@{
+          pid = [int]$p.Id
+          name = [string]$p.ProcessName
+          path = $exePath
+          company = $company
+        }
+      }
+    }
+
+    [PSCustomObject]@{
+      tcp = $tcp
+      udp = $udp
+      processes = $procs
+    } | ConvertTo-Json -Depth 4 -Compress
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 12_000 });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      error: res.error || 'Failed to inspect active Windows TCP/UDP ports and sockets.',
+    };
+  }
+
+  const rawTcp = Array.isArray(res.data.tcp) ? res.data.tcp : res.data.tcp ? [res.data.tcp] : [];
+  const rawUdp = Array.isArray(res.data.udp) ? res.data.udp : res.data.udp ? [res.data.udp] : [];
+  const rawProcs = Array.isArray(res.data.processes)
+    ? res.data.processes
+    : res.data.processes
+      ? [res.data.processes]
+      : [];
+
+  const normalized = normalizeActiveSocketsSnapshot(rawTcp, rawUdp, rawProcs);
+  return {
+    ok: true,
+    scannedAt: new Date().toISOString(),
+    isAdmin,
+    ...normalized,
+  };
+}
