@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
 ### Added
 - **Active Ports & Sockets Inspector** (`DiagnosticsView`, `server/lib/diagnostics.mjs`, `server/index.mjs`): Added a read-only **Ports & Sockets** sub-tab (`GET /api/diagnostics/sockets`) powered by native `Get-NetTCPConnection` and `Get-NetUDPEndpoint` joined with process PID, executable path, publisher, and well-known service port hints (`SSH`, `HTTP/HTTPS`, `SMB`, `RDP`, `PostgreSQL`, `Vite`, `RigPulse`, etc.), with scope classification (`All Interfaces`, `External`, `LAN / Local`, `Localhost`), `Listening` / `Established` / `External` / `0.0.0.0` / `UDP` filter pills, a `User Apps Only` toggle, live search, and one-click copy.
 - **Read-Only Disk Space Explorer** (`CleanerView`, `server/lib/storage-analyzer.mjs`, `server/index.mjs`): Added a **Disk Space Explorer** sub-tab (`GET /api/storage/overview`, `GET /api/storage/analyze`, `POST /api/storage/open-explorer`) with fixed-drive usage cards, quick-jump folder shortcuts (`User Profile`, `Downloads`, `AppData\Local`, `AppData\Roaming`, `Program Files`, `ProgramData`, `Windows.old`), instant system/virtual-disk space hog detection (`pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, WSL2/Docker `.vhdx`), fair-share round-robin bounded folder drill-down that strictly skips symlinks/junctions, cancellable scans, largest-files indexing, and read-only **Open in Explorer** actions.
@@ -91,7 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...v1.1.0
 [1.0.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.2...v1.0.3

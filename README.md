@@ -51,8 +51,8 @@ See [SECURITY.md](./SECURITY.md) for the full security model.
 
 ### Option A — One-Click Release (Zero Prerequisites)
 Download the latest release from **GitHub Releases** (no Node.js or Git required):
-- **Windows Installer:** `DGC_RigPulse-v1.2.0-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
-- **Portable ZIP:** `DGC_RigPulse-v1.2.0-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
+- **Windows Installer:** `DGC_RigPulse-v1.3.0-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
+- **Portable ZIP:** `DGC_RigPulse-v1.3.0-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
 - Verify downloads against `SHA256SUMS.txt` and/or GitHub Build Provenance Attestations (`gh attestation verify <file> --repo dg8-cyber/DGC_RigPulse`).
 
 > **Note on Windows SmartScreen & Build Provenance:** Official releases are compiled exclusively on GitHub-hosted runners and published with `SHA256SUMS.txt` plus cryptographically signed **GitHub Build Provenance Attestations (SLSA)** (see [Build Provenance & Code Signing Policy](docs/CODE_SIGNING.md)). Because release binaries do not yet carry a Windows Authenticode certificate, Windows SmartScreen may show an "Unknown publisher" prompt on first run. You can verify the release provenance with `gh attestation verify` or inspect the source and build locally in ~10 seconds using Option C below.
