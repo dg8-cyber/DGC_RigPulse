@@ -1,6 +1,6 @@
 {
   "name": "dgc-rigpulse",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "license": "MIT",
   "author": "DGC_RigPulse Contributors",
   "homepage": "https://github.com/dg8-cyber/DGC_RigPulse#readme",
@@ -12,7 +12,7 @@
     "url": "https://github.com/dg8-cyber/DGC_RigPulse/issues"
   },
   "type": "module",
-  "description": "Transparent, zero-bloat Windows performance optimizer, hardware inspector, dry-run deep cleaner, and official driver health studio.",
+  "description": "Transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, PC security center, and official driver health studio.",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -22,6 +22,7 @@
     "optimizer",
     "telemetry",
     "hardware",
+    "security",
     "drivers",
     "winget",
     "cleaner"

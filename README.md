@@ -1,6 +1,6 @@
 # DGC_RigPulse
 
-**A transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, and official driver/runtime health studio.**
+**A transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, PC security center, and official driver/runtime health studio.**
 
 Built as a fast local web dashboard + tiny native Windows launcher (`DGC_RigPulse.exe`, ~42 KB) with zero background bloat, zero Ring-0 kernel drivers (anti-cheat safe), zero telemetry, built-in SHA-256 verified self-updates, and zero snake oil.
 
@@ -13,6 +13,9 @@ Built as a fast local web dashboard + tiny native Windows launcher (`DGC_RigPuls
 
 ### Telemetry Overview — Alabaster Light
 ![DGC_RigPulse Telemetry Overview in Alabaster Light](docs/screenshots/overview-light.png)
+
+### PC Security Center — Checkup, Scans & Privacy
+![DGC_RigPulse PC Security Center](docs/screenshots/security-center.png)
 
 ### Safe Windows Optimizer & Profiles
 ![DGC_RigPulse Safe Windows Optimizer and Profiles](docs/screenshots/optimizer-profiles.png)
@@ -32,7 +35,7 @@ Built as a fast local web dashboard + tiny native Windows launcher (`DGC_RigPuls
 - **System Integrity, Network/DNS, Active Ports & Crash Diagnostics** — Allowlisted Windows **DISM & SFC** read-only checks and guided repairs (`CheckHealth`, `ScanHealth`, `sfc /verifyonly`, `RestoreHealth`, `sfc /scannow`) with pending-reboot detection and clean UTF-16/progress-stripped logs, live LAN gateway & public DNS latency/jitter probes, system DNS resolution benchmarks, Windows TCP/IP global stack inspection, safe DNS Flush / Winsock Reset actions, a live **Active Ports & Sockets Inspector** (TCP/UDP endpoints mapped to PID, process, publisher, service hints, and exposure scope with `User Apps Only` filtering), and a read-only **Windows Crash & Reliability Inspector** (BSOD/Kernel-Power `41`/`1001`/`6008`, locale-invariant App Crash/Hang `1000`/`1002`, GPU TDR `4101`, Disk/NVMe & WHEA hardware events, and recent minidump metadata).
 - **Official Driver & Runtime Health Center** — Multi-class signed PnP driver audit (recognizes Microsoft `2006-06-21` OS Inbox drivers cleanly without false "20y+ aging" warnings), one-click `pnputil` third-party driver backup, official Microsoft Windows Update (WHQL) scanner, Winget upgrade/install/uninstall manager with live output logs (and graceful App Installer prompt on older Windows 10), and auto-detected official vendor links.
 - **Safety, Updates, Rollback & Health Report Center** — Clear Standard vs. Administrator elevation status, one-click Windows System Restore Point creator, persistent HMAC-authenticated local `%LOCALAPPDATA%\DGC_RigPulse\audit-log.json` rollback history (or `.\data\audit-log.json` in portable mode) with **Batch Revert All**, a **Sanitized System Health Report Exporter** (Markdown or JSON with privacy redaction enabled by default), and a built-in **GitHub Releases Auto-Updater** with mandatory `SHA256SUMS.txt` and Windows Authenticode signature checks (supports both Windows Installer and Portable ZIP upgrades while preserving user data, with an opt-out toggle for offline/air-gapped use).
-- **Full-Bleed Ultrawide Studio UI** — Adapts edge-to-edge from laptops to `4K` and ultrawide monitors with Light (`Alabaster Light`) and Dark (`Charcoal Dark`) themes plus `F11` fullscreen mode.
+- **Full-Bleed Ultrawide Studio UI** — Adapts edge-to-edge from laptops to `4K` and ultrawide monitors with Light (`Alabaster Light`) and Dark (`Charcoal Dark`) themes plus one-click fullscreen mode.
 
 ---
 
@@ -52,8 +55,8 @@ See [SECURITY.md](./SECURITY.md) for the full security model.
 
 ### Option A — One-Click Release (Zero Prerequisites)
 Download the latest release from **GitHub Releases** (no Node.js or Git required):
-- **Windows Installer:** `DGC_RigPulse-v1.3.0-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
-- **Portable ZIP:** `DGC_RigPulse-v1.3.0-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
+- **Windows Installer:** `DGC_RigPulse-v1.4.0-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
+- **Portable ZIP:** `DGC_RigPulse-v1.4.0-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`)
 - Verify downloads against `SHA256SUMS.txt` and/or GitHub Build Provenance Attestations (`gh attestation verify <file> --repo dg8-cyber/DGC_RigPulse`).
 
 > **Note on Windows SmartScreen & Build Provenance:** Official releases are compiled exclusively on GitHub-hosted runners and published with `SHA256SUMS.txt` plus cryptographically signed **GitHub Build Provenance Attestations (SLSA)** (see [Build Provenance & Code Signing Policy](docs/CODE_SIGNING.md)). Because release binaries do not yet carry a Windows Authenticode certificate, Windows SmartScreen may show an "Unknown publisher" prompt on first run. You can verify the release provenance with `gh attestation verify` or inspect the source and build locally in ~10 seconds using Option C below.

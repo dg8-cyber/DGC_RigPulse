@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
 ### Added
 - **PC Security Center — Security Checkup** (`SecurityView`, `server/lib/security.mjs`, `server/index.mjs`): Added a dedicated, plain-English **Security** view featuring a one-glance protection scorecard (`GET /api/security/checkup`) inspecting Windows Defender & Real-Time Protection (with `SecurityCenter2` third-party antivirus awareness so active third-party AV never causes false alarms), Windows Firewall (Domain/Private/Public + third-party firewall detection), BitLocker / Device Encryption (with non-Admin `Shell.Application` fallback), Hardware Security (Secure Boot, TPM 2.0, Core Isolation / Memory Integrity), Admin Permission Prompts (UAC), and Remote Access / legacy SMBv1 exposure — each with clear **Protected / Attention / Off** badges and allowlisted one-click native Windows Settings shortcuts (`POST /api/security/open-setting`).
 - **Hidden Antivirus Exclusions Audit** (`SecurityView`, `server/lib/security.mjs`, `server/lib/optimizer.mjs`): Added an **Antivirus Exclusions** sub-tab (`GET /api/security/exclusions`, `POST /api/security/exclusions/remove`) that inspects Windows Defender folder, file-extension, process, and IP exclusions, filters out non-Admin `N/A:` sentinels, flags risky broad exclusions (`C:\`, `Downloads`, `AppData`, `Temp`, `.exe`/`.ps1`, `powershell.exe`, `cmd.exe`, wildcards) in plain English, and supports two-step Admin removal logged as a one-click reversible entry in **Safety & Updates → Rollback Center** (intentionally excluded from bulk Revert All so undo never accidentally re-opens removed malware exclusions).
@@ -17,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Verified vs. Unsigned App Badges** (`OptimizerView`, `OverviewView`, `server/lib/optimizer.mjs`, `server/lib/telemetry-worker.ps1`, `server/lib/telemetry.mjs`): Added native Windows Authenticode signature checks (`Get-AuthenticodeSignature`, cached per path for zero tick lag) surfacing **Verified** publisher shields, **Unsigned** warnings, and **Invalid Signature** alerts across Startup Apps (with an **Unsigned** filter pill) and Process Radar.
 
 ### Changed
-- **Plain-English UX & Contrast Polish Across All Views** (`Sidebar`, `OverviewView`, `HardwareView`, `CleanerView`, `OptimizerView`, `DiagnosticsView`, `DriversView`, `SafetyView`, `SecurityView`, `src/index.css`): Simplified technical jargon into everyday plain English across navigation, headings, banners, and empty/error states, removed keyboard-shortcut hints for pure click-driven UX, and tightened WCAG AA contrast tokens (`--accent-emerald-strong`, `--accent-amber-strong`, `--accent-coral-strong`) across Light and Dark modes.
+- **Plain-English UX & Contrast Polish Across All Views** (`Sidebar`, `OverviewView`, `HardwareView`, `CleanerView`, `OptimizerView`, `DiagnosticsView`, `DriversView`, `SafetyView`, `SecurityView`, `src/index.css`): Simplified technical jargon into everyday plain English across navigation, headings, banners, and empty/error states, added a one-click **Security Checkup** shortcut to the Overview hero alongside **Find Junk Files** and **Check Drivers & Apps**, removed keyboard-shortcut hints for pure click-driven UX, and tightened WCAG AA contrast tokens (`--accent-emerald-strong`, `--accent-amber-strong`, `--accent-coral-strong`) across Light and Dark modes.
+- **Refreshed Screenshots & Package Metadata**: Updated sanitized Light, Dark, Optimizer, and Safety screenshots in `docs/screenshots/`, added a PC Security Center preview to `README.md`, and refreshed Scoop/Winget package descriptions.
 
 ## [1.3.0] - 2026-12-21
 
@@ -105,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.0.3...v1.1.0
