@@ -13,6 +13,7 @@ import {
   Network,
   RefreshCw,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet } from '../lib/api';
@@ -73,7 +74,9 @@ function buildSpecSheet(hw: HardwareInventory): string {
     .join('\n');
 
   const dimmSuffix =
-    hw.memory.modules.length > 0 ? ` (${hw.memory.modules.length} DIMMs)` : '';
+    hw.memory.modules.length > 0
+      ? ` (${hw.memory.modules.length} stick${hw.memory.modules.length === 1 ? '' : 's'})`
+      : '';
   const batteryLines = (hw.batteries ?? [])
     .map((b) => {
       const bits: string[] = [];
@@ -107,6 +110,7 @@ export function HardwareView() {
     | { status: 'ready'; data: HardwareInventory }
   >({ status: 'loading' });
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [showMac, setShowMac] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
@@ -151,6 +155,7 @@ export function HardwareView() {
     try {
       await navigator.clipboard.writeText(buildSpecSheet(state.data));
       if (!mountedRef.current) return;
+      setCopyError(null);
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -160,7 +165,9 @@ export function HardwareView() {
         if (mountedRef.current) setCopied(false);
       }, 2000);
     } catch {
-      // ignore clipboard errors
+      if (!mountedRef.current) return;
+      setCopied(false);
+      setCopyError('Could not copy PC specs to the clipboard. Your browser may have blocked clipboard access.');
     }
   }
 
@@ -173,8 +180,8 @@ export function HardwareView() {
             Hardware Specifications
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            Deep WMI/CIM and 64-bit display registry inventory covering silicon, VRAM, NVMe/SSD
-            SMART health, DIMM timings, firmware security, and network adapters.
+            A complete overview of your PC components, drive health, memory sticks, battery life,
+            and network adapters.
           </p>
         </div>
 
@@ -183,10 +190,10 @@ export function HardwareView() {
             type="button"
             disabled={state.status !== 'ready'}
             onClick={() => void handleCopySpecs()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-strong px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:bg-emerald-accent dark:text-anchor"
           >
             {copied ? <Check size={14} /> : <Copy size={14} />}
-            {copied ? 'Specs Copied' : 'Copy Specs (Markdown)'}
+            {copied ? 'Copied Specs' : 'Copy PC Specs'}
           </button>
           <button
             type="button"
@@ -200,13 +207,38 @@ export function HardwareView() {
         </div>
       </section>
 
+      {copyError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-2.5 text-sm font-medium text-coral-accent"
+        >
+          <span>{copyError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            onClick={() => setCopyError(null)}
+            className="shrink-0 rounded-md p-1 opacity-75 transition-opacity hover:opacity-100"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {state.status === 'loading' ? (
         <section className="surface-card-crafted rounded-[20px] p-12 text-center text-sm text-ink-muted">
-          Reading CPU caches, 64-bit GPU VRAM, DIMM slots, physical drives, and firmware...
+          Reading processor, graphics, memory, drives, and network details...
         </section>
       ) : state.status === 'error' ? (
-        <section className="surface-card-crafted rounded-[20px] p-12 text-center text-sm text-coral-accent">
-          {state.error}
+        <section className="surface-card-crafted flex flex-col items-center gap-3 rounded-[20px] p-12 text-center">
+          <div className="text-sm font-medium text-coral-accent">{state.error}</div>
+          <button
+            type="button"
+            onClick={() => void loadHardware(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
+          >
+            <RefreshCw size={13} />
+            Retry
+          </button>
         </section>
       ) : (
         <>
@@ -230,7 +262,7 @@ export function HardwareView() {
                     <Cpu size={14} />
                     Processor
                   </span>
-                  <span className="rounded-md bg-emerald-accent px-2.5 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
+                  <span className="rounded-md bg-emerald-strong px-2.5 py-0.5 text-[11px] font-semibold text-white dark:bg-emerald-accent dark:text-anchor">
                     {state.data.cpu.socket}
                   </span>
                 </div>
@@ -240,7 +272,7 @@ export function HardwareView() {
                 </h2>
               </div>
 
-              <div className="mt-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 2xl:gap-3">
+              <div className="mt-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 2xl:grid-cols-5 2xl:gap-3">
                 <div className="rounded-xl bg-anchor-subtle p-2.5 2xl:p-3">
                   <div className="text-[11px] text-on-anchor-muted">Cores / Threads</div>
                   <div className="mt-1 whitespace-nowrap font-mono text-[13px] font-bold text-on-anchor numeric-table 2xl:text-sm">
@@ -325,8 +357,8 @@ export function HardwareView() {
                           className={cn(
                             'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                             state.data.motherboard.secureBoot
-                              ? 'bg-emerald-accent text-white dark:text-anchor'
-                              : 'bg-amber-accent text-white dark:text-anchor'
+                              ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                              : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                           )}
                         >
                           Secure Boot {state.data.motherboard.secureBoot ? 'On' : 'Off'}
@@ -337,7 +369,7 @@ export function HardwareView() {
                         className={cn(
                           'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                           state.data.motherboard.tpmReady
-                            ? 'bg-emerald-accent text-white dark:text-anchor'
+                            ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                             : 'border border-border bg-card text-ink-secondary'
                         )}
                       >
@@ -345,7 +377,7 @@ export function HardwareView() {
                       </span>
                     )}
                     {state.data.motherboard.tpmPresent === false && (
-                      <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                      <span className="rounded-md bg-amber-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-amber-accent dark:text-anchor">
                         TPM Not Detected
                       </span>
                     )}
@@ -370,49 +402,55 @@ export function HardwareView() {
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-              {state.data.gpus.map((gpu, idx) => (
-                <div
-                  key={`${gpu.name}-${idx}`}
-                  className="rounded-2xl border border-border bg-elevated p-4"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="font-display text-sm font-bold text-ink">{gpu.name}</div>
-                    <span className="shrink-0 rounded-md bg-emerald-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-white numeric-table dark:text-anchor">
-                      {gpu.vramBytes > 0 ? `${formatBytes(gpu.vramBytes, 0)} VRAM` : 'Shared VRAM'}
-                    </span>
+            {state.data.gpus.length === 0 ? (
+              <div className="rounded-xl border border-border bg-elevated px-4 py-6 text-center text-xs text-ink-muted">
+                None detected
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+                {state.data.gpus.map((gpu, idx) => (
+                  <div
+                    key={`${gpu.name}-${idx}`}
+                    className="rounded-2xl border border-border bg-elevated p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-display text-sm font-bold text-ink">{gpu.name}</div>
+                      <span className="shrink-0 rounded-md bg-emerald-strong px-2 py-0.5 font-mono text-[11px] font-semibold text-white numeric-table dark:bg-emerald-accent dark:text-anchor">
+                        {gpu.vramBytes > 0 ? `${formatBytes(gpu.vramBytes, 0)} VRAM` : 'Shared VRAM'}
+                      </span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+                      <div>
+                        <div className="text-ink-muted">Driver Version</div>
+                        <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
+                          {gpu.driverVersion || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-ink-muted">Driver Date</div>
+                        <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
+                          {gpu.driverDate || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-ink-muted">Active Display</div>
+                        <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
+                          {gpu.resolution
+                            ? `${gpu.resolution}${gpu.refreshRateHz ? ` @ ${gpu.refreshRateHz} Hz` : ''}`
+                            : 'No active monitor'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-ink-muted">Vendor</div>
+                        <div className="mt-0.5 truncate font-medium text-ink">
+                          {gpu.vendor || '—'}
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
-                    <div>
-                      <div className="text-ink-muted">Driver Version</div>
-                      <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
-                        {gpu.driverVersion || '—'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-ink-muted">Driver Date</div>
-                      <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
-                        {gpu.driverDate || '—'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-ink-muted">Active Display</div>
-                      <div className="mt-0.5 font-mono font-medium text-ink numeric-table">
-                        {gpu.resolution
-                          ? `${gpu.resolution}${gpu.refreshRateHz ? ` @ ${gpu.refreshRateHz} Hz` : ''}`
-                          : 'No active monitor'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-ink-muted">Vendor</div>
-                      <div className="mt-0.5 truncate font-medium text-ink">
-                        {gpu.vendor || '—'}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Physical Storage & SMART Health */}
@@ -421,29 +459,31 @@ export function HardwareView() {
               <div className="flex items-center gap-2">
                 <HardDrive size={16} className="text-ink-muted" />
                 <h2 className="font-display text-base font-bold text-ink">
-                  Physical Drives &amp; SMART Health ({state.data.storage.length})
+                  Physical Drives &amp; Health ({state.data.storage.length})
                 </h2>
               </div>
-              <span className="font-mono text-xs text-ink-muted numeric-table">
-                Windows StorageReliabilityCounter · Zero Ring-0
-              </span>
+              <span className="text-xs text-ink-muted">Built-in Windows drive health</span>
             </div>
 
             {state.data.storage.some((d) => d.smart?.status === 'requires-admin') && (
               <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-amber-accent/30 bg-elevated px-3.5 py-2.5 text-xs text-ink-secondary">
-                <ShieldAlert size={15} className="shrink-0 text-amber-accent" />
+                <ShieldAlert size={15} className="shrink-0 text-amber-strong dark:text-amber-accent" />
                 <span>
-                  SMART temperature, wear, power-on hours, and error counters require Administrator
-                  mode. Launch via{' '}
+                  Run{' '}
                   <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-ink">
                     DGC_RigPulse.exe
                   </code>{' '}
-                  to unlock live drive reliability telemetry.
+                  as Administrator to unlock live drive temperature, wear, and error counters.
                 </span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+            {state.data.storage.length === 0 ? (
+              <div className="rounded-xl border border-border bg-elevated px-4 py-6 text-center text-xs text-ink-muted">
+                None detected
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
               {state.data.storage.map((d, idx) => {
                 const smart = d.smart;
                 const poh = formatPowerOnHours(smart?.powerOnHours ?? null);
@@ -454,10 +494,10 @@ export function HardwareView() {
                     : null;
                 const healthBadgeClass =
                   d.healthStatus === 'Healthy'
-                    ? 'bg-emerald-accent text-white dark:text-anchor'
+                    ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                     : d.healthStatus === 'Unhealthy'
                       ? 'bg-coral-accent text-white'
-                      : 'bg-amber-accent text-white dark:text-anchor';
+                      : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor';
                 const wearBarClass =
                   smart?.wearStatus === 'critical'
                     ? 'bg-coral-accent'
@@ -468,7 +508,7 @@ export function HardwareView() {
                   smart?.thermalStatus === 'hot'
                     ? 'text-coral-accent'
                     : smart?.thermalStatus === 'warm'
-                      ? 'text-amber-accent'
+                      ? 'text-amber-strong dark:text-amber-accent'
                       : 'text-ink';
                 const tempSubLabel =
                   smart?.thermalStatus === 'hot'
@@ -567,7 +607,7 @@ export function HardwareView() {
                                   uncorrected !== null && uncorrected > 0
                                     ? 'text-coral-accent'
                                     : uncorrected === 0
-                                      ? 'text-emerald-accent'
+                                      ? 'text-emerald-strong dark:text-emerald-accent'
                                       : 'text-ink'
                                 )}
                               >
@@ -578,12 +618,12 @@ export function HardwareView() {
                                     : '—'}
                               </div>
                               {(uncorrected !== null || totalErrors !== null) && (
-                                <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                                <div className="mt-0.5 text-[10px] text-ink-muted">
                                   {uncorrected !== null
                                     ? uncorrected === 0
                                       ? 'Clean'
-                                      : 'Uncorrected'
-                                    : 'Total R/W'}
+                                      : 'Unfixable errors'
+                                    : 'Read/write errors'}
                                 </div>
                               )}
                             </div>
@@ -610,14 +650,15 @@ export function HardwareView() {
 
                       {smart?.status === 'unavailable' && (
                         <div className="mt-3 rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-ink-muted">
-                          SMART reliability counters are not exposed by this drive controller.
+                          Detailed drive health counters are not reported by this drive.
                         </div>
                       )}
                     </div>
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
           </section>
 
           {/* Laptop Battery Health (Auto-hidden on desktops without a battery) */}
@@ -630,9 +671,7 @@ export function HardwareView() {
                     Battery Health &amp; Power ({state.data.batteries.length})
                   </h2>
                 </div>
-                <span className="font-mono text-xs text-ink-muted numeric-table">
-                  WMI BatteryStaticData · Zero Ring-0
-                </span>
+                <span className="text-xs text-ink-muted">Built-in Windows battery report</span>
               </div>
 
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -644,10 +683,10 @@ export function HardwareView() {
                         ? 'bg-amber-accent'
                         : 'bg-emerald-accent';
                   const statusBadgeClass = bat.isCharging
-                    ? 'bg-emerald-accent text-white dark:text-anchor'
+                    ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                     : bat.isPluggedIn
                       ? 'bg-anchor text-on-anchor dark:bg-elevated dark:text-ink'
-                      : 'bg-amber-accent text-white dark:text-anchor';
+                      : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor';
 
                   return (
                     <div
@@ -713,27 +752,31 @@ export function HardwareView() {
                             </div>
                           )}
                         </div>
-                        <div className="rounded-xl border border-border bg-card px-2.5 py-2">
+                        <div
+                          title={
+                            bat.fullChargedCapacityMwh !== null
+                              ? `${bat.fullChargedCapacityMwh.toLocaleString()} mWh`
+                              : undefined
+                          }
+                          className="rounded-xl border border-border bg-card px-2.5 py-2"
+                        >
                           <div className="text-[10.5px] text-ink-muted">Full Charge</div>
                           <div className="mt-0.5 font-mono text-sm font-bold text-ink numeric-table">
                             {formatWh(bat.fullChargedCapacityMwh)}
                           </div>
-                          {bat.fullChargedCapacityMwh !== null && (
-                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted numeric-table">
-                              {bat.fullChargedCapacityMwh.toLocaleString()} mWh
-                            </div>
-                          )}
                         </div>
-                        <div className="rounded-xl border border-border bg-card px-2.5 py-2">
-                          <div className="text-[10.5px] text-ink-muted">Design Cap</div>
+                        <div
+                          title={
+                            bat.designCapacityMwh !== null
+                              ? `${bat.designCapacityMwh.toLocaleString()} mWh`
+                              : undefined
+                          }
+                          className="rounded-xl border border-border bg-card px-2.5 py-2"
+                        >
+                          <div className="text-[10.5px] text-ink-muted">Original Capacity</div>
                           <div className="mt-0.5 font-mono text-sm font-bold text-ink numeric-table">
                             {formatWh(bat.designCapacityMwh)}
                           </div>
-                          {bat.designCapacityMwh !== null && (
-                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted numeric-table">
-                              {bat.designCapacityMwh.toLocaleString()} mWh
-                            </div>
-                          )}
                         </div>
                         <div className="rounded-xl border border-border bg-card px-2.5 py-2">
                           <div className="text-[10.5px] text-ink-muted">Cycle Count</div>
@@ -766,28 +809,34 @@ export function HardwareView() {
                 </span>
               </div>
 
-              <div className="flex flex-col gap-3">
-                {state.data.memory.modules.map((m, idx) => (
-                  <div
-                    key={`${m.slot}-${idx}`}
-                    className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display font-bold text-ink">
-                        {m.slot || `Slot ${idx + 1}`}
-                      </span>
-                      <span className="font-mono font-semibold text-emerald-accent numeric-table">
-                        {formatBytes(m.capacityBytes, 0)} {m.typeLabel}
-                        {m.speedMhz ? ` · ${m.speedMhz} MT/s` : ''}
-                      </span>
+              {state.data.memory.modules.length === 0 ? (
+                <div className="rounded-xl border border-border bg-elevated px-4 py-6 text-center text-xs text-ink-muted">
+                  None detected
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {state.data.memory.modules.map((m, idx) => (
+                    <div
+                      key={`${m.slot}-${idx}`}
+                      className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display font-bold text-ink">
+                          {m.slot || `Slot ${idx + 1}`}
+                        </span>
+                        <span className="font-mono font-semibold text-emerald-strong numeric-table dark:text-emerald-accent">
+                          {formatBytes(m.capacityBytes, 0)} {m.typeLabel}
+                          {m.speedMhz ? ` · ${m.speedMhz} MT/s` : ''}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap justify-between gap-2 font-mono text-[11px] text-ink-muted">
+                        <span>{m.manufacturer || m.formFactorLabel}</span>
+                        {m.partNumber && <span>{m.partNumber}</span>}
+                      </div>
                     </div>
-                    <div className="mt-1.5 flex flex-wrap justify-between gap-2 font-mono text-[11px] text-ink-muted">
-                      <span>{m.manufacturer || m.formFactorLabel}</span>
-                      {m.partNumber && <span>{m.partNumber}</span>}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </article>
 
             {/* Physical Network Adapters */}
@@ -807,33 +856,39 @@ export function HardwareView() {
                 </button>
               </div>
 
-              <div className="flex flex-col gap-3">
-                {state.data.network.map((n, idx) => (
-                  <div
-                    key={`${n.name}-${idx}`}
-                    className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display font-bold text-ink">{n.name}</span>
-                      <span
-                        className={cn(
-                          'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
-                          n.status === 'Up'
-                            ? 'bg-emerald-accent text-white dark:text-anchor'
-                            : 'bg-sunken text-ink-secondary'
-                        )}
-                      >
-                        {n.status}
-                      </span>
+              {state.data.network.length === 0 ? (
+                <div className="rounded-xl border border-border bg-elevated px-4 py-6 text-center text-xs text-ink-muted">
+                  None detected
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {state.data.network.map((n, idx) => (
+                    <div
+                      key={`${n.name}-${idx}`}
+                      className="rounded-xl border border-border bg-elevated p-3.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display font-bold text-ink">{n.name}</span>
+                        <span
+                          className={cn(
+                            'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            n.status === 'Up'
+                              ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                              : 'bg-sunken text-ink-secondary'
+                          )}
+                        >
+                          {n.status}
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate text-ink-secondary">{n.description}</div>
+                      <div className="mt-1.5 flex justify-between font-mono text-[11px] text-ink-muted numeric-table">
+                        <span>{n.linkSpeed || '—'}</span>
+                        <span>{showMac ? n.mac || '—' : 'MAC hidden'}</span>
+                      </div>
                     </div>
-                    <div className="mt-1 truncate text-ink-secondary">{n.description}</div>
-                    <div className="mt-1.5 flex justify-between font-mono text-[11px] text-ink-muted numeric-table">
-                      <span>{n.linkSpeed || '—'}</span>
-                      <span>{showMac ? n.mac || '—' : 'MAC hidden'}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </article>
           </section>
         </>

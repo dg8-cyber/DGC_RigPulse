@@ -8,6 +8,7 @@ import {
 } from './optimizer.mjs';
 import { getIntegrityOverview, getNetworkDiagnostics } from './diagnostics.mjs';
 import { getDriverInventory } from './drivers.mjs';
+import { getDefenderExclusions, getSecurityCheckup } from './security.mjs';
 import { readAuditEntries } from './audit-store.mjs';
 import { getAppVersion } from './updater.mjs';
 
@@ -155,11 +156,63 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
       }
     : null;
 
+  const security = raw.security
+    ? {
+        checkup: raw.security.checkup
+          ? {
+              scorePct:
+                typeof raw.security.checkup.scorePct === 'number'
+                  ? raw.security.checkup.scorePct
+                  : null,
+              overallStatus: raw.security.checkup.overallStatus || 'unknown',
+              verdict: redact
+                ? redactFreeformText(raw.security.checkup.verdict || '', raw.system?.hostname)
+                : raw.security.checkup.verdict || '',
+              protectedCount: Number(raw.security.checkup.protectedCount) || 0,
+              attentionCount: Number(raw.security.checkup.attentionCount) || 0,
+              offCount: Number(raw.security.checkup.offCount) || 0,
+              unknownCount: Number(raw.security.checkup.unknownCount) || 0,
+              checks: (Array.isArray(raw.security.checkup.checks)
+                ? raw.security.checkup.checks
+                : []
+              ).map((c) => ({
+                id: c.id,
+                title: c.title,
+                status: c.status,
+                headline: redact
+                  ? redactFreeformText(c.headline || '', raw.system?.hostname)
+                  : c.headline || '',
+              })),
+            }
+          : null,
+        exclusions: raw.security.exclusions
+          ? {
+              requiresAdmin: Boolean(raw.security.exclusions.requiresAdmin),
+              totalCount: Number(raw.security.exclusions.totalCount) || 0,
+              highRiskCount: Number(raw.security.exclusions.highRiskCount) || 0,
+              reviewCount: Number(raw.security.exclusions.reviewCount) || 0,
+              highRiskItems: (Array.isArray(raw.security.exclusions.highRiskItems)
+                ? raw.security.exclusions.highRiskItems
+                : []
+              ).map((item) => ({
+                type: item.type,
+                value: redact
+                  ? item.type === 'ip'
+                    ? '[REDACTED-IP]'
+                    : redactFreeformText(String(item.value || ''), raw.system?.hostname)
+                  : String(item.value || ''),
+              })),
+            }
+          : null,
+      }
+    : null;
+
   return {
     system,
     telemetry: raw.telemetry || null,
     hardware,
     optimizer,
+    security,
     integrity,
     network,
     drivers,
@@ -283,6 +336,38 @@ export function formatHealthReportMarkdown(report) {
     lines.push('');
   }
 
+  if (report.security) {
+    lines.push(`## PC Security Summary`);
+    if (report.security.checkup) {
+      const sc = report.security.checkup;
+      const counts = [`Protected: ${sc.protectedCount}`, `Attention: ${sc.attentionCount}`, `Off: ${sc.offCount}`];
+      if (sc.unknownCount > 0) counts.push(`Unverified: ${sc.unknownCount}`);
+      lines.push(
+        `- **Security Score:** ${sc.scorePct !== null ? `${sc.scorePct}%` : 'Unknown'} (${sc.overallStatus}) — ${counts.join(', ')}`
+      );
+      if (sc.verdict) {
+        lines.push(`- **Verdict:** ${sc.verdict}`);
+      }
+      for (const c of sc.checks || []) {
+        lines.push(`- **${c.title}:** [${c.status}] ${c.headline}`);
+      }
+    }
+    if (report.security.exclusions) {
+      const ex = report.security.exclusions;
+      if (ex.requiresAdmin) {
+        lines.push(`- **Windows Defender Exclusions:** Administrator permission required to inspect`);
+      } else {
+        lines.push(
+          `- **Windows Defender Exclusions:** ${ex.totalCount} total (${ex.highRiskCount} high-risk, ${ex.reviewCount} to review)`
+        );
+        for (const item of (ex.highRiskItems || []).slice(0, 10)) {
+          lines.push(`  - High-risk ${item.type}: \`${item.value}\``);
+        }
+      }
+    }
+    lines.push('');
+  }
+
   if (report.integrity || report.network) {
     lines.push(`## System Integrity & Network`);
     if (report.integrity?.pendingReboot) {
@@ -344,6 +429,8 @@ export async function generateSystemHealthReport({
     plansRes,
     tweaksRes,
     startupRes,
+    securityCheckupRes,
+    securityExclusionsRes,
     integrityRes,
     networkRes,
     driversRes,
@@ -354,6 +441,8 @@ export async function generateSystemHealthReport({
     getPowerPlans(),
     getTweaksStatus(),
     getStartupItems(),
+    getSecurityCheckup(),
+    getDefenderExclusions(),
     getIntegrityOverview(),
     getNetworkDiagnostics(),
     getDriverInventory(),
@@ -366,6 +455,14 @@ export async function generateSystemHealthReport({
   const tweaksData = tweaksRes.status === 'fulfilled' && tweaksRes.value.ok ? tweaksRes.value : null;
   const startupItems =
     startupRes.status === 'fulfilled' && startupRes.value.ok ? startupRes.value.items : [];
+  const securityCheckupData =
+    securityCheckupRes.status === 'fulfilled' && securityCheckupRes.value?.ok
+      ? securityCheckupRes.value
+      : null;
+  const securityExclusionsData =
+    securityExclusionsRes.status === 'fulfilled' && securityExclusionsRes.value?.ok
+      ? securityExclusionsRes.value
+      : null;
   const integrityData = integrityRes.status === 'fulfilled' ? integrityRes.value : null;
   const networkData =
     networkRes.status === 'fulfilled' && networkRes.value.ok ? networkRes.value : null;
@@ -412,6 +509,40 @@ export async function generateSystemHealthReport({
       startupEnabledCount: startupItems.filter((i) => i.enabled).length,
       startupTotalCount: startupItems.length,
     },
+    security:
+      securityCheckupData || securityExclusionsData
+        ? {
+            checkup: securityCheckupData
+              ? {
+                  scorePct: securityCheckupData.summary?.scorePct ?? null,
+                  overallStatus: securityCheckupData.summary?.overallStatus || 'unknown',
+                  verdict: securityCheckupData.summary?.verdict || '',
+                  protectedCount: securityCheckupData.summary?.protectedCount ?? 0,
+                  attentionCount: securityCheckupData.summary?.attentionCount ?? 0,
+                  offCount: securityCheckupData.summary?.offCount ?? 0,
+                  unknownCount: securityCheckupData.summary?.unknownCount ?? 0,
+                  checks: (securityCheckupData.checks || []).map((c) => ({
+                    id: c.id,
+                    title: c.title,
+                    status: c.status,
+                    headline: c.headline,
+                  })),
+                }
+              : null,
+            exclusions: securityExclusionsData
+              ? {
+                  requiresAdmin: Boolean(securityExclusionsData.requiresAdmin),
+                  totalCount: securityExclusionsData.summary?.totalCount ?? 0,
+                  highRiskCount: securityExclusionsData.summary?.highRiskCount ?? 0,
+                  reviewCount: securityExclusionsData.summary?.reviewCount ?? 0,
+                  highRiskItems: (securityExclusionsData.exclusions || [])
+                    .filter((e) => e.risk === 'high')
+                    .slice(0, 15)
+                    .map((e) => ({ type: e.type, value: e.value })),
+                }
+              : null,
+          }
+        : null,
     integrity: integrityData
       ? {
           pendingReboot: integrityData.pendingReboot,

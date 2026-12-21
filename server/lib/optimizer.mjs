@@ -22,6 +22,7 @@ import {
   verifyAuditEntryIntegrity,
 } from './audit-store.mjs';
 import { setServiceStartupMode, toggleScheduledTask } from './background-audit.mjs';
+import { restoreDefenderExclusion } from './security.mjs';
 
 const GUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GUID_SEARCH_REGEX = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -1910,6 +1911,12 @@ export async function revertAuditAction(auditId) {
     typeof entry.before?.enabled === 'boolean'
   ) {
     result = await toggleScheduledTask(entry.before, { skipAudit: true });
+  } else if (
+    entry.action === 'remove-defender-exclusion' &&
+    entry.before?.type &&
+    entry.before?.value
+  ) {
+    result = await restoreDefenderExclusion(entry.before);
   } else {
     return { ok: false, error: 'No rollback handler for this action type.' };
   }
@@ -2281,6 +2288,17 @@ export async function applyOptimizerPreset(presetId, { hasBattery = false } = {}
   }
 }
 
+export function selectBulkRevertibleAuditEntries(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const skippedSecurityEntries = list.filter(
+    (e) => e && e.reversible && e.status !== 'reverted' && e.action === 'remove-defender-exclusion'
+  );
+  const revertible = list.filter(
+    (e) => e && e.reversible && e.status !== 'reverted' && e.action !== 'remove-defender-exclusion'
+  );
+  return { revertible, skippedSecurityEntries };
+}
+
 export async function revertAllAuditActions() {
   if (revertAllInFlight) {
     return { ok: false, error: 'A batch rollback is already in progress.' };
@@ -2288,13 +2306,14 @@ export async function revertAllAuditActions() {
   revertAllInFlight = true;
   try {
     const entries = await readAuditEntries();
-    const revertible = entries.filter((e) => e.reversible && e.status !== 'reverted');
+    const { revertible, skippedSecurityEntries } = selectBulkRevertibleAuditEntries(entries);
     if (revertible.length === 0) {
       return {
         ok: true,
         totalAttempted: 0,
         revertedCount: 0,
         failedCount: 0,
+        skippedSecurityCount: skippedSecurityEntries.length,
         revertedIds: [],
         failures: [],
       };
@@ -2322,6 +2341,7 @@ export async function revertAllAuditActions() {
       totalAttempted: revertible.length,
       revertedCount: revertedIds.length,
       failedCount: failures.length,
+      skippedSecurityCount: skippedSecurityEntries.length,
       revertedIds,
       failures,
     };

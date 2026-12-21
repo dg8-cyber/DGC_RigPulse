@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Terminal,
   Wrench,
+  X,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
@@ -56,14 +57,77 @@ function formatDuration(ms: number): string {
   return `${mins}m ${rem}s`;
 }
 
+const INTEGRITY_COPY: Record<string, { title: string; description: string }> = {
+  'dism-check': {
+    title: 'Quick Health Check',
+    description: 'Quickly checks whether Windows has already flagged any damaged system files.',
+  },
+  'dism-scan': {
+    title: 'Deep Component Check',
+    description: 'Runs a thorough check of Windows core files without making any changes.',
+  },
+  'sfc-verify': {
+    title: 'System File Check (Read-Only)',
+    description:
+      'Scans protected Windows files and reports problems without changing anything on your PC.',
+  },
+  'dism-restore': {
+    title: 'Step 1: Repair Windows Image',
+    description:
+      'Downloads healthy replacement files from Windows Update to repair damaged components. Run this before Step 2.',
+  },
+  'sfc-scan': {
+    title: 'Step 2: Repair System Files',
+    description:
+      'Replaces corrupted Windows system files using the healthy files checked in Step 1.',
+  },
+};
+
+const NETWORK_ACTION_COPY: Record<
+  string,
+  { title: string; description: string; buttonLabel: string }
+> = {
+  'flush-dns': {
+    title: 'Flush DNS Cache',
+    description:
+      'Clears saved website addresses right away so Windows looks up fresh ones.',
+    buttonLabel: 'Flush Cache',
+  },
+  'reset-winsock': {
+    title: 'Reset Network Settings',
+    description:
+      'Restores Windows network settings to default to fix broken VPNs, proxies, or stubborn connection errors (restart required).',
+    buttonLabel: 'Reset Network',
+  },
+};
+
+function getIntegrityCopy(action: IntegrityActionItem) {
+  return (
+    INTEGRITY_COPY[action.id] ?? {
+      title: action.title,
+      description: action.description,
+    }
+  );
+}
+
+function getNetworkActionCopy(action: NetworkActionMeta) {
+  return (
+    NETWORK_ACTION_COPY[action.id] ?? {
+      title: action.title,
+      description: action.description,
+      buttonLabel: 'Run Repair',
+    }
+  );
+}
+
 function healthPillClass(health: IntegrityRunResult['health']): string {
   switch (health) {
     case 'healthy':
     case 'repaired':
-      return 'bg-emerald-accent text-white dark:text-anchor';
+      return 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor';
     case 'repairable':
     case 'needs-reboot':
-      return 'bg-amber-accent text-white dark:text-anchor';
+      return 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor';
     case 'corrupted':
     case 'error':
       return 'bg-coral-accent text-white';
@@ -81,7 +145,7 @@ function healthLabel(health: IntegrityRunResult['health']): string {
     case 'repairable':
       return 'Repairable';
     case 'needs-reboot':
-      return 'Reboot Required';
+      return 'Restart Required';
     case 'corrupted':
       return 'Corruption Found';
     case 'error':
@@ -112,6 +176,11 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [socketQuery, setSocketQuery] = useState('');
   const [copiedSocketId, setCopiedSocketId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [integrityError, setIntegrityError] = useState<string | null>(null);
+  const [networkError, setNetworkError] = useState<string | null>(null);
+  const [expandedIntegrityTechIds, setExpandedIntegrityTechIds] = useState<Record<string, boolean>>({});
+  const [showAdvancedNet, setShowAdvancedNet] = useState(false);
+  const [showReliabilityTech, setShowReliabilityTech] = useState(false);
   const [runningIntegrityId, setRunningIntegrityId] = useState<string | null>(null);
   const [confirmRepairId, setConfirmRepairId] = useState<string | null>(null);
   const [selectedLog, setSelectedLog] = useState<IntegrityRunResult | null>(null);
@@ -159,6 +228,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         if (intResult.status === 'fulfilled') {
           const intRes = intResult.value;
           setIntegrity(intRes);
+          setIntegrityError(null);
           if (!localIntegrityPostActiveRef.current || syncIntegrity) {
             setRunningIntegrityId(intRes.runningJob?.actionId ?? null);
             integritySynced = true;
@@ -173,21 +243,24 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             setSelectedLog((prev) => prev ?? latest);
           }
         } else {
-          errors.push(
+          const msg =
             intResult.reason instanceof Error
               ? intResult.reason.message
-              : 'Failed to load OS integrity state.'
-          );
+              : 'Could not load Windows file repair status.';
+          setIntegrityError(msg);
+          errors.push(msg);
         }
 
         if (netResult.status === 'fulfilled') {
           setNetwork(netResult.value);
+          setNetworkError(null);
         } else {
-          errors.push(
+          const msg =
             netResult.reason instanceof Error
               ? netResult.reason.message
-              : 'Failed to load network diagnostics.'
-          );
+              : 'Could not load internet health details.';
+          setNetworkError(msg);
+          errors.push(msg);
         }
 
         if (errors.length > 0) {
@@ -224,7 +297,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
       const msg =
-        err instanceof Error ? err.message : 'Failed to inspect Windows crash & reliability logs.';
+        err instanceof Error ? err.message : 'Could not load Windows crash history.';
       setReliabilityError(msg);
       setBanner({ kind: 'err', text: msg });
     } finally {
@@ -253,7 +326,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
       const msg =
-        err instanceof Error ? err.message : 'Failed to inspect active Windows ports and sockets.';
+        err instanceof Error ? err.message : 'Could not load active app connections.';
       setSocketsError(msg);
       setBanner({ kind: 'err', text: msg });
     } finally {
@@ -264,10 +337,10 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (tab === 'reliability' && (!reliability || reliability.days !== reliabilityDays)) {
+    if (tab === 'reliability' && (!reliability || reliability.days !== reliabilityDays) && !reliabilityError && !reliabilityLoading) {
       void loadReliability(reliabilityDays);
     }
-  }, [tab, reliability, reliabilityDays, loadReliability]);
+  }, [tab, reliability, reliabilityDays, reliabilityError, reliabilityLoading, loadReliability]);
 
   useEffect(() => {
     if (tab === 'sockets' && !sockets && !socketsLoading && !socketsError) {
@@ -375,16 +448,17 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
       );
       if (!mountedRef.current) return;
       setSelectedLog(res.result);
+      const friendlyTitle = getIntegrityCopy(action).title;
       setBanner({
         kind: res.result.health === 'error' || res.result.health === 'corrupted' ? 'err' : 'ok',
-        text: `${res.result.title}: ${res.result.summary}`,
+        text: `${friendlyTitle}: ${res.result.summary}`,
       });
       integritySynced = await loadAll(undefined, true);
     } catch (err) {
       if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : `${action.title} failed.`,
+        text: err instanceof Error ? err.message : `${getIntegrityCopy(action).title} failed.`,
       });
     } finally {
       if (integrityPostTokenRef.current === token) {
@@ -406,13 +480,13 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
       if (!mountedRef.current) return;
       setProbe(res);
       if (res.pingError) {
-        setBanner({ kind: 'err', text: `Ping probe failed: ${res.pingError}` });
+        setBanner({ kind: 'err', text: `Connection test failed: ${res.pingError}` });
       }
     } catch (err) {
       if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Network latency & DNS probe failed.',
+        text: err instanceof Error ? err.message : 'Connection quality test failed.',
       });
     } finally {
       probingNetworkRef.current = false;
@@ -438,18 +512,19 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         output: string;
       }>('/api/diagnostics/network/action', { actionId: action.id });
       if (!mountedRef.current) return;
+      const friendlyTitle = getNetworkActionCopy(action).title;
       setBanner({
         kind: 'ok',
         text:
-          `${res.title} completed.` +
-          (res.rebootRequired ? ' Restart Windows to finalize the Winsock catalog reset.' : ''),
+          `${friendlyTitle} completed.` +
+          (res.rebootRequired ? ' Restart Windows to finish the network reset.' : ''),
       });
       await loadAll();
     } catch (err) {
       if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : `${action.title} failed.`,
+        text: err instanceof Error ? err.message : `${getNetworkActionCopy(action).title} failed.`,
       });
     } finally {
       netActionActiveRef.current = false;
@@ -596,15 +671,14 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </span>
             )}
             {integrity?.pendingReboot.rebootPending && (
-              <span className="rounded-md bg-amber-accent px-2.5 py-1 text-[11px] font-semibold text-white dark:text-anchor">
-                Pending Reboot Detected
+              <span className="rounded-md bg-amber-strong px-2.5 py-1 text-[11px] font-semibold text-white dark:bg-amber-accent dark:text-anchor">
+                Restart Pending
               </span>
             )}
           </div>
           <p className="mt-1 text-sm text-ink-secondary">
-            Official Windows component store &amp; system file verification (DISM / SFC), live
-            gateway/DNS/TCP diagnostics, active listening ports &amp; sockets, and local crash
-            reliability history.
+            Check and repair Windows system files, test your internet connection, inspect active
+            app connections, and review recent crashes.
           </p>
         </div>
 
@@ -622,7 +696,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             size={14}
             className={cn((loading || reliabilityLoading || socketsLoading) && 'animate-spin')}
           />
-          Refresh State
+          Refresh
         </button>
       </section>
 
@@ -630,13 +704,21 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         <div
           role="status"
           className={cn(
-            'rounded-xl border px-4 py-3 text-sm font-medium',
+            'flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
             banner.kind === 'ok'
               ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
               : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
           )}
         >
-          {banner.text}
+          <span>{banner.text}</span>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            onClick={() => setBanner(null)}
+            className="shrink-0 rounded-md p-1 opacity-75 transition-opacity hover:opacity-100"
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
 
@@ -653,7 +735,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           )}
         >
           <ShieldCheck size={14} />
-          OS Integrity (DISM &amp; SFC)
+          Windows File Repair
         </button>
         <button
           type="button"
@@ -666,7 +748,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           )}
         >
           <Network size={14} />
-          Network, DNS &amp; TCP
+          Internet Health
         </button>
         <button
           type="button"
@@ -679,7 +761,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           )}
         >
           <Radio size={14} />
-          Ports &amp; Sockets{sockets ? ` (${sockets.summary.totalSockets})` : ''}
+          App Connections{sockets ? ` (${sockets.summary.totalSockets})` : ''}
         </button>
         <button
           type="button"
@@ -692,68 +774,86 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           )}
         >
           <AlertOctagon size={14} />
-          Crash &amp; Reliability{reliability ? ` (${reliability.summary.totalEvents})` : ''}
+          Crash History{reliability ? ` (${reliability.summary.totalEvents})` : ''}
         </button>
       </div>
 
       {tab === 'integrity' ? (
         <div className="flex flex-col gap-6">
-          {/* Reboot & Servicing Status Strip */}
+          {integrityError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+            >
+              <span>
+                {integrity
+                  ? `Could not refresh Windows file repair status: ${integrityError}`
+                  : integrityError}
+              </span>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void loadAll()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-coral-accent/30 bg-card px-3 py-1 text-xs font-semibold text-coral-accent transition-colors hover:bg-coral-accent/10 disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={cn(loading && 'animate-spin')} />
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* Reboot & Access Status Strip */}
           {integrity && (
             <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="surface-card-crafted rounded-[20px] p-4">
-                <div className="text-xs font-medium text-ink-muted">CBS Component Servicing</div>
-                <div className="mt-1.5 flex items-center justify-between gap-2">
-                  <span className="font-display text-base font-bold text-ink">
-                    {integrity.pendingReboot.cbsPending ? 'Reboot Pending' : 'Clear'}
-                  </span>
+                <div className="text-xs font-medium text-ink-muted">Pending Windows Restart</div>
+                <div className="mt-1.5">
                   <span
                     className={cn(
-                      'rounded-md px-2 py-0.5 text-[11px] font-semibold',
-                      integrity.pendingReboot.cbsPending
-                        ? 'bg-amber-accent text-white dark:text-anchor'
-                        : 'bg-elevated text-ink-secondary'
+                      'font-display text-base font-bold',
+                      integrity.pendingReboot.cbsPending || integrity.pendingReboot.rebootPending
+                        ? 'text-amber-strong dark:text-amber-accent'
+                        : 'text-ink'
                     )}
                   >
-                    {integrity.pendingReboot.cbsPending ? 'Action Needed' : 'Ready'}
+                    {integrity.pendingReboot.cbsPending || integrity.pendingReboot.rebootPending
+                      ? 'Restart needed'
+                      : 'Clear'}
                   </span>
                 </div>
               </div>
 
               <div className="surface-card-crafted rounded-[20px] p-4">
                 <div className="text-xs font-medium text-ink-muted">Windows Update State</div>
-                <div className="mt-1.5 flex items-center justify-between gap-2">
-                  <span className="font-display text-base font-bold text-ink">
-                    {integrity.pendingReboot.windowsUpdatePending ? 'Restart Pending' : 'Up to Date'}
-                  </span>
+                <div className="mt-1.5">
                   <span
                     className={cn(
-                      'rounded-md px-2 py-0.5 text-[11px] font-semibold',
+                      'font-display text-base font-bold',
                       integrity.pendingReboot.windowsUpdatePending
-                        ? 'bg-amber-accent text-white dark:text-anchor'
-                        : 'bg-elevated text-ink-secondary'
+                        ? 'text-amber-strong dark:text-amber-accent'
+                        : 'text-ink'
                     )}
                   >
-                    {integrity.pendingReboot.windowsUpdatePending ? 'Pending' : 'Idle'}
+                    {integrity.pendingReboot.windowsUpdatePending ? 'Update waiting' : 'Up to date'}
                   </span>
                 </div>
               </div>
 
               <div className="surface-card-crafted rounded-[20px] p-4">
-                <div className="text-xs font-medium text-ink-muted">Execution Privilege</div>
+                <div className="text-xs font-medium text-ink-muted">App Access</div>
                 <div className="mt-1.5 flex items-center justify-between gap-2">
                   <span className="font-display text-base font-bold text-ink">
-                    {isAdmin ? 'Elevated Admin' : 'Standard User'}
+                    {isAdmin ? 'Administrator' : 'Standard User'}
                   </span>
                   <span
                     className={cn(
                       'rounded-md px-2 py-0.5 text-[11px] font-semibold',
                       isAdmin
-                        ? 'bg-emerald-accent text-white dark:text-anchor'
-                        : 'bg-amber-accent text-white dark:text-anchor'
+                        ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                        : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                     )}
                   >
-                    {isAdmin ? 'DISM / SFC Ready' : 'Admin Required'}
+                    {isAdmin ? 'Repairs Ready' : 'Admin Required'}
                   </span>
                 </div>
               </div>
@@ -764,18 +864,25 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldCheck size={16} className="text-emerald-accent" />
+                <ShieldCheck size={16} className="text-emerald-strong dark:text-emerald-accent" />
                 <h2 className="font-display text-base font-bold text-ink">
-                  Read-Only Integrity Checks
+                  Safe Health Checks
                 </h2>
               </div>
               <span className="text-xs text-ink-muted">
-                Inspects Windows health without altering system files
+                Checks Windows health without changing any files
               </span>
             </div>
 
+            {readOnlyActions.length === 0 && !loading && !integrityError ? (
+              <div className="surface-card-crafted rounded-[20px] p-6 text-center text-xs text-ink-muted">
+                No health checks available.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               {readOnlyActions.map((action) => {
+                const copy = getIntegrityCopy(action);
+                const techExpanded = Boolean(expandedIntegrityTechIds[action.id]);
                 const isRunning = runningIntegrityId === action.id;
                 const anotherRunning = Boolean(runningIntegrityId) && !isRunning;
                 const locked = action.requiresAdmin && !isAdmin;
@@ -787,7 +894,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="font-display text-[15px] font-bold text-ink">
-                          {action.title}
+                          {copy.title}
                         </h3>
                         <span className="shrink-0 rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary numeric-table">
                           {action.estimatedTime}
@@ -795,11 +902,29 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       </div>
 
                       <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
-                        {action.description}
+                        {copy.description}
                       </p>
 
-                      <div className="mt-3 truncate rounded-xl border border-border bg-elevated px-3 py-2 font-mono text-[11px] text-ink-muted">
-                        {action.commandPreview}
+                      <div className="mt-3">
+                        <button
+                          type="button"
+                          aria-expanded={techExpanded}
+                          onClick={() =>
+                            setExpandedIntegrityTechIds((prev) => ({
+                              ...prev,
+                              [action.id]: !prev[action.id],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink"
+                        >
+                          {techExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                          Technical details
+                        </button>
+                        {techExpanded && (
+                          <div className="mt-1.5 break-all rounded-xl border border-border bg-elevated px-3 py-2 font-mono text-[11px] text-ink-muted">
+                            {action.commandPreview}
+                          </div>
+                        )}
                       </div>
 
                       {action.lastResult && (
@@ -825,19 +950,19 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
 
                     <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
                       {locked ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-accent">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-strong dark:text-amber-accent">
                           <Lock size={13} />
                           Administrator required
                         </span>
                       ) : (
-                        <span className="text-[11px] font-medium text-ink-muted">Read-Only</span>
+                        <span className="text-[11px] font-medium text-ink-muted">Read-only</span>
                       )}
 
                       <button
                         type="button"
                         disabled={locked || isRunning || anotherRunning}
                         onClick={() => void handleRunIntegrity(action)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-strong px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                       >
                         <Play size={12} />
                         {isRunning ? 'Running...' : 'Run Check'}
@@ -847,24 +972,32 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 );
               })}
             </div>
+            )}
           </section>
 
           {/* Guided System Repair */}
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Wrench size={16} className="text-amber-accent" />
+                <Wrench size={16} className="text-amber-strong dark:text-amber-accent" />
                 <h2 className="font-display text-base font-bold text-ink">
-                  Guided Component &amp; System File Repair
+                  Guided System Repair
                 </h2>
               </div>
               <span className="text-xs text-ink-muted">
-                Recommended order: DISM RestoreHealth first, then SFC Scan &amp; Repair
+                Run Step 1 (Repair Windows Image) before Step 2 (Repair System Files).
               </span>
             </div>
 
+            {repairActions.length === 0 && !loading && !integrityError ? (
+              <div className="surface-card-crafted rounded-[20px] p-6 text-center text-xs text-ink-muted">
+                No repair actions available.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {repairActions.map((action) => {
+                const copy = getIntegrityCopy(action);
+                const techExpanded = Boolean(expandedIntegrityTechIds[action.id]);
                 const isRunning = runningIntegrityId === action.id;
                 const anotherRunning = Boolean(runningIntegrityId) && !isRunning;
                 const locked = action.requiresAdmin && !isAdmin;
@@ -877,10 +1010,10 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="font-display text-[15px] font-bold text-ink">
-                          {action.title}
+                          {copy.title}
                         </h3>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                          <span className="rounded-md bg-amber-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-amber-accent dark:text-anchor">
                             Repair
                           </span>
                           <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary numeric-table">
@@ -890,11 +1023,29 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       </div>
 
                       <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
-                        {action.description}
+                        {copy.description}
                       </p>
 
-                      <div className="mt-3 truncate rounded-xl border border-border bg-elevated px-3 py-2 font-mono text-[11px] text-ink-muted">
-                        {action.commandPreview}
+                      <div className="mt-3">
+                        <button
+                          type="button"
+                          aria-expanded={techExpanded}
+                          onClick={() =>
+                            setExpandedIntegrityTechIds((prev) => ({
+                              ...prev,
+                              [action.id]: !prev[action.id],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink"
+                        >
+                          {techExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                          Technical details
+                        </button>
+                        {techExpanded && (
+                          <div className="mt-1.5 break-all rounded-xl border border-border bg-elevated px-3 py-2 font-mono text-[11px] text-ink-muted">
+                            {action.commandPreview}
+                          </div>
+                        )}
                       </div>
 
                       {action.lastResult && (
@@ -920,12 +1071,12 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
                       {locked ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-accent">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-strong dark:text-amber-accent">
                           <Lock size={13} />
                           Administrator required
                         </span>
                       ) : confirming ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-accent">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-strong dark:text-amber-accent">
                           <ShieldAlert size={13} />
                           May take several minutes — confirm to start
                         </span>
@@ -952,7 +1103,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                           className={cn(
                             'inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-opacity hover:opacity-90 disabled:opacity-40',
                             confirming
-                              ? 'bg-amber-accent text-white dark:text-anchor'
+                              ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                               : 'border border-border bg-elevated text-ink hover:border-border-strong'
                           )}
                         >
@@ -969,6 +1120,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 );
               })}
             </div>
+            )}
           </section>
 
           {/* Diagnostic Output Console */}
@@ -976,9 +1128,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             <section className="surface-card-crafted rounded-[20px] p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <Terminal size={16} className="text-emerald-accent" />
+                  <Terminal size={16} className="text-emerald-strong dark:text-emerald-accent" />
                   <h2 className="font-display text-base font-bold text-ink">
-                    {selectedLog.title} Output
+                    {INTEGRITY_COPY[selectedLog.actionId]?.title ?? selectedLog.title} Output
                   </h2>
                   <span
                     className={cn(
@@ -1012,15 +1164,37 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           )}
         </div>
       ) : tab === 'network' ? (
-        /* Network, DNS & TCP Diagnostics Tab */
+        /* Internet Health Tab */
         <div className="flex flex-col gap-6">
+          {networkError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+            >
+              <span>
+                {network
+                  ? `Could not refresh internet health details: ${networkError}`
+                  : networkError}
+              </span>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void loadAll()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-coral-accent/30 bg-card px-3 py-1 text-xs font-semibold text-coral-accent transition-colors hover:bg-coral-accent/10 disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={cn(loading && 'animate-spin')} />
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Asymmetric Hero Anchor + 3 Live Probe KPI Cards */}
           <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <div className="surface-anchor-crafted flex flex-col justify-between gap-4 rounded-[20px] p-5 lg:col-span-5">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-on-anchor-muted">
-                    Primary Active Interface
+                    Active Connection
                   </span>
                   {primaryAdapter?.linkSpeed && (
                     <span className="rounded-md bg-anchor-subtle px-2 py-0.5 font-mono text-[11px] font-semibold text-on-anchor numeric-table">
@@ -1033,8 +1207,8 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 </div>
                 <div className="mt-1 truncate font-mono text-xs text-on-anchor-muted numeric-table">
                   {primaryAdapter?.ipv4
-                    ? `IPv4 ${primaryAdapter.ipv4}${primaryAdapter.gateway ? ` · GW ${primaryAdapter.gateway}` : ''}`
-                    : 'Waiting for IPv4 link'}
+                    ? `IPv4 ${primaryAdapter.ipv4}${primaryAdapter.gateway ? ` · Router ${primaryAdapter.gateway}` : ''}`
+                    : 'Waiting for network address'}
                 </div>
               </div>
 
@@ -1042,16 +1216,20 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 type="button"
                 disabled={probingNetwork}
                 onClick={() => void handleRunNetworkProbe()}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-accent px-4 py-2.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:text-anchor"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-strong px-4 py-2.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-emerald-accent dark:text-anchor"
               >
-                <Activity size={14} className={cn(probingNetwork && 'animate-pulse')} />
-                {probingNetwork ? 'Running Latency & DNS Probe...' : 'Run Latency & DNS Probe'}
+                {probingNetwork ? (
+                  <RefreshCw size={14} className="animate-spin" />
+                ) : (
+                  <Activity size={14} />
+                )}
+                {probingNetwork ? 'Testing Connection...' : 'Test Connection Quality'}
               </button>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:col-span-7">
               <div className="surface-card-crafted flex flex-col justify-between rounded-[20px] p-5">
-                <div className="text-xs font-medium text-ink-muted">LAN Gateway Ping</div>
+                <div className="text-xs font-medium text-ink-muted">Router Response</div>
                 <div className="mt-3 font-display text-3xl font-bold text-ink numeric-kpi">
                   {probe?.summary.gatewayMs !== null && probe?.summary.gatewayMs !== undefined
                     ? `${probe.summary.gatewayMs}`
@@ -1059,12 +1237,12 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   <span className="ml-1 font-sans text-sm font-medium text-ink-muted">ms</span>
                 </div>
                 <div className="mt-2 text-xs text-ink-secondary">
-                  {probe ? 'Local router hop avg' : 'Run probe to measure'}
+                  {probe ? 'Average reply from your router' : 'Run a test to measure'}
                 </div>
               </div>
 
               <div className="surface-card-crafted flex flex-col justify-between rounded-[20px] p-5">
-                <div className="text-xs font-medium text-ink-muted">Internet Latency Avg</div>
+                <div className="text-xs font-medium text-ink-muted">Internet Ping</div>
                 <div className="mt-3 font-display text-3xl font-bold text-ink numeric-kpi">
                   {probe?.summary.avgInternetMs !== null && probe?.summary.avgInternetMs !== undefined
                     ? `${probe.summary.avgInternetMs}`
@@ -1077,17 +1255,17 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </div>
 
               <div className="surface-card-crafted flex flex-col justify-between rounded-[20px] p-5">
-                <div className="text-xs font-medium text-ink-muted">DNS Resolver Speed</div>
+                <div className="text-xs font-medium text-ink-muted">Website Lookup Speed</div>
                 <div className="mt-3 font-display text-3xl font-bold text-ink numeric-kpi">
                   {probe?.summary.avgDnsMs !== null && probe?.summary.avgDnsMs !== undefined
                     ? `${probe.summary.avgDnsMs}`
                     : '—'}
                   <span className="ml-1 font-sans text-sm font-medium text-ink-muted">ms</span>
                 </div>
-                <div className="mt-2 font-mono text-xs text-ink-secondary numeric-table">
+                <div className="mt-2 text-xs text-ink-secondary numeric-table">
                   {network?.dnsCacheCount !== null && network?.dnsCacheCount !== undefined
-                    ? `${network.dnsCacheCount} cached DNS records`
-                    : 'System DNS resolver'}
+                    ? `${network.dnsCacheCount} saved lookups`
+                    : 'Default Windows lookup'}
                 </div>
               </div>
             </div>
@@ -1099,12 +1277,12 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               <div className="surface-card-crafted overflow-hidden rounded-[20px] p-5 lg:col-span-7">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Activity size={16} className="text-emerald-accent" />
+                    <Activity size={16} className="text-emerald-strong dark:text-emerald-accent" />
                     <h2 className="font-display text-base font-bold text-ink">
-                      ICMP Latency, Jitter &amp; Packet Loss
+                      Connection Quality (Ping &amp; Drops)
                     </h2>
                   </div>
-                  <span className="font-mono text-[11px] text-ink-muted">4 samples / target</span>
+                  <span className="font-mono text-[11px] text-ink-muted">4 checks / target</span>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -1115,7 +1293,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                         <th className="py-2 pr-3">Avg</th>
                         <th className="py-2 pr-3">Min / Max</th>
                         <th className="py-2 pr-3">Jitter</th>
-                        <th className="py-2 pr-3">Loss</th>
+                        <th className="py-2 pr-3">Drops</th>
                         <th className="py-2 text-right">Status</th>
                       </tr>
                     </thead>
@@ -1145,9 +1323,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                               className={cn(
                                 'inline-block rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                                 row.status === 'good'
-                                  ? 'bg-emerald-accent text-white dark:text-anchor'
+                                  ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                                   : row.status === 'degraded'
-                                    ? 'bg-amber-accent text-white dark:text-anchor'
+                                    ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                                     : 'bg-coral-accent text-white'
                               )}
                             >
@@ -1168,9 +1346,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               <div className="surface-card-crafted rounded-[20px] p-5 lg:col-span-5">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Globe size={16} className="text-emerald-accent" />
+                    <Globe size={16} className="text-emerald-strong dark:text-emerald-accent" />
                     <h2 className="font-display text-base font-bold text-ink">
-                      DNS Resolution Benchmark
+                      Website Lookup Speed
                     </h2>
                   </div>
                   <span className="font-mono text-[11px] text-ink-muted numeric-table">
@@ -1191,14 +1369,14 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                         <div className="mt-0.5 truncate font-mono text-[11px] text-ink-muted">
                           {item.ok
                             ? `${item.resolvedAddress ?? 'Resolved'} (${item.recordCount} record${item.recordCount === 1 ? '' : 's'})`
-                            : item.error || 'Resolution failed'}
+                            : item.error || 'Lookup failed'}
                         </div>
                       </div>
                       <span
                         className={cn(
                           'shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold numeric-table',
                           item.ok
-                            ? 'bg-emerald-accent text-white dark:text-anchor'
+                            ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                             : 'bg-coral-accent text-white'
                         )}
                       >
@@ -1211,15 +1389,15 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             </section>
           )}
 
-          {/* Active Adapters + TCP Stack & Actions */}
+          {/* Active Adapters + Maintenance Actions & Advanced Network Details */}
           <section className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
             {/* Active Adapters */}
             <div className="surface-card-crafted rounded-[20px] p-5 lg:col-span-7">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Network size={16} className="text-emerald-accent" />
+                  <Network size={16} className="text-emerald-strong dark:text-emerald-accent" />
                   <h2 className="font-display text-base font-bold text-ink">
-                    Active Network Adapters
+                    Network Adapters
                   </h2>
                 </div>
                 <span className="font-mono text-[11px] text-ink-muted numeric-table">
@@ -1230,7 +1408,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               <div className="divide-y divide-border">
                 {!network || network.adapters.length === 0 ? (
                   <div className="py-6 text-center text-xs text-ink-muted">
-                    {loading ? 'Inspecting Windows network adapters...' : 'No active adapters found.'}
+                    {loading ? 'Checking network adapters...' : 'No active adapters found.'}
                   </div>
                 ) : (
                   network.adapters.map((ad) => (
@@ -1250,7 +1428,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                             className={cn(
                               'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                               ad.status === 'Up'
-                                ? 'bg-emerald-accent text-white dark:text-anchor'
+                                ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                                 : 'bg-elevated text-ink-muted'
                             )}
                           >
@@ -1264,7 +1442,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                           IPv4: <strong className="text-ink">{ad.ipv4 ?? '—'}</strong>
                         </div>
                         <div>
-                          Gateway: <strong className="text-ink">{ad.gateway ?? '—'}</strong>
+                          Router: <strong className="text-ink">{ad.gateway ?? '—'}</strong>
                         </div>
                         <div className="sm:col-span-2">
                           DNS:{' '}
@@ -1273,7 +1451,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                           </strong>
                           {ad.dhcpEnabled !== null && (
                             <span className="ml-2 text-ink-muted">
-                              ({ad.dhcpEnabled ? 'DHCP' : 'Static'})
+                              ({ad.dhcpEnabled ? 'Automatic' : 'Manual'})
                             </span>
                           )}
                         </div>
@@ -1284,55 +1462,19 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </div>
             </div>
 
-            {/* TCP Global Stack + Maintenance Actions */}
+            {/* Safe Network Maintenance (above) + Collapsible Advanced Network Details */}
             <div className="flex flex-col gap-4 lg:col-span-5">
-              <div className="surface-card-crafted rounded-[20px] p-5">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <h2 className="font-display text-base font-bold text-ink">
-                    Windows TCP/IP Stack
-                  </h2>
-                  <span className="font-mono text-[11px] text-ink-muted">Internet profile</span>
-                </div>
-
-                {network?.tcp ? (
-                  <dl className="divide-y divide-border text-xs">
-                    {[
-                      ['Receive Auto-Tuning', network.tcp.autoTuningLevel],
-                      ['Congestion Provider', network.tcp.congestionProvider],
-                      ['ECN Capability', network.tcp.ecnCapability],
-                      ['RFC 1323 Timestamps', network.tcp.timestamps],
-                      ['Scaling Heuristics', network.tcp.scalingHeuristics],
-                      [
-                        'Initial RTO',
-                        network.tcp.initialRtoMs !== null ? `${network.tcp.initialRtoMs} ms` : '—',
-                      ],
-                    ].map(([label, value]) => (
-                      <div key={label} className="flex items-center justify-between gap-3 py-2">
-                        <dt className="text-ink-secondary">{label}</dt>
-                        <dd className="font-mono font-semibold text-ink numeric-table">
-                          {value || '—'}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                ) : (
-                  <div className="text-xs text-ink-muted">
-                    {loading ? 'Loading TCP parameters...' : 'TCP stack metrics unavailable.'}
-                  </div>
-                )}
-              </div>
-
               <div className="surface-card-crafted rounded-[20px] p-5">
                 <h2 className="font-display text-base font-bold text-ink">
                   Safe Network Maintenance
                 </h2>
                 <p className="mt-1 text-xs text-ink-secondary">
-                  Allowlisted built-in Windows network tools. All runs are recorded in Safety &amp;
-                  Updates.
+                  Built-in Windows network repairs. All runs are recorded in Safety &amp; Updates.
                 </p>
 
                 <div className="mt-4 flex flex-col gap-3">
                   {(network?.actions ?? []).map((action) => {
+                    const copy = getNetworkActionCopy(action);
                     const locked = action.requiresAdmin && !isAdmin;
                     const isRunning = runningNetActionId === action.id;
                     const confirming = confirmNetActionId === action.id;
@@ -1343,25 +1485,29 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="font-display text-xs font-bold text-ink">
-                            {action.title}
+                            {copy.title}
                           </div>
-                          <span className="font-mono text-[10.5px] text-ink-muted">
-                            {action.commandPreview}
-                          </span>
+                          {action.rebootRequired ? (
+                            <span className="text-[10.5px] font-medium text-ink-muted">
+                              Restart required
+                            </span>
+                          ) : (
+                            <span className="text-[10.5px] font-medium text-ink-muted">
+                              Instant · Safe
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1 text-[11.5px] leading-relaxed text-ink-secondary">
-                          {action.description}
+                          {copy.description}
                         </p>
                         <div className="mt-3 flex items-center justify-between gap-2">
                           {locked ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-accent">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-strong dark:text-amber-accent">
                               <Lock size={12} />
                               Admin required
                             </span>
-                          ) : action.rebootRequired ? (
-                            <span className="text-[11px] text-ink-muted">Reboot required</span>
                           ) : (
-                            <span className="text-[11px] text-ink-muted">Instant · Safe</span>
+                            <span />
                           )}
 
                           <div className="flex items-center gap-1.5">
@@ -1376,22 +1522,23 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                             )}
                             <button
                               type="button"
+                              title={action.commandPreview}
                               disabled={locked || runningNetActionId !== null}
                               onClick={() => void handleRunNetworkAction(action)}
                               className={cn(
                                 'rounded-lg px-3 py-1 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-40',
                                 confirming
-                                  ? 'bg-amber-accent text-white dark:text-anchor'
+                                  ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                                   : action.rebootRequired
                                     ? 'border border-border bg-card text-ink hover:border-border-strong'
-                                    : 'bg-emerald-accent text-white dark:text-anchor'
+                                    : 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                               )}
                             >
                               {isRunning
                                 ? 'Running...'
                                 : confirming
-                                  ? 'Confirm Action'
-                                  : action.title}
+                                  ? 'Confirm Reset'
+                                  : copy.buttonLabel}
                             </button>
                           </div>
                         </div>
@@ -1400,18 +1547,86 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   })}
                 </div>
               </div>
+
+              <div className="surface-card-crafted rounded-[20px] p-5">
+                <button
+                  type="button"
+                  aria-expanded={showAdvancedNet}
+                  onClick={() => setShowAdvancedNet((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <span className="font-display text-sm font-bold text-ink">
+                    Advanced network details
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted">
+                    {showAdvancedNet ? 'Hide' : 'Show'}
+                    {showAdvancedNet ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </span>
+                </button>
+
+                {showAdvancedNet && (
+                  <div className="mt-3 border-t border-border pt-3">
+                    {network?.tcp ? (
+                      <dl className="divide-y divide-border text-xs">
+                        {[
+                          ['Receive Auto-Tuning', network.tcp.autoTuningLevel],
+                          ['Congestion Provider', network.tcp.congestionProvider],
+                          ['ECN Capability', network.tcp.ecnCapability],
+                          ['RFC 1323 Timestamps', network.tcp.timestamps],
+                          ['Scaling Heuristics', network.tcp.scalingHeuristics],
+                          [
+                            'Initial RTO',
+                            network.tcp.initialRtoMs !== null
+                              ? `${network.tcp.initialRtoMs} ms`
+                              : '—',
+                          ],
+                        ].map(([label, value]) => (
+                          <div key={label} className="flex items-center justify-between gap-3 py-2">
+                            <dt className="text-ink-secondary">{label}</dt>
+                            <dd className="font-mono font-semibold text-ink numeric-table">
+                              {value || '—'}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    ) : (
+                      <div className="text-xs text-ink-muted">
+                        {loading ? 'Loading network parameters...' : 'Advanced network details unavailable.'}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
         </div>
       ) : tab === 'sockets' ? (
-        /* Active Ports & Sockets Inspector */
+        /* App Connections Inspector */
         <div className="flex flex-col gap-6">
+          {socketsError && sockets && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+            >
+              <span>Could not refresh active app connections: {socketsError}</span>
+              <button
+                type="button"
+                disabled={socketsLoading}
+                onClick={() => void loadSockets()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-coral-accent/30 bg-card px-3 py-1 text-xs font-semibold text-coral-accent transition-colors hover:bg-coral-accent/10 disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={cn(socketsLoading && 'animate-spin')} />
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Summary KPI Strip */}
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="surface-card-crafted rounded-[20px] p-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">Listening TCP Ports</span>
-                <span className="font-mono text-[10.5px] text-ink-muted">Inbound</span>
+                <span className="text-xs font-medium text-ink-muted">Listening Ports</span>
+                <span className="text-[10.5px] text-ink-muted">TCP</span>
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
@@ -1419,14 +1634,15 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 </span>
                 {sockets && (
                   <span
+                    title="Listening on all network addresses (0.0.0.0 / ::)"
                     className={cn(
-                      'rounded-md px-2 py-0.5 font-mono text-[10.5px] font-semibold numeric-table',
+                      'rounded-md px-2 py-0.5 text-[10.5px] font-semibold numeric-table',
                       sockets.summary.wildcardTcpListeningCount > 0
-                        ? 'bg-amber-accent text-white dark:text-anchor'
+                        ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                         : 'bg-elevated text-ink-secondary'
                     )}
                   >
-                    {sockets.summary.wildcardTcpListeningCount} all-if
+                    {sockets.summary.wildcardTcpListeningCount} open to all
                   </span>
                 )}
               </div>
@@ -1434,38 +1650,31 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
 
             <div className="surface-card-crafted rounded-[20px] p-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">Established TCP</span>
-                <span className="font-mono text-[10.5px] text-ink-muted">Active Sessions</span>
+                <span className="text-xs font-medium text-ink-muted">Active Connections</span>
+                <span className="text-[10.5px] text-ink-muted">In Use</span>
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
                   {sockets ? sockets.summary.establishedCount : '—'}
                 </span>
-                <span className="font-mono text-[11px] text-ink-muted numeric-table">
-                  {sockets ? `${sockets.summary.uniqueProcesses} processes` : '—'}
+                <span className="text-[11px] text-ink-muted numeric-table">
+                  {sockets ? `${sockets.summary.uniqueProcesses} apps` : '—'}
                 </span>
               </div>
             </div>
 
             <div className="surface-card-crafted rounded-[20px] p-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">External Connections</span>
-                <span className="font-mono text-[10.5px] text-ink-muted">Non-LAN Peers</span>
+                <span className="text-xs font-medium text-ink-muted">Connected to Internet</span>
+                <span className="text-[10.5px] text-ink-muted">External</span>
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
                   {sockets ? sockets.summary.externalCount : '—'}
                 </span>
                 {sockets && (
-                  <span
-                    className={cn(
-                      'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
-                      sockets.summary.externalCount > 0
-                        ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
-                        : 'bg-elevated text-ink-secondary'
-                    )}
-                  >
-                    {sockets.summary.externalCount > 0 ? 'Outbound / Remote' : 'Local Only'}
+                  <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
+                    {sockets.summary.externalCount > 0 ? 'Outbound' : 'Local Only'}
                   </span>
                 )}
               </div>
@@ -1473,58 +1682,49 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
 
             <div className="surface-card-crafted rounded-[20px] p-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">UDP Endpoints</span>
-                <span className="font-mono text-[10.5px] text-ink-muted">Datagram</span>
+                <span className="text-xs font-medium text-ink-muted">Background (UDP)</span>
+                <span className="text-[10.5px] text-ink-muted">Services</span>
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
                   {sockets ? sockets.summary.udpCount : '—'}
                 </span>
-                <span className="font-mono text-[11px] text-ink-muted numeric-table">
+                <span className="text-[11px] text-ink-muted numeric-table">
                   {sockets ? `${sockets.summary.totalSockets} total` : '—'}
                 </span>
               </div>
             </div>
           </section>
 
-          {/* Filter Bar & Sockets Table */}
+          {/* Filter Bar & Connections Table */}
           <section className="surface-card-crafted overflow-hidden rounded-[20px]">
             <div className="flex flex-col justify-between gap-3 border-b border-border bg-elevated/50 px-5 py-3.5 xl:flex-row xl:items-center">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { id: 'all', label: 'All', count: sockets?.summary.totalSockets ?? 0 },
-                    { id: 'listening', label: 'Listening', count: sockets?.summary.listeningCount ?? 0 },
-                    { id: 'established', label: 'Established', count: sockets?.summary.establishedCount ?? 0 },
-                    { id: 'external', label: 'External', count: sockets?.summary.externalCount ?? 0 },
-                    { id: 'wildcard', label: '0.0.0.0 / ::', count: sockets?.summary.wildcardListeningCount ?? 0 },
-                    { id: 'udp', label: 'UDP', count: sockets?.summary.udpCount ?? 0 },
-                  ] as const
+                    { id: 'all', label: 'All' },
+                    { id: 'listening', label: 'Listening' },
+                    { id: 'established', label: 'Active' },
+                    { id: 'external', label: 'Internet' },
+                    { id: 'wildcard', label: 'Open to All', title: '0.0.0.0 / ::' },
+                    { id: 'udp', label: 'Background (UDP)' },
+                  ] as ReadonlyArray<{ id: SocketFilter; label: string; title?: string }>
                 ).map((pill) => {
                   const active = socketFilter === pill.id;
                   return (
                     <button
                       key={pill.id}
                       type="button"
+                      title={pill.title}
                       onClick={() => setSocketFilter(pill.id)}
                       className={cn(
-                        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-colors numeric-table',
+                        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-colors',
                         active
                           ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
                           : 'border border-border bg-card text-ink-secondary hover:text-ink'
                       )}
                     >
                       {pill.label}
-                      <span
-                        className={cn(
-                          'rounded px-1.5 py-0.2 font-mono text-[10px]',
-                          active
-                            ? 'bg-white/20 text-inherit dark:bg-black/20'
-                            : 'bg-elevated text-ink-muted'
-                        )}
-                      >
-                        {pill.count}
-                      </span>
                     </button>
                   );
                 })}
@@ -1538,7 +1738,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   className={cn(
                     'rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors',
                     socketUserAppsOnly
-                      ? 'bg-emerald-accent text-white dark:text-anchor'
+                      ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                       : 'border border-border bg-card text-ink-secondary hover:text-ink'
                   )}
                 >
@@ -1552,10 +1752,10 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   />
                   <input
                     type="search"
-                    aria-label="Filter active ports and sockets"
+                    aria-label="Filter active app connections"
                     value={socketQuery}
                     onChange={(e) => setSocketQuery(e.target.value)}
-                    placeholder="Filter port, process, PID, IP..."
+                    placeholder="Filter app, port, ID, IP..."
                     className="w-full rounded-lg border border-border bg-card py-1.5 pr-2.5 pl-7 text-xs text-ink placeholder:text-ink-muted"
                   />
                 </div>
@@ -1564,39 +1764,39 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
 
             {sockets?.truncated && (
               <div className="border-b border-border bg-amber-accent/10 px-5 py-2 text-xs text-ink-secondary">
-                Showing the top {sockets.sockets.length} prioritized endpoints out of{' '}
+                Showing the top {sockets.sockets.length} connections out of{' '}
                 <strong className="font-mono text-ink numeric-table">
                   {sockets.summary.totalSockets}
                 </strong>{' '}
-                active sockets (Listening &amp; Established first).
+                active connections (listening &amp; active first).
               </div>
             )}
 
             {socketsLoading && !sockets ? (
               <div className="p-10 text-center text-sm text-ink-muted">
-                Inspecting active TCP/UDP endpoints and owning processes...
+                Checking active app connections...
               </div>
             ) : socketsError && !sockets ? (
               <div className="flex flex-col items-center gap-3 p-10 text-center">
                 <div className="font-display text-sm font-bold text-coral-accent">
-                  Could Not Inspect Active Sockets
+                  Could Not Load App Connections
                 </div>
                 <p className="max-w-md text-xs text-ink-secondary">{socketsError}</p>
                 <button
                   type="button"
                   onClick={() => void loadSockets()}
-                  className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+                  className="rounded-xl bg-emerald-strong px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
                 >
-                  Retry Inspection
+                  Retry
                 </button>
               </div>
             ) : filteredSockets.length === 0 ? (
               <div className="p-10 text-center">
                 <div className="font-display text-sm font-bold text-ink">
-                  No Matching Ports or Sockets
+                  No Matching Connections
                 </div>
                 <p className="mt-1 text-xs text-ink-muted">
-                  Try clearing the search query, disabling User Apps Only, or switching to All.
+                  Try clearing the search box, turning off User Apps Only, or selecting All.
                 </p>
               </div>
             ) : (
@@ -1604,11 +1804,11 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-border bg-elevated/30 text-[11px] font-semibold text-ink-muted">
-                      <th className="px-5 py-2.5">Process &amp; PID</th>
-                      <th className="px-3 py-2.5">Proto</th>
-                      <th className="px-3 py-2.5">Local Endpoint</th>
-                      <th className="px-3 py-2.5">Remote Peer</th>
-                      <th className="px-3 py-2.5">State &amp; Exposure</th>
+                      <th className="px-5 py-2.5">App &amp; ID</th>
+                      <th className="px-3 py-2.5">Type</th>
+                      <th className="px-3 py-2.5">This PC (Port)</th>
+                      <th className="px-3 py-2.5">Connected To</th>
+                      <th className="px-3 py-2.5">Status</th>
                       <th className="px-5 py-2.5 text-right">Action</th>
                     </tr>
                   </thead>
@@ -1624,24 +1824,33 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                         item.protocol === 'UDP'
                           ? 'bg-elevated text-ink-secondary'
                           : item.state === 'Listen'
-                            ? 'bg-emerald-accent text-white dark:text-anchor'
+                            ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                             : item.state === 'Established'
                               ? 'bg-anchor text-on-anchor dark:bg-elevated dark:text-ink'
                               : 'bg-elevated text-ink-muted';
 
+                      const stateLabel =
+                        item.protocol === 'UDP'
+                          ? 'Open'
+                          : item.state === 'Listen'
+                            ? 'Listening'
+                            : item.state === 'Established'
+                              ? 'Active'
+                              : item.state;
+
                       const scopeLabel =
                         item.scope === 'wildcard'
-                          ? 'All Interfaces'
+                          ? 'Open to All'
                           : item.scope === 'external'
-                            ? 'External'
+                            ? 'Internet'
                             : item.scope === 'lan'
-                              ? 'LAN / Local'
-                              : 'Localhost';
+                              ? 'Home Network'
+                              : 'This PC Only';
 
                       const scopeBadgeClass =
-                        item.scope === 'wildcard' || item.scope === 'external'
-                          ? 'bg-amber-accent text-white dark:text-anchor'
-                          : 'border border-border bg-card text-ink-secondary';
+                        item.scope === 'wildcard'
+                          ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
+                          : 'bg-elevated text-ink-secondary';
 
                       return (
                         <tr key={item.id} className="transition-colors hover:bg-elevated/40">
@@ -1696,7 +1905,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                                   stateBadgeClass
                                 )}
                               >
-                                {item.protocol === 'UDP' ? 'Bound' : item.state}
+                                {stateLabel}
                               </span>
                               <span
                                 className={cn(
@@ -1729,8 +1938,30 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           </section>
         </div>
       ) : (
-        /* Crash & Reliability Inspector */
+        /* Crash History Inspector */
         <div className="flex flex-col gap-6">
+          {reliabilityError && reliability && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+            >
+              <span>
+                {reliability.days !== reliabilityDays
+                  ? `Could not load the last ${reliabilityDays} day${reliabilityDays === 1 ? '' : 's'} (${reliabilityError}). Showing previously loaded ${reliability.days}-day history below.`
+                  : `Could not refresh crash history: ${reliabilityError}`}
+              </span>
+              <button
+                type="button"
+                disabled={reliabilityLoading}
+                onClick={() => void loadReliability(reliabilityDays)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-coral-accent/30 bg-card px-3 py-1 text-xs font-semibold text-coral-accent transition-colors hover:bg-coral-accent/10 disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={cn(reliabilityLoading && 'animate-spin')} />
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Summary KPI Strip */}
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="surface-card-crafted rounded-[20px] p-4">
@@ -1741,9 +1972,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                     className={cn(
                       'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                       reliability.summary.status === 'stable'
-                        ? 'bg-emerald-accent text-white dark:text-anchor'
+                        ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                         : reliability.summary.status === 'attention'
-                          ? 'bg-amber-accent text-white dark:text-anchor'
+                          ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                           : 'bg-coral-accent text-white'
                     )}
                   >
@@ -1757,23 +1988,22 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </div>
               <div className="mt-2 text-xs leading-relaxed text-ink-secondary">
                 {reliabilityLoading && !reliability
-                  ? 'Inspecting Windows Event Logs...'
-                  : reliability?.summary.verdict || 'Ready to inspect Windows reliability history.'}
+                  ? 'Checking recent Windows logs...'
+                  : reliability?.summary.verdict || 'Ready to check Windows crash history.'}
               </div>
             </div>
 
             <div className="surface-card-crafted rounded-[20px] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">BSOD &amp; Power Loss</span>
-                <span className="font-mono text-[10.5px] text-ink-muted">IDs 41 · 1001 · 6008</span>
+              <div className="text-xs font-medium text-ink-muted">
+                Blue Screens &amp; Sudden Shutdowns
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
                   {reliability ? reliability.summary.bsodPowerCount : '—'}
                 </span>
                 {reliability && reliability.summary.minidumpCount > 0 && (
-                  <span className="rounded-md bg-coral-accent px-2 py-0.5 font-mono text-[10.5px] font-semibold text-white numeric-table">
-                    {reliability.summary.minidumpCount} dump
+                  <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white numeric-table">
+                    {reliability.summary.minidumpCount} crash report
                     {reliability.summary.minidumpCount === 1 ? '' : 's'}
                   </span>
                 )}
@@ -1781,10 +2011,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             </div>
 
             <div className="surface-card-crafted rounded-[20px] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">App Crashes &amp; Hangs</span>
-                <span className="font-mono text-[10.5px] text-ink-muted">IDs 1000 · 1002</span>
-              </div>
+              <div className="text-xs font-medium text-ink-muted">App Crashes &amp; Freezes</div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
                   {reliability ? reliability.summary.appCrashCount : '—'}
@@ -1802,29 +2029,66 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             </div>
 
             <div className="surface-card-crafted rounded-[20px] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">GPU TDR &amp; Disk / WHEA</span>
-                <span className="font-mono text-[10.5px] text-ink-muted">4101 · Disk · WHEA</span>
+              <div className="text-xs font-medium text-ink-muted">
+                Graphics, Drive &amp; Hardware Errors
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
                   {reliability ? reliability.summary.driverHardwareCount : '—'}
                 </span>
-                <span className="text-[11px] text-ink-muted">
-                  Last {reliability ? reliability.days : reliabilityDays}d
+                <span
+                  className={cn(
+                    'text-[11px]',
+                    reliability && reliability.days !== reliabilityDays
+                      ? 'font-medium text-amber-strong dark:text-amber-accent'
+                      : 'text-ink-muted'
+                  )}
+                >
+                  {reliability
+                    ? `Last ${reliability.days}d${reliability.days !== reliabilityDays ? ' (previous)' : ''}`
+                    : `Last ${reliabilityDays}d`}
                 </span>
               </div>
             </div>
           </section>
 
-          {/* Minidump Files Alert Strip (only shown when dumps exist) */}
+          {/* Subtle expandable Event ID legend */}
+          <div className="-mt-3 px-1">
+            <button
+              type="button"
+              aria-expanded={showReliabilityTech}
+              onClick={() => setShowReliabilityTech((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink"
+            >
+              {showReliabilityTech ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              Technical event IDs
+            </button>
+            {showReliabilityTech && (
+              <div className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 rounded-xl border border-border bg-card px-3.5 py-2.5 text-[11px] text-ink-secondary">
+                <span>
+                  <strong className="text-ink">Blue Screens &amp; Sudden Shutdowns:</strong>{' '}
+                  <span className="font-mono">41 · 1001 · 6008</span>
+                </span>
+                <span>
+                  <strong className="text-ink">App Crashes &amp; Freezes:</strong>{' '}
+                  <span className="font-mono">1000 · 1002</span>
+                </span>
+                <span>
+                  <strong className="text-ink">Graphics, Drive &amp; Hardware Errors:</strong>{' '}
+                  <span className="font-mono">4101 · Disk · WHEA</span>
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Crash Report Files Alert Strip (only shown when dumps exist) */}
           {reliability && reliability.minidumps.length > 0 && (
             <section className="surface-card-crafted rounded-[20px] border-coral-accent/30 p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <FileWarning size={16} className="text-coral-accent" />
                   <h2 className="font-display text-sm font-bold text-ink">
-                    Recent Windows Minidumps ({reliability.minidumps.length})
+                    Crash Report Files ({reliability.minidumps.length})
                   </h2>
                 </div>
                 <span className="font-mono text-[11px] text-ink-muted">C:\Windows\Minidump</span>
@@ -1853,9 +2117,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 {(
                   [
                     { id: 'all', label: 'All Events', count: reliability?.summary.totalEvents ?? 0 },
-                    { id: 'bsod-power', label: 'BSOD / Power', count: reliability?.summary.bsodPowerCount ?? 0 },
+                    { id: 'bsod-power', label: 'Blue Screens', count: reliability?.summary.bsodPowerCount ?? 0 },
                     { id: 'app-crash', label: 'App Crashes', count: reliability?.summary.appCrashCount ?? 0 },
-                    { id: 'driver-hw', label: 'Driver / Hardware', count: reliability?.summary.driverHardwareCount ?? 0 },
+                    { id: 'driver-hw', label: 'Hardware & Drivers', count: reliability?.summary.driverHardwareCount ?? 0 },
                   ] as const
                 ).map((pill) => {
                   const active = reliabilityFilter === pill.id;
@@ -1874,13 +2138,13 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       {pill.label}
                       <span
                         className={cn(
-                          'rounded px-1.5 py-0.2 font-mono text-[10px]',
+                          'rounded px-1.5 py-0.5 font-mono text-[10px]',
                           active
                             ? 'bg-white/20 text-inherit dark:bg-black/20'
                             : pill.id === 'bsod-power' && pill.count > 0
                               ? 'bg-coral-accent text-white'
                               : pill.count > 0 && pill.id !== 'all'
-                                ? 'bg-amber-accent text-white dark:text-anchor'
+                                ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                                 : 'bg-elevated text-ink-muted'
                         )}
                       >
@@ -1899,7 +2163,8 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       type="button"
                       disabled={reliabilityLoading}
                       onClick={() => {
-                        if (win.days === reliabilityDays && reliabilityError) {
+                        setReliabilityError(null);
+                        if (win.days === reliabilityDays) {
                           void loadReliability(win.days);
                         } else {
                           setReliabilityDays(win.days);
@@ -1924,46 +2189,52 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   />
                   <input
                     type="search"
-                    aria-label="Filter reliability events"
+                    aria-label="Filter crash history events"
                     value={reliabilityQuery}
                     onChange={(e) => setReliabilityQuery(e.target.value)}
-                    placeholder="Filter app, module, ID..."
+                    placeholder="Filter app, error, ID..."
                     className="w-full rounded-lg border border-border bg-card py-1.5 pr-2.5 pl-7 text-xs text-ink placeholder:text-ink-muted"
                   />
                 </div>
               </div>
             </div>
 
+            {reliabilityLoading && reliability && (
+              <div className="border-b border-border bg-elevated/40 px-5 py-2 text-xs text-ink-muted">
+                Loading {reliabilityDays}-day history...
+              </div>
+            )}
+
             <div className="divide-y divide-border">
               {reliabilityLoading && !reliability ? (
                 <div className="p-10 text-center text-sm text-ink-muted">
-                  Reading System &amp; Application event logs...
+                  Reading recent Windows crash logs...
                 </div>
               ) : reliabilityError && !reliability ? (
                 <div className="flex flex-col items-center gap-3 p-10 text-center">
                   <div className="font-display text-sm font-bold text-coral-accent">
-                    Could Not Read Windows Event Logs
+                    Could Not Read Crash History
                   </div>
                   <p className="max-w-md text-xs text-ink-secondary">{reliabilityError}</p>
                   <button
                     type="button"
                     onClick={() => void loadReliability(reliabilityDays)}
-                    className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+                    className="rounded-xl bg-emerald-strong px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
                   >
-                    Retry Inspection
+                    Retry
                   </button>
                 </div>
               ) : filteredReliabilityEvents.length === 0 ? (
                 <div className="p-10 text-center">
                   <div className="font-display text-sm font-bold text-ink">
                     {reliability && reliability.summary.totalEvents === 0
-                      ? 'Clean Reliability Record'
+                      ? 'No Crashes Recorded'
                       : 'No Matching Events'}
                   </div>
                   <p className="mt-1 text-xs text-ink-muted">
                     {reliability && reliability.summary.totalEvents === 0
-                      ? `Zero BSODs, unexpected shutdowns, application crashes, or driver/disk resets recorded in the last ${reliability.days} day${reliability.days === 1 ? '' : 's'}.`
-                      : 'Try clearing the search query or switching to All Events.'}
+                      ? `Zero blue screens, sudden shutdowns, app crashes, or graphics/drive errors recorded in the last ${reliability.days} day${reliability.days === 1 ? '' : 's'}.`
+                      : 'Try clearing the search box or switching to All Events.'}
                   </p>
                 </div>
               ) : (
@@ -1974,7 +2245,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       ? 'bg-coral-accent text-white'
                       : ev.severity === 'error'
                         ? 'bg-coral-accent/90 text-white'
-                        : 'bg-amber-accent text-white dark:text-anchor';
+                        : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor';
                   const severityLabel =
                     ev.severity === 'critical'
                       ? 'Critical'
@@ -1998,14 +2269,6 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                             <span className="font-display text-sm font-bold text-ink">
                               {ev.title}
                             </span>
-                            <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary numeric-table">
-                              Event {ev.eventId} · {ev.provider}
-                            </span>
-                            {ev.errorCode && (
-                              <span className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink numeric-table">
-                                {ev.errorCode}
-                              </span>
-                            )}
                           </div>
 
                           <p className="mt-1 text-xs text-ink-secondary">{ev.summary}</p>
@@ -2028,24 +2291,36 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                             {copiedEventId === ev.id ? <Check size={11} /> : <Copy size={11} />}
                             {copiedEventId === ev.id ? 'Copied' : 'Copy'}
                           </button>
-                          {ev.details && (
-                            <button
-                              type="button"
-                              aria-expanded={expanded}
-                              onClick={() => setExpandedEventId(expanded ? null : ev.id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
-                            >
-                              {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                              Details
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() => setExpandedEventId(expanded ? null : ev.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                          >
+                            {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                            Details
+                          </button>
                         </div>
                       </div>
 
-                      {expanded && ev.details && (
-                        <pre className="mt-3 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-sunken p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
-                          {ev.details}
-                        </pre>
+                      {expanded && (
+                        <div className="mt-3 flex flex-col gap-2">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                            <span className="rounded-md bg-elevated px-2 py-0.5 font-mono font-medium text-ink-secondary numeric-table">
+                              Event {ev.eventId} · {ev.provider}
+                            </span>
+                            {ev.errorCode && (
+                              <span className="rounded-md border border-border bg-card px-2 py-0.5 font-mono font-semibold text-ink numeric-table">
+                                {ev.errorCode}
+                              </span>
+                            )}
+                          </div>
+                          {ev.details && (
+                            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-sunken p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
+                              {ev.details}
+                            </pre>
+                          )}
+                        </div>
                       )}
                     </div>
                   );

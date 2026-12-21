@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   CalendarClock,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cog,
   Download,
   Flame,
@@ -37,6 +39,15 @@ import type {
 type OptimizerTab = 'tweaks' | 'startup' | 'tasks' | 'services';
 type StartupFilter = 'all' | 'enabled' | 'high' | 'orphaned' | 'disabled';
 
+function describePowerPlan(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.includes('ultimate')) return 'Maximum desktop responsiveness';
+  if (lower.includes('high performance')) return 'Faster response with higher power use';
+  if (lower.includes('power saver')) return 'Longer battery life with reduced power use';
+  if (lower.includes('balanced')) return 'Everyday performance and battery life';
+  return 'Custom Windows power plan';
+}
+
 export function OptimizerView({
   isAdmin,
   hasBattery = false,
@@ -55,14 +66,18 @@ export function OptimizerView({
   const [tasks, setTasks] = useState<ScheduledTaskItem[]>([]);
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
   const [services, setServices] = useState<ThirdPartyServiceItem[]>([]);
   const [servicesLoaded, setServicesLoaded] = useState(false);
   const [servicesLoading, setServicesLoading] = useState(false);
+  const [servicesError, setServicesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmTweakId, setConfirmTweakId] = useState<string | null>(null);
   const [confirmPresetId, setConfirmPresetId] = useState<string | null>(null);
+  const [expandedTechIds, setExpandedTechIds] = useState<Set<string>>(() => new Set());
   const [plansError, setPlansError] = useState<string | null>(null);
+  const [tweaksError, setTweaksError] = useState<string | null>(null);
   const [startupQuery, setStartupQuery] = useState('');
   const [startupFilter, setStartupFilter] = useState<StartupFilter>('all');
   const [tasksQuery, setTasksQuery] = useState('');
@@ -91,6 +106,7 @@ export function OptimizerView({
     const controller = new AbortController();
     tasksAbortRef.current = controller;
     setTasksLoading(true);
+    setTasksError(null);
     try {
       const res = await apiGet<{ ok: true; tasks: ScheduledTaskItem[] }>(
         '/api/optimizer/tasks',
@@ -102,9 +118,11 @@ export function OptimizerView({
       setBanner((prev) => (prev?.kind === 'err' ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Failed to load scheduled tasks.';
+      setTasksError(msg);
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to load scheduled tasks.',
+        text: msg,
       });
     } finally {
       if (mountedRef.current && tasksAbortRef.current === controller) {
@@ -119,6 +137,7 @@ export function OptimizerView({
     const controller = new AbortController();
     servicesAbortRef.current = controller;
     setServicesLoading(true);
+    setServicesError(null);
     try {
       const res = await apiGet<{ ok: true; services: ThirdPartyServiceItem[] }>(
         '/api/optimizer/services',
@@ -130,9 +149,11 @@ export function OptimizerView({
       setBanner((prev) => (prev?.kind === 'err' ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Failed to load third-party services.';
+      setServicesError(msg);
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to load third-party services.',
+        text: msg,
       });
     } finally {
       if (mountedRef.current && servicesAbortRef.current === controller) {
@@ -153,6 +174,7 @@ export function OptimizerView({
       const seq = ++loadSeqRef.current;
       setLoading(true);
       setPlansError(null);
+      setTweaksError(null);
       try {
         const [planResult, tweakResult, presetResult, startResult] = await Promise.allSettled([
           apiGet<PowerPlansResponse>('/api/optimizer/power-plans', effectiveSignal),
@@ -190,11 +212,12 @@ export function OptimizerView({
           if (tweakRes.osInfo) setOsInfo(tweakRes.osInfo);
           setTweaks(tweakRes.tweaks);
         } else {
-          errors.push(
+          const msg =
             tweakResult.reason instanceof Error
               ? tweakResult.reason.message
-              : 'Failed to load registry tweaks.'
-          );
+              : 'Failed to load Windows settings.';
+          setTweaksError(msg);
+          errors.push(msg);
         }
 
         if (presetResult.status === 'fulfilled') {
@@ -297,7 +320,7 @@ export function OptimizerView({
         kind: 'ok',
         text:
           res.message ||
-          'Unlocked hidden Ultimate Performance power plan (reversible in Safety & Rollback).',
+          'Unlocked hidden Ultimate Performance power plan (can be undone in Safety & Updates).',
       });
       await loadAll();
     } catch (err) {
@@ -334,8 +357,8 @@ export function OptimizerView({
       setBanner({
         kind: 'ok',
         text:
-          `${mode === 'recommended' ? 'Applied' : 'Reset'} "${tweak.title}" (logged in Safety & Rollback).` +
-          (res.rebootRequired ? ' Reboot required to take full effect.' : ''),
+          `${mode === 'recommended' ? 'Applied' : 'Reset'} "${tweak.title}" (saved in Safety & Updates).` +
+          (res.rebootRequired ? ' Restart required to take full effect.' : ''),
       });
       await loadAll();
     } catch (err) {
@@ -360,10 +383,10 @@ export function OptimizerView({
         enabled: !item.enabled,
       });
       if (!mountedRef.current) return;
-      const scopeLabel = item.runKey === 'Run32' ? `${item.scope} (32-bit)` : item.scope;
+      const scopeLabel = item.scope === 'HKCU' ? 'Just You' : 'All Users';
       setBanner({
         kind: 'ok',
-        text: `${!item.enabled ? 'Enabled' : 'Disabled'} startup item "${item.name}" (${scopeLabel}).`,
+        text: `${!item.enabled ? 'Turned on' : 'Turned off'} startup app "${item.name}" (${scopeLabel}).`,
       });
       await loadAll();
     } catch (err) {
@@ -413,8 +436,8 @@ export function OptimizerView({
       setBanner({
         kind: res.failed.length > 0 && res.applied.length === 0 ? 'err' : 'ok',
         text:
-          `Profile "${res.presetTitle}": ${parts.join(', ')}. Every change is logged in Safety & Rollback.` +
-          (res.rebootRequired ? ' Reboot recommended to apply kernel/GPU changes.' : ''),
+          `Profile "${res.presetTitle}": ${parts.join(', ')}. Every change is saved in Safety & Updates.` +
+          (res.rebootRequired ? ' Restart recommended to apply all changes.' : ''),
       });
       await loadAll();
     } catch (err) {
@@ -443,7 +466,7 @@ export function OptimizerView({
       if (!mountedRef.current) return;
       setBanner({
         kind: 'ok',
-        text: `${!task.enabled ? 'Enabled' : 'Disabled'} scheduled task "${task.taskName}" (logged in Safety & Rollback).`,
+        text: `${!task.enabled ? 'Turned on' : 'Turned off'} scheduled task "${task.taskName}" (saved in Safety & Updates).`,
       });
       await loadTasks();
     } catch (err) {
@@ -474,7 +497,7 @@ export function OptimizerView({
       if (!mountedRef.current) return;
       setBanner({
         kind: 'ok',
-        text: `Changed service "${svc.displayName}" startup mode to ${startType} (logged in Safety & Rollback).`,
+        text: `Changed service "${svc.displayName}" startup mode to ${startType === 'Automatic' ? 'Auto' : startType} (saved in Safety & Updates).`,
       });
       await loadServices();
     } catch (err) {
@@ -503,6 +526,15 @@ export function OptimizerView({
     setCustomPlan('none');
     setCustomTweakIds(new Set(seedIds));
     setComposerOpen(true);
+  }
+
+  function toggleTechDetails(id: string) {
+    setExpandedTechIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
   function toggleCustomTweak(id: string) {
@@ -580,7 +612,9 @@ export function OptimizerView({
     const a = document.createElement('a');
     a.href = url;
     a.download = `rigpulse-profile-${slug}.json`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setBanner({ kind: 'ok', text: `Exported "${preset.title}" profile JSON.` });
   }
@@ -738,8 +772,8 @@ export function OptimizerView({
             )}
           </div>
           <p className="mt-1 text-sm text-ink-secondary">
-            OS-build-gated tweaks for Windows 10 &amp; 11. Every tweak, power plan change, and
-            startup toggle records its exact prior state in Safety &amp; Rollback.
+            Safe Windows 10 &amp; 11 performance settings. Every change is saved and can be undone
+            anytime in Safety &amp; Updates.
           </p>
         </div>
 
@@ -765,13 +799,21 @@ export function OptimizerView({
         <div
           role="status"
           className={cn(
-            'rounded-xl border px-4 py-3 text-sm font-medium',
+            'flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
             banner.kind === 'ok'
               ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
               : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
           )}
         >
-          {banner.text}
+          <span>{banner.text}</span>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            onClick={() => setBanner(null)}
+            className="shrink-0 rounded-md p-0.5 text-current opacity-70 transition-opacity hover:opacity-100"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 
@@ -779,15 +821,14 @@ export function OptimizerView({
       <section className="surface-card-crafted rounded-[20px] p-5">
         <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Zap size={16} className="text-emerald-accent" />
+            <Zap size={16} className="text-emerald-strong dark:text-emerald-accent" />
             <h2 className="font-display text-base font-bold text-ink">Windows Power Plans</h2>
-            <span className="hidden font-mono text-xs text-ink-muted sm:inline">powercfg /list</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {hasUltimate ? (
               <span className="inline-flex items-center gap-1.5 rounded-md bg-elevated px-2.5 py-1 text-[11px] font-semibold text-ink-secondary">
-                <Flame size={12} className="text-amber-accent" />
+                <Flame size={12} className="text-amber-strong dark:text-amber-accent" />
                 Ultimate Performance Available
               </span>
             ) : supportsUltimateUnlock ? (
@@ -795,10 +836,10 @@ export function OptimizerView({
                 type="button"
                 disabled={busyKey !== null}
                 onClick={() => void handleUnlockUltimate()}
-                title="Duplicates Microsoft's built-in Ultimate Performance scheme (e9a42b02-...) without replacing your active plan. Reversible via Rollback Center."
+                title="Adds Microsoft's built-in Ultimate Performance power plan without changing your current plan. Can be undone in Safety & Updates."
                 className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
               >
-                <Flame size={13} className="text-amber-accent" />
+                <Flame size={13} className="text-amber-strong dark:text-amber-accent" />
                 {busyKey === 'plan:unlock-ultimate'
                   ? 'Unlocking...'
                   : 'Unlock Ultimate Performance'}
@@ -809,8 +850,8 @@ export function OptimizerView({
 
         {hasBattery && !hasUltimate && supportsUltimateUnlock && (
           <p className="mb-3 text-xs text-ink-muted">
-            Battery detected: Ultimate Performance is best suited for plugged-in desktops; on
-            Modern Standby (S0) laptops Windows may keep Balanced as the primary firmware scheme.
+            On laptops, Ultimate Performance can drain your battery faster. Balanced is usually best
+            on battery.
           </p>
         )}
 
@@ -842,17 +883,17 @@ export function OptimizerView({
                     <div className="truncate font-display text-sm font-bold">{plan.name}</div>
                     <div
                       className={cn(
-                        'mt-0.5 truncate font-mono text-[10.5px]',
+                        'mt-0.5 truncate text-[11px]',
                         plan.active
-                          ? 'text-on-anchor-muted dark:text-anchor/75'
+                          ? 'text-on-anchor-muted dark:text-anchor/80'
                           : 'text-ink-muted'
                       )}
                     >
-                      {plan.guid.slice(0, 18)}…
+                      {describePowerPlan(plan.name)}
                     </div>
                   </div>
                   {plan.active ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-accent px-2 py-0.5 text-[11px] font-semibold text-white dark:bg-anchor dark:text-emerald-accent">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-strong px-2 py-0.5 text-[11px] font-semibold text-white dark:bg-anchor dark:text-emerald-accent">
                       <Check size={12} />
                       Active
                     </span>
@@ -874,11 +915,15 @@ export function OptimizerView({
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
-                <SlidersHorizontal size={16} className="text-emerald-accent" />
+                <SlidersHorizontal
+                  size={16}
+                  className="text-emerald-strong dark:text-emerald-accent"
+                />
                 <h2 className="font-display text-base font-bold text-ink">Optimization Profiles</h2>
               </div>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Built-in and custom profiles. Every tweak applied is individually reversible in Safety &amp; Rollback.
+                Built-in and custom profiles. Every change can be undone individually in Safety &amp;
+                Updates.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1006,7 +1051,7 @@ export function OptimizerView({
                   type="button"
                   disabled={busyKey !== null || customTweakIds.size === 0 || customTitle.trim().length < 2}
                   onClick={() => void handleSaveCustomProfile()}
-                  className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                  className="rounded-xl bg-emerald-strong px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                 >
                   {busyKey === 'preset:save-custom' ? 'Saving...' : 'Save Profile'}
                 </button>
@@ -1042,7 +1087,7 @@ export function OptimizerView({
                       </div>
                       <div className="flex items-center gap-1.5">
                         {isBatteryPick && (
-                          <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[10px] font-semibold text-white dark:text-anchor">
+                          <span className="rounded-md bg-emerald-strong px-2 py-0.5 text-[10px] font-semibold text-white dark:bg-emerald-accent dark:text-anchor">
                             Laptop Match
                           </span>
                         )}
@@ -1059,9 +1104,9 @@ export function OptimizerView({
                   <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
                     <div className="font-mono text-[10.5px] text-ink-muted">
                       {preset.adminSkippedCount > 0 && !isAdmin
-                        ? `${preset.adminSkippedCount} HKLM need Admin`
+                        ? `${preset.adminSkippedCount} need Admin`
                         : preset.requiresReboot && !fullyApplied
-                          ? 'Includes reboot tweak'
+                          ? 'Includes restart setting'
                           : preset.preferredPlan === 'high'
                             ? 'High Perf plan'
                             : preset.preferredPlan === 'balanced'
@@ -1132,7 +1177,7 @@ export function OptimizerView({
                             type="button"
                             disabled={busyKey !== null}
                             onClick={() => void handleApplyPreset(preset)}
-                            className="rounded-xl bg-amber-accent px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                            className="rounded-xl bg-amber-strong px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-amber-accent dark:text-anchor"
                           >
                             {isBusy ? 'Applying...' : 'Confirm'}
                           </button>
@@ -1142,7 +1187,7 @@ export function OptimizerView({
                           type="button"
                           disabled={busyKey !== null || preset.pendingCount === 0}
                           onClick={() => void handleApplyPreset(preset)}
-                          className="rounded-xl bg-emerald-accent px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                          className="rounded-xl bg-emerald-strong px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                         >
                           {isBusy
                             ? 'Applying...'
@@ -1225,8 +1270,8 @@ export function OptimizerView({
           >
             <Info size={13} />
             {hideUnsupported
-              ? `Show ${unsupportedCount} OS-gated tweak${unsupportedCount > 1 ? 's' : ''}`
-              : `Hide ${unsupportedCount} OS-gated tweak${unsupportedCount > 1 ? 's' : ''}`}
+              ? `Show ${unsupportedCount} setting${unsupportedCount > 1 ? 's' : ''} not available on this Windows version`
+              : `Hide ${unsupportedCount} setting${unsupportedCount > 1 ? 's' : ''} not available on this Windows version`}
           </button>
         )}
 
@@ -1281,6 +1326,40 @@ export function OptimizerView({
 
       {/* Curated Tweaks Panel */}
       {tab === 'tweaks' ? (
+        loading && tweaks.length === 0 ? (
+          <section className="surface-card-crafted rounded-[20px] p-8 text-center text-sm text-ink-muted">
+            Loading Windows performance settings...
+          </section>
+        ) : tweaksError && tweaks.length === 0 ? (
+          <section className="surface-card-crafted flex flex-col items-center justify-center gap-3 rounded-[20px] p-8 text-center">
+            <p className="text-sm font-medium text-coral-accent">{tweaksError}</p>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+            >
+              <RefreshCw size={13} />
+              Retry
+            </button>
+          </section>
+        ) : sortedTweaks.length === 0 ? (
+          <section className="surface-card-crafted flex flex-col items-center justify-center gap-3 rounded-[20px] p-8 text-center">
+            <p className="text-sm text-ink-muted">
+              {hideUnsupported && tweaks.length > 0
+                ? 'All settings are hidden by your filter.'
+                : 'No performance settings available.'}
+            </p>
+            {hideUnsupported && tweaks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setHideUnsupported(false)}
+                className="rounded-xl border border-border bg-elevated px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+              >
+                Show All Settings
+              </button>
+            )}
+          </section>
+        ) : (
         <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {sortedTweaks.map((tweak) => {
             const isBusy = busyKey === `tweak:${tweak.id}`;
@@ -1288,6 +1367,7 @@ export function OptimizerView({
             const osGated = !tweak.supported;
             const disabled = osGated || adminLocked || busyKey !== null;
             const confirming = confirmTweakId === tweak.id;
+            const techExpanded = expandedTechIds.has(tweak.id);
             const showOsBadge =
               Boolean(tweak.osSupportLabel) && tweak.osSupportLabel !== 'Win10 / Win11';
 
@@ -1305,10 +1385,10 @@ export function OptimizerView({
                     <div className="flex flex-wrap items-center gap-1.5">
                       {osGated ? (
                         <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-muted">
-                          OS Gated
+                          Not for your Windows
                         </span>
                       ) : tweak.isOptimized ? (
-                        <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                        <span className="rounded-md bg-emerald-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-emerald-accent dark:text-anchor">
                           Optimized
                         </span>
                       ) : (
@@ -1317,7 +1397,7 @@ export function OptimizerView({
                         </span>
                       )}
                       {tweak.risk === 'moderate' && (
-                        <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                        <span className="rounded-md bg-amber-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-amber-accent dark:text-anchor">
                           Moderate
                         </span>
                       )}
@@ -1329,7 +1409,7 @@ export function OptimizerView({
                       {tweak.desktopOnly && hasBattery && (
                         <span
                           title="Battery detected on this device — skipping this tweak preserves laptop battery life."
-                          className="rounded-md bg-amber-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent"
+                          className="rounded-md bg-amber-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-strong dark:text-amber-accent"
                         >
                           Laptop · Skip
                         </span>
@@ -1346,7 +1426,19 @@ export function OptimizerView({
                     {tweak.description}
                   </p>
 
-                  <div className="mt-3 rounded-xl border border-border bg-elevated px-3 py-2 font-mono text-[11px] text-ink-muted">
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      aria-expanded={techExpanded}
+                      onClick={() => toggleTechDetails(tweak.id)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink"
+                    >
+                      {techExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                      Technical details
+                    </button>
+
+                    {techExpanded && (
+                      <div className="mt-2 rounded-xl border border-border bg-elevated px-3 py-2 font-mono text-[11px] text-ink-muted">
                     <div className="truncate">
                       {tweak.registryPath}\{tweak.valueName}
                     </div>
@@ -1379,6 +1471,8 @@ export function OptimizerView({
                         ))}
                       </div>
                     )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1386,12 +1480,12 @@ export function OptimizerView({
                   {osGated ? (
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted">
                       <Info size={13} className="shrink-0" />
-                      {tweak.unsupportedReason}
+                      {tweak.unsupportedReason || 'Not available on this Windows version.'}
                     </span>
                   ) : adminLocked ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-accent">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-strong dark:text-amber-accent">
                       <Lock size={13} />
-                      Run DGC_RigPulse as Administrator to edit HKLM
+                      Run as Administrator to change this setting
                     </span>
                   ) : (
                     <span className="text-[11px] uppercase tracking-wide text-ink-muted">
@@ -1428,7 +1522,7 @@ export function OptimizerView({
                           type="button"
                           disabled={disabled}
                           onClick={() => void handleTweakAction(tweak, 'recommended')}
-                          className="rounded-xl bg-amber-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                          className="rounded-xl bg-amber-strong px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-amber-accent dark:text-anchor"
                         >
                           {isBusy ? 'Applying...' : 'Confirm'}
                         </button>
@@ -1438,7 +1532,7 @@ export function OptimizerView({
                         type="button"
                         disabled={disabled}
                         onClick={() => void handleTweakAction(tweak, 'recommended')}
-                        className="rounded-xl bg-emerald-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                        className="rounded-xl bg-emerald-strong px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                       >
                         {isBusy ? 'Applying...' : 'Apply Tweak'}
                       </button>
@@ -1449,6 +1543,7 @@ export function OptimizerView({
             );
           })}
         </section>
+        )
       ) : tab === 'startup' ? (
         /* Startup Apps & Impact Inspector */
         <section className="surface-card-crafted overflow-hidden rounded-[20px]">
@@ -1459,7 +1554,7 @@ export function OptimizerView({
                   { id: 'all', label: 'All', count: startupCounts.all },
                   { id: 'enabled', label: 'Enabled', count: startupCounts.enabled },
                   { id: 'high', label: 'High Impact', count: startupCounts.high },
-                  { id: 'orphaned', label: 'Orphaned', count: startupCounts.orphaned },
+                  { id: 'orphaned', label: 'Missing File', count: startupCounts.orphaned },
                   { id: 'disabled', label: 'Disabled', count: startupCounts.disabled },
                 ] as const
               ).map((pill) => {
@@ -1479,13 +1574,13 @@ export function OptimizerView({
                     {pill.label}
                     <span
                       className={cn(
-                        'rounded px-1.5 py-0.2 font-mono text-[10px]',
+                        'rounded px-1.5 py-0.5 font-mono text-[10px]',
                         active
                           ? 'bg-white/20 text-inherit dark:bg-black/20'
                           : pill.id === 'orphaned' && pill.count > 0
                             ? 'bg-coral-accent text-white'
                             : pill.id === 'high' && pill.count > 0
-                              ? 'bg-amber-accent text-white dark:text-anchor'
+                              ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                               : 'bg-elevated text-ink-muted'
                       )}
                     >
@@ -1496,14 +1591,14 @@ export function OptimizerView({
               })}
             </div>
             <span className="text-[11px] text-ink-muted">
-              Impact badges inspect executable metadata and target existence locally.
+              Checks app file details and whether the program still exists.
             </span>
           </div>
 
           <div className="divide-y divide-border">
             {filteredStartup.length === 0 ? (
               <div className="p-8 text-center text-sm text-ink-muted">
-                No matching Windows Run startup entries found.
+                No matching startup apps found.
               </div>
             ) : (
               filteredStartup.map((item) => {
@@ -1514,13 +1609,13 @@ export function OptimizerView({
                   impact === 'orphaned'
                     ? 'bg-coral-accent text-white'
                     : impact === 'high'
-                      ? 'bg-amber-accent text-white dark:text-anchor'
+                      ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                       : impact === 'medium'
                         ? 'border border-border bg-card text-ink-secondary'
                         : 'bg-elevated text-ink-muted';
                 const impactLabel =
                   impact === 'orphaned'
-                    ? 'Orphaned'
+                    ? 'Missing File'
                     : impact === 'high'
                       ? 'High Impact'
                       : impact === 'medium'
@@ -1537,8 +1632,21 @@ export function OptimizerView({
                         <span className="font-display text-sm font-semibold text-ink">
                           {item.name}
                         </span>
-                        <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink-secondary">
-                          {item.runKey === 'Run32' ? `${item.scope} (32-bit)` : item.scope}
+                        <span
+                          className={cn(
+                            'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            item.enabled
+                              ? 'bg-emerald-accent/15 text-emerald-strong dark:text-emerald-accent'
+                              : 'bg-elevated text-ink-muted'
+                          )}
+                        >
+                          {item.enabled ? 'Enabled' : 'Disabled'}
+                        </span>
+                        <span
+                          title={item.runKey === 'Run32' ? `${item.scope} (32-bit)` : item.scope}
+                          className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary"
+                        >
+                          {item.scope === 'HKCU' ? 'Just You' : 'All Users'}
                         </span>
                         <span
                           title={item.impactReason || impactLabel}
@@ -1565,7 +1673,7 @@ export function OptimizerView({
                           {item.fileDescription && <span>{item.fileDescription}</span>}
                           {impact === 'orphaned' && (
                             <span className="font-medium text-coral-accent">
-                              Missing executable on disk
+                              File no longer exists
                             </span>
                           )}
                         </div>
@@ -1577,7 +1685,7 @@ export function OptimizerView({
 
                     <div className="flex shrink-0 items-center gap-3">
                       {locked && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-accent">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-strong dark:text-amber-accent">
                           <Lock size={12} />
                           Admin
                         </span>
@@ -1589,12 +1697,12 @@ export function OptimizerView({
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40',
                           item.enabled
-                            ? 'bg-emerald-accent text-white dark:text-anchor'
-                            : 'border border-border bg-elevated text-ink-secondary hover:text-ink'
+                            ? 'border border-border bg-elevated text-ink-secondary hover:border-border-strong hover:text-ink'
+                            : 'bg-emerald-strong text-white hover:opacity-90 dark:bg-emerald-accent dark:text-anchor'
                         )}
                       >
                         <Power size={13} />
-                        {isBusy ? 'Saving...' : item.enabled ? 'Enabled' : 'Disabled'}
+                        {isBusy ? 'Saving...' : item.enabled ? 'Turn Off' : 'Turn On'}
                       </button>
                     </div>
                   </div>
@@ -1607,14 +1715,11 @@ export function OptimizerView({
         /* Third-Party Scheduled Tasks Table */
         <section className="surface-card-crafted overflow-hidden rounded-[20px]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-3 text-xs text-ink-secondary">
-            <span>
-              Non-Microsoft scheduled tasks only (<code className="font-mono">\Microsoft\*</code>{' '}
-              and Windows core tasks are strictly protected).
-            </span>
+            <span>Built-in Microsoft tasks are hidden and protected.</span>
             {!isAdmin && (
-              <span className="inline-flex items-center gap-1 font-medium text-amber-accent">
+              <span className="inline-flex items-center gap-1 font-medium text-amber-strong dark:text-amber-accent">
                 <Lock size={12} />
-                Run as Administrator to toggle tasks
+                Run as Administrator to change tasks
               </span>
             )}
           </div>
@@ -1622,6 +1727,21 @@ export function OptimizerView({
             {tasksLoading ? (
               <div className="p-8 text-center text-sm text-ink-muted">
                 Scanning third-party scheduled tasks...
+              </div>
+            ) : tasksError ? (
+              <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+                <p className="text-sm font-medium text-coral-accent">{tasksError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    tasksAttemptedRef.current = false;
+                    void loadTasks();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+                >
+                  <RefreshCw size={13} />
+                  Retry
+                </button>
               </div>
             ) : filteredTasks.length === 0 ? (
               <div className="p-8 text-center text-sm text-ink-muted">
@@ -1640,6 +1760,16 @@ export function OptimizerView({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-display text-sm font-semibold text-ink">
                           {task.taskName}
+                        </span>
+                        <span
+                          className={cn(
+                            'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                            task.enabled
+                              ? 'bg-emerald-accent/15 text-emerald-strong dark:text-emerald-accent'
+                              : 'bg-elevated text-ink-muted'
+                          )}
+                        >
+                          {task.enabled ? 'Enabled' : 'Disabled'}
                         </span>
                         <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary">
                           {task.taskPath}
@@ -1673,12 +1803,12 @@ export function OptimizerView({
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40',
                           task.enabled
-                            ? 'bg-emerald-accent text-white dark:text-anchor'
-                            : 'border border-border bg-elevated text-ink-secondary hover:text-ink'
+                            ? 'border border-border bg-elevated text-ink-secondary hover:border-border-strong hover:text-ink'
+                            : 'bg-emerald-strong text-white hover:opacity-90 dark:bg-emerald-accent dark:text-anchor'
                         )}
                       >
                         <Power size={13} />
-                        {isBusy ? 'Saving...' : task.enabled ? 'Enabled' : 'Disabled'}
+                        {isBusy ? 'Saving...' : task.enabled ? 'Turn Off' : 'Turn On'}
                       </button>
                     </div>
                   </div>
@@ -1690,22 +1820,42 @@ export function OptimizerView({
       ) : (
         /* Third-Party Services Table */
         <section className="surface-card-crafted overflow-hidden rounded-[20px]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-3 text-xs text-ink-secondary">
-            <span>
-              Non-Microsoft third-party services only. Windows core, System32, and{' '}
-              <code className="font-mono">svchost.exe</code> services are excluded and protected.
-            </span>
-            {!isAdmin && (
-              <span className="inline-flex items-center gap-1 font-medium text-amber-accent">
-                <Lock size={12} />
-                Run as Administrator to change startup mode
-              </span>
-            )}
+          <div className="flex flex-col gap-1 border-b border-border bg-elevated/50 px-5 py-3 text-xs text-ink-secondary">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>Core Windows services are hidden and protected.</span>
+              {!isAdmin && (
+                <span className="inline-flex items-center gap-1 font-medium text-amber-strong dark:text-amber-accent">
+                  <Lock size={12} />
+                  Run as Administrator to change startup mode
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-ink-muted">
+              <strong className="font-semibold text-ink-secondary">Auto</strong> starts with
+              Windows, <strong className="font-semibold text-ink-secondary">Manual</strong> starts
+              only when needed, and{' '}
+              <strong className="font-semibold text-ink-secondary">Disabled</strong> won&apos;t run.
+            </p>
           </div>
           <div className="divide-y divide-border">
             {servicesLoading ? (
               <div className="p-8 text-center text-sm text-ink-muted">
                 Inspecting third-party Windows services...
+              </div>
+            ) : servicesError ? (
+              <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+                <p className="text-sm font-medium text-coral-accent">{servicesError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    servicesAttemptedRef.current = false;
+                    void loadServices();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+                >
+                  <RefreshCw size={13} />
+                  Retry
+                </button>
               </div>
             ) : filteredServices.length === 0 ? (
               <div className="p-8 text-center text-sm text-ink-muted">
@@ -1732,7 +1882,7 @@ export function OptimizerView({
                           className={cn(
                             'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                             svc.state === 'Running'
-                              ? 'bg-emerald-accent text-white dark:text-anchor'
+                              ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                               : 'bg-elevated text-ink-muted'
                           )}
                         >
@@ -1760,7 +1910,7 @@ export function OptimizerView({
                               'rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50',
                               active
                                 ? mode === 'Disabled'
-                                  ? 'bg-amber-accent text-white opacity-100! dark:text-anchor'
+                                  ? 'bg-amber-strong text-white opacity-100! dark:bg-amber-accent dark:text-anchor'
                                   : 'bg-anchor text-on-anchor opacity-100! dark:bg-emerald-accent dark:text-anchor'
                                 : 'text-ink-secondary hover:text-ink'
                             )}

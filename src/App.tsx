@@ -14,6 +14,9 @@ const CleanerView = lazy(() =>
 const OptimizerView = lazy(() =>
   import('./components/OptimizerView').then((m) => ({ default: m.OptimizerView }))
 );
+const SecurityView = lazy(() =>
+  import('./components/SecurityView').then((m) => ({ default: m.SecurityView }))
+);
 const DiagnosticsView = lazy(() =>
   import('./components/DiagnosticsView').then((m) => ({ default: m.DiagnosticsView }))
 );
@@ -165,7 +168,7 @@ export function App() {
         .catch((err) => {
           if (cancelled || signal.aborted) return;
           setConnectionError(
-            err instanceof Error ? err.message : 'Unable to reach local DGC_RigPulse daemon.'
+            err instanceof Error ? err.message : 'Unable to reach the DGC_RigPulse background service.'
           );
           if (err instanceof ApiRequestError && (err.status === 401 || err.status === 403)) {
             return;
@@ -229,6 +232,7 @@ export function App() {
                 {section === 'optimizer' && (
                   <OptimizerView isAdmin={isAdmin} hasBattery={hasBattery} />
                 )}
+                {section === 'security' && <SecurityView isAdmin={isAdmin} />}
                 {section === 'diagnostics' && <DiagnosticsView isAdmin={isAdmin} />}
                 {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
                 {section === 'safety' && (

@@ -35,7 +35,8 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const [visibleCount, setVisibleCount] = useState(AUDIT_PAGE_SIZE);
   const [dataDir, setDataDir] = useState<string>('%LOCALAPPDATA%\\DGC_RigPulse');
   const [loading, setLoading] = useState(true);
-  const [restoreDesc, setRestoreDesc] = useState('DGC_RigPulse Pre-Optimization Checkpoint');
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [restoreDesc, setRestoreDesc] = useState('DGC_RigPulse Safety Checkpoint');
   const [creatingRestore, setCreatingRestore] = useState(false);
   const [revertingId, setRevertingId] = useState<string | null>(null);
   const [confirmRevertAll, setConfirmRevertAll] = useState(false);
@@ -154,6 +155,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     }
     const seq = ++auditSeqRef.current;
     setLoading(true);
+    setAuditError(null);
     try {
       const res = await apiGet<{ ok: true; entries: AuditEntry[]; dataDir?: string }>(
         '/api/safety/audit',
@@ -161,12 +163,15 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       );
       if (effectiveSignal.aborted || !mountedRef.current || seq !== auditSeqRef.current) return;
       setEntries(res.entries);
+      setAuditError(null);
       if (res.dataDir) setDataDir(res.dataDir);
     } catch (err) {
       if (effectiveSignal.aborted || !mountedRef.current || seq !== auditSeqRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Failed to load action history.';
+      setAuditError(msg);
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to load rollback log.',
+        text: msg,
       });
     } finally {
       if (!effectiveSignal.aborted && mountedRef.current && seq === auditSeqRef.current) {
@@ -433,12 +438,16 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       if (res.failedCount > 0) {
         setBanner({
           kind: 'err',
-          text: `Reverted ${res.revertedCount} of ${res.totalAttempted} action(s). ${res.failedCount} failed: ${res.failures[0]?.error || 'Check privileges.'}`,
+          text: `Reverted ${res.revertedCount} of ${res.totalAttempted} action(s). ${res.failedCount} failed: ${res.failures[0]?.error || 'Check permissions.'}`,
         });
       } else {
+        const skippedNote =
+          res.skippedSecurityCount && res.skippedSecurityCount > 0
+            ? ` (${res.skippedSecurityCount} removed antivirus exclusion${res.skippedSecurityCount === 1 ? '' : 's'} left untouched for safety — restore individually if needed.)`
+            : '';
         setBanner({
           kind: 'ok',
-          text: `Reverted all ${res.revertedCount} active RigPulse change${res.revertedCount === 1 ? '' : 's'} in reverse chronological order.`,
+          text: `Reverted ${res.revertedCount} active RigPulse change${res.revertedCount === 1 ? '' : 's'}.${skippedNote}`,
         });
       }
       await loadAudit();
@@ -506,7 +515,12 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     }
   }
 
-  const revertibleCount = entries.filter((e) => e.reversible && e.status !== 'reverted').length;
+  const bulkRevertibleCount = entries.filter(
+    (e) => e.reversible && e.status !== 'reverted' && e.action !== 'remove-defender-exclusion'
+  ).length;
+  const totalRevertibleCount = entries.filter(
+    (e) => e.reversible && e.status !== 'reverted'
+  ).length;
 
   const safeReleaseUrl = safeHttpsUrl(updater?.releaseUrl);
 
@@ -514,43 +528,46 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     <div className="flex flex-col gap-6">
       <section className="surface-card-crafted rounded-[20px] p-6">
         <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-          Safety, Updates & Rollback
+          Safety &amp; Updates
         </h1>
         <p className="mt-1 text-sm text-ink-secondary">
-          Manage DGC_RigPulse versions with mandatory SHA-256 verification, create Windows System
-          Restore Points, and review or revert actions logged to{' '}
-          <code className="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs text-ink">
-            {dataDir}\audit-log.json
-          </code>
-          .
+          Keep DGC_RigPulse updated with verified downloads, create Windows Restore Points, export a
+          PC health report, or undo past changes.
         </p>
       </section>
 
       {banner && (
         <div
-          role="status"
+          role={banner.kind === 'err' ? 'alert' : 'status'}
           className={cn(
-            'rounded-xl border px-4 py-3 text-sm font-medium',
+            'flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
             banner.kind === 'ok'
               ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
               : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
           )}
         >
-          {banner.text}
+          <span>{banner.text}</span>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            className="shrink-0 text-xs font-semibold text-ink-muted hover:text-ink"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
-      {/* Privilege + Restore Point Split */}
+      {/* Permissions + Restore Point Split */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <article className="surface-card-crafted rounded-[20px] p-5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-bold text-ink">Elevation Status</h2>
+            <h2 className="font-display text-base font-bold text-ink">App Permissions</h2>
             {isAdmin ? (
-              <span className="rounded-md bg-emerald-accent px-2.5 py-0.5 text-xs font-semibold text-white dark:text-anchor">
+              <span className="rounded-md bg-emerald-strong px-2.5 py-0.5 text-xs font-semibold text-white dark:bg-emerald-accent dark:text-anchor">
                 Administrator
               </span>
             ) : (
-              <span className="rounded-md bg-amber-accent px-2.5 py-0.5 text-xs font-semibold text-white dark:text-anchor">
+              <span className="rounded-md bg-amber-strong px-2.5 py-0.5 text-xs font-semibold text-white dark:bg-amber-accent dark:text-anchor">
                 Standard User
               </span>
             )}
@@ -558,35 +575,23 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
 
           {isAdmin ? (
             <p className="mt-3 text-xs leading-relaxed text-ink-secondary">
-              DGC_RigPulse is running elevated. Full access to HKLM tweaks, machine-wide startup items,
-              Windows Update cache cleanup, driver backup export, and System Restore Points is
-              unlocked.
+              Running with Administrator permissions. All features are unlocked, including
+              system-wide optimizations, Windows file repairs, antivirus exclusion cleanup, driver
+              backups, and Restore Points.
             </p>
-          ) : updater?.installMode === 'source' ? (
-            <div className="mt-3 space-y-2.5 text-xs text-ink-secondary">
-              <p>
-                User-level tweaks, cache cleaning, live telemetry, and Winget upgrades work right
-                now. To unlock HKLM tweaks, machine-wide startup items, driver export backups, and
-                System Restore Points, launch{' '}
-                <code className="rounded bg-elevated px-1.5 py-0.5 font-mono text-ink">
-                  DGC_RigPulse.exe
-                </code>{' '}
-                or run from an elevated PowerShell terminal:
-              </p>
-              <pre className="overflow-x-auto rounded-xl border border-border bg-elevated p-3 font-mono text-[11px] text-ink">
-                npm.cmd start
-              </pre>
-            </div>
           ) : (
             <div className="mt-3 space-y-2 text-xs leading-relaxed text-ink-secondary">
               <p>
-                User-level tweaks, cache cleaning, live telemetry, and Winget upgrades work right
-                now. To unlock HKLM tweaks, machine-wide startup items, DISM/SFC system repairs,
-                driver export backups, and System Restore Points, close this window and relaunch{' '}
+                Most features work right now, including live monitoring, cache cleanup, security
+                checkup, and app updates.
+              </p>
+              <p>
+                To unlock system-wide settings, Windows file repairs, antivirus exclusion cleanup,
+                driver backups, and Restore Points, close this window and open{' '}
                 <code className="rounded bg-elevated px-1.5 py-0.5 font-mono text-ink">
                   DGC_RigPulse.exe
                 </code>{' '}
-                as Administrator (accepting the Windows UAC prompt).
+                (right-click and choose <strong>Run as administrator</strong>).
               </p>
             </div>
           )}
@@ -594,14 +599,14 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
 
         <article className="surface-card-crafted rounded-[20px] p-5">
           <div className="flex items-center gap-2">
-            <ShieldCheck size={16} className="text-emerald-accent" />
+            <ShieldCheck size={16} className="text-emerald-strong dark:text-emerald-accent" />
             <h2 className="font-display text-base font-bold text-ink">
               Windows System Restore Point
             </h2>
           </div>
           <p className="mt-1.5 text-xs text-ink-secondary">
-            Creates an OS-level snapshot via <code className="font-mono">Checkpoint-Computer</code>{' '}
-            before major driver or system tuning changes.
+            Save a built-in Windows recovery checkpoint before making major driver or system
+            changes.
           </p>
 
           <form
@@ -619,12 +624,18 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             <button
               type="submit"
               disabled={!isAdmin || creatingRestore || !restoreDesc.trim()}
-              className="inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor 2xl:self-auto"
+              title={isAdmin ? 'Create a Windows Restore Point' : 'Run as Administrator to create Restore Points'}
+              className="inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:bg-emerald-accent dark:text-anchor 2xl:self-auto"
             >
               {!isAdmin && <Lock size={13} />}
-              {creatingRestore ? 'Creating...' : 'Create Checkpoint'}
+              {creatingRestore ? 'Creating...' : 'Create Restore Point'}
             </button>
           </form>
+          {!isAdmin && (
+            <p className="mt-2 text-[11px] text-amber-strong dark:text-amber-accent">
+              Requires Administrator permissions to create a Windows Restore Point.
+            </p>
+          )}
         </article>
       </section>
 
@@ -662,9 +673,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
               {updater?.state === 'disabled'
-                ? 'Automatic update checks are disabled. Click "Check for Updates" to check manually.'
+                ? 'Automatic update checks are turned off. Click "Check for Updates" anytime to check manually.'
                 : updater?.message ??
-                  'Checks GitHub Releases for newer versions and verifies every download against SHA256SUMS.txt before applying. Zero telemetry or machine identifiers are sent.'}
+                  'Checks official releases and verifies every download is genuine before installing. No personal data is ever sent.'}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-ink-muted">
               <label className="inline-flex cursor-pointer items-center gap-2 select-none">
@@ -675,7 +686,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                   onChange={() => void handleToggleAutoCheck()}
                   className="h-3.5 w-3.5 rounded border-border accent-emerald-accent"
                 />
-                <span>Check GitHub Releases automatically on launch</span>
+                <span>Check for app updates automatically when RigPulse opens</span>
               </label>
               {updater?.lastCheckedAt && (
                 <span className="font-mono">
@@ -722,7 +733,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                   {updater.assetSize > 0 && <span>Size: {formatBytes(updater.assetSize)}</span>}
                   {updater.hasChecksums && (
                     <span className="text-emerald-strong dark:text-emerald-accent">
-                      SHA-256 manifest verified
+                      Integrity verified
                     </span>
                   )}
                 </div>
@@ -801,17 +812,18 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <FileDown size={16} className="text-emerald-accent" />
+              <FileDown size={16} className="text-emerald-strong dark:text-emerald-accent" />
               <h2 className="font-display text-base font-bold text-ink">
-                System Health Snapshot Export
+                PC Health Report Export
               </h2>
               <span className="rounded-md bg-elevated px-2 py-0.5 text-[11px] font-semibold text-ink-secondary">
-                100% Local
+                Stays on your PC
               </span>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-              Packages Hardware, NVMe SMART health, Battery, Live Telemetry, Optimizer state,
-              Integrity/Network diagnostics, and Driver health into a single shareable report.
+              Save a single summary of your PC hardware, drive health, battery, security checkup,
+              system tuning, diagnostics, and drivers to share with tech support or keep for
+              reference.
             </p>
             <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 text-[11px] text-ink-muted select-none">
               <input
@@ -821,7 +833,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 onChange={(e) => setRedactReport(e.target.checked)}
                 className="h-3.5 w-3.5 rounded border-border accent-emerald-accent"
               />
-              <span>Redact hostname, local IPs, MAC addresses, and Windows usernames</span>
+              <span>Hide personal details (PC name, username, and network addresses)</span>
             </label>
           </div>
 
@@ -830,32 +842,36 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               type="button"
               disabled={exportingFormat !== null}
               onClick={() => void handleExportReport('markdown')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-strong px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:bg-emerald-accent dark:text-anchor"
             >
               <Download size={13} />
-              {exportingFormat === 'markdown' ? 'Exporting...' : 'Download .md'}
-            </button>
-            <button
-              type="button"
-              disabled={exportingFormat !== null}
-              onClick={() => void handleExportReport('json')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
-            >
-              <Download size={13} />
-              {exportingFormat === 'json' ? 'Exporting...' : 'Download .json'}
+              {exportingFormat === 'markdown' ? 'Saving...' : 'Save Report'}
             </button>
             <button
               type="button"
               disabled={exportingFormat !== null}
               onClick={() => void handleExportReport('copy')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
             >
-              {copiedReport ? <Check size={13} className="text-emerald-accent" /> : <Copy size={13} />}
+              {copiedReport ? (
+                <Check size={13} className="text-emerald-strong dark:text-emerald-accent" />
+              ) : (
+                <Copy size={13} />
+              )}
               {exportingFormat === 'copy'
                 ? 'Copying...'
                 : copiedReport
                   ? 'Copied'
-                  : 'Copy Markdown'}
+                  : 'Copy Summary'}
+            </button>
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => void handleExportReport('json')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-45"
+            >
+              <Download size={13} />
+              {exportingFormat === 'json' ? 'Saving...' : 'Save Data (.json)'}
             </button>
           </div>
         </div>
@@ -864,28 +880,31 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       {/* Audit & Rollback Log */}
       <section className="surface-card-crafted overflow-hidden rounded-[20px]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <History size={16} className="text-ink-muted" />
             <h2 className="font-display text-base font-bold text-ink">
-              Action History & Rollback Log
+              Action History &amp; Undo
             </h2>
-            {revertibleCount > 0 && (
+            {totalRevertibleCount > 0 && (
               <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary numeric-table">
-                {revertibleCount} revertible
+                {totalRevertibleCount} undoable
               </span>
             )}
+            <span className="hidden text-[11px] text-ink-muted sm:inline" title={`${dataDir}\\audit-log.json`}>
+              Saved locally
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {revertibleCount > 0 &&
+            {bulkRevertibleCount > 0 &&
               (!confirmRevertAll ? (
                 <button
                   type="button"
                   disabled={revertingId !== null || revertingAll || loading}
                   onClick={() => setConfirmRevertAll(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-accent/40 bg-amber-accent/10 px-2.5 py-1 text-xs font-semibold text-amber-accent transition-colors hover:bg-amber-accent/20 disabled:opacity-45"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-accent/40 bg-amber-accent/10 px-2.5 py-1 text-xs font-semibold text-amber-strong transition-colors hover:bg-amber-accent/20 disabled:opacity-45 dark:text-amber-accent"
                 >
                   <RotateCcw size={12} />
-                  {revertingAll ? 'Reverting All...' : `Revert All (${revertibleCount})`}
+                  {revertingAll ? 'Undoing All...' : `Undo All (${bulkRevertibleCount})`}
                 </button>
               ) : (
                 <div className="flex items-center gap-1.5">
@@ -896,7 +915,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                     className="inline-flex items-center gap-1 rounded-lg bg-coral-accent px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
                   >
                     <RotateCcw size={12} />
-                    Confirm Revert All
+                    Confirm Undo All
                   </button>
                   <button
                     type="button"
@@ -922,16 +941,32 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
 
         <div className="divide-y divide-border">
           {loading ? (
-            <div className="p-8 text-center text-sm text-ink-muted">Loading audit history...</div>
+            <div className="flex items-center justify-center gap-3 p-8 text-sm text-ink-muted">
+              <RefreshCw size={15} className="animate-spin text-emerald-strong dark:text-emerald-accent" />
+              <span>Loading action history...</span>
+            </div>
+          ) : auditError && entries.length === 0 ? (
+            <div className="flex flex-col items-center gap-3 p-10 text-center">
+              <div className="text-sm font-medium text-coral-accent">{auditError}</div>
+              <button
+                type="button"
+                onClick={() => void loadAudit()}
+                className="rounded-xl bg-emerald-strong px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
+              >
+                Retry
+              </button>
+            </div>
           ) : entries.length === 0 ? (
             <div className="p-10 text-center text-sm text-ink-muted">
-              No changes recorded yet. Actions you run across Cleaner, Optimizer, and Drivers will
-              appear here.
+              No changes recorded yet. Actions you run across Cleaner, Optimizer, Security,
+              Diagnostics, and Drivers will appear here.
             </div>
           ) : (
             <>
               {entries.slice(0, visibleCount).map((entry) => {
                 const canRevert = entry.reversible && entry.status !== 'reverted';
+                const needsAdminToRevert =
+                  entry.action === 'remove-defender-exclusion' && !isAdmin;
                 const isBusy = revertingId === entry.id;
                 return (
                   <div
@@ -949,9 +984,11 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                       </div>
                       <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
                         <span>{formatRelativeDate(entry.timestamp)}</span>
-                        <span>Target: {entry.target}</span>
+                        <span>Item: {entry.target}</span>
                         {entry.status === 'reverted' && (
-                          <span className="text-emerald-accent">Reverted</span>
+                          <span className="font-semibold text-emerald-strong dark:text-emerald-accent">
+                            Restored
+                          </span>
                         )}
                       </div>
                     </div>
@@ -960,19 +997,28 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                       {canRevert ? (
                         <button
                           type="button"
-                          disabled={revertingId !== null || revertingAll}
+                          disabled={revertingId !== null || revertingAll || needsAdminToRevert}
+                          title={
+                            needsAdminToRevert
+                              ? 'Run DGC_RigPulse.exe as Administrator to restore an antivirus exclusion'
+                              : 'Undo this change'
+                          }
                           onClick={() => void handleRevert(entry)}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
                         >
-                          <RotateCcw size={13} />
-                          {isBusy ? 'Reverting...' : 'Revert'}
+                          {needsAdminToRevert ? <Lock size={13} /> : <RotateCcw size={13} />}
+                          {needsAdminToRevert
+                            ? 'Admin Required'
+                            : isBusy
+                              ? 'Restoring...'
+                              : 'Undo'}
                         </button>
                       ) : entry.status === 'reverted' ? (
                         <span className="rounded-md bg-elevated px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
                           Restored
                         </span>
                       ) : (
-                        <span className="text-[11px] text-ink-muted">Logged</span>
+                        <span className="text-[11px] text-ink-muted">Can&apos;t undo</span>
                       )}
                     </div>
                   </div>

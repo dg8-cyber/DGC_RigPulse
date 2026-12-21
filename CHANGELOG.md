@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **PC Security Center — Security Checkup** (`SecurityView`, `server/lib/security.mjs`, `server/index.mjs`): Added a dedicated, plain-English **Security** view featuring a one-glance protection scorecard (`GET /api/security/checkup`) inspecting Windows Defender & Real-Time Protection (with `SecurityCenter2` third-party antivirus awareness so active third-party AV never causes false alarms), Windows Firewall (Domain/Private/Public + third-party firewall detection), BitLocker / Device Encryption (with non-Admin `Shell.Application` fallback), Hardware Security (Secure Boot, TPM 2.0, Core Isolation / Memory Integrity), Admin Permission Prompts (UAC), and Remote Access / legacy SMBv1 exposure — each with clear **Protected / Attention / Off** badges and allowlisted one-click native Windows Settings shortcuts (`POST /api/security/open-setting`).
+- **Hidden Antivirus Exclusions Audit** (`SecurityView`, `server/lib/security.mjs`, `server/lib/optimizer.mjs`): Added an **Antivirus Exclusions** sub-tab (`GET /api/security/exclusions`, `POST /api/security/exclusions/remove`) that inspects Windows Defender folder, file-extension, process, and IP exclusions, filters out non-Admin `N/A:` sentinels, flags risky broad exclusions (`C:\`, `Downloads`, `AppData`, `Temp`, `.exe`/`.ps1`, `powershell.exe`, `cmd.exe`, wildcards) in plain English, and supports two-step Admin removal logged as a one-click reversible entry in **Safety & Updates → Rollback Center** (intentionally excluded from bulk Revert All so undo never accidentally re-opens removed malware exclusions).
+- **Camera, Microphone & Location Privacy Log** (`SecurityView`, `server/lib/security.mjs`): Added a **Camera & Mic Privacy** sub-tab (`GET /api/security/privacy`) reading native Windows `CapabilityAccessManager\ConsentStore` access history for desktop and Microsoft Store apps using exact `BigInt` FILETIME conversion, detecting apps currently using a sensor (**In Use Now** cross-checked against live running processes and recency), showing per-sensor Windows allow/block status, filtering by recent usage or sensor, offering **Show File** in File Explorer for desktop apps, and linking directly to native Windows Privacy Settings.
+- **Security Posture in Health Report Export** (`server/lib/report.mjs`, `SafetyView`): Added **PC Security Summary** (security score, checkup breakdown, and redacted Defender exclusions count/high-risk entries) to exported Markdown and JSON System Health Reports.
+
+### Changed
+- **Plain-English UX & Contrast Polish Across All Views** (`Sidebar`, `OverviewView`, `HardwareView`, `CleanerView`, `OptimizerView`, `DiagnosticsView`, `DriversView`, `SafetyView`, `SecurityView`, `src/index.css`): Simplified technical jargon into everyday plain English across navigation, headings, banners, and empty/error states, removed keyboard-shortcut hints for pure click-driven UX, and tightened WCAG AA contrast tokens (`--accent-emerald-strong`, `--accent-amber-strong`, `--accent-coral-strong`) across Light and Dark modes.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added

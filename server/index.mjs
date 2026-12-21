@@ -53,6 +53,13 @@ import {
   runNetworkProbe,
 } from './lib/diagnostics.mjs';
 import {
+  getDefenderExclusions,
+  getPrivacyAccessLog,
+  getSecurityCheckup,
+  openSecuritySetting,
+  removeDefenderExclusion,
+} from './lib/security.mjs';
+import {
   backupThirdPartyDrivers,
   getActiveWingetJob,
   getDriverInventory,
@@ -906,6 +913,37 @@ export function createRigPulseServer(options = {}) {
         if (method === 'GET' && pathname === '/api/diagnostics/sockets') {
           const result = await getActiveSocketsDiagnostics();
           return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        // Security Center: PC Security Checkup, Antivirus Exclusions Audit, Camera/Mic/Location Privacy Log
+        if (method === 'GET' && pathname === '/api/security/checkup') {
+          const result = await getSecurityCheckup();
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/security/exclusions') {
+          const result = await getDefenderExclusions();
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/security/exclusions/remove') {
+          const body = await readJsonBody(req);
+          const result = await removeDefenderExclusion({
+            type: body.type,
+            value: body.value,
+          });
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/security/privacy') {
+          const result = await getPrivacyAccessLog();
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/security/open-setting') {
+          const body = await readJsonBody(req);
+          const result = await openSecuritySetting(body.settingId);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         // Drivers & Winget Health

@@ -1,0 +1,1809 @@
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import {
+  checkIsAdmin,
+  checkIsAdminStrict,
+  escapePsSingleQuoted,
+  runPowerShellJson,
+} from './ps.mjs';
+import { appendAuditEntry } from './audit-store.mjs';
+
+const FILETIME_EPOCH_OFFSET = 116444736000000000n;
+const FILETIME_TICKS_PER_MS = 10000n;
+const MIN_VALID_UNIX_MS = Date.UTC(2015, 0, 1);
+const MAX_FUTURE_DRIFT_MS = 365 * 24 * 60 * 60 * 1000;
+const UINT32_MAX_SENTINEL = 4294967295;
+const DEFENDER_ADMIN_SENTINEL_RE = /^n\/a:\s*must be an administrator/i;
+
+const EXCLUSION_TYPES = new Set(['path', 'extension', 'process', 'ip']);
+
+// Strictly allowlisted native Windows Settings / Security targets (zero arbitrary URI/command execution)
+export const ALLOWED_SECURITY_SETTINGS = Object.freeze({
+  'windows-security': {
+    label: 'Windows Security',
+    kind: 'uri',
+    target: 'windowsdefender://',
+  },
+  'virus-protection': {
+    label: 'Virus & Threat Protection',
+    kind: 'uri',
+    target: 'windowsdefender://threat',
+  },
+  firewall: {
+    label: 'Firewall & Network Protection',
+    kind: 'uri',
+    target: 'windowsdefender://network',
+  },
+  'device-security': {
+    label: 'Core Isolation & Device Security',
+    kind: 'uri',
+    target: 'windowsdefender://coreisolation',
+  },
+  encryption: {
+    label: 'Device Encryption / BitLocker',
+    kind: 'uri',
+    target: 'ms-settings:deviceencryption',
+  },
+  'remote-desktop': {
+    label: 'Remote Desktop Settings',
+    kind: 'uri',
+    target: 'ms-settings:remotedesktop',
+  },
+  'optional-features': {
+    label: 'Windows Features',
+    kind: 'exe',
+    target: 'OptionalFeatures.exe',
+  },
+  'windows-update': {
+    label: 'Windows Update',
+    kind: 'uri',
+    target: 'ms-settings:windowsupdate',
+  },
+  uac: {
+    label: 'User Account Control Settings',
+    kind: 'exe',
+    target: 'UserAccountControlSettings.exe',
+  },
+  'privacy-camera': {
+    label: 'Camera Privacy Settings',
+    kind: 'uri',
+    target: 'ms-settings:privacy-webcam',
+  },
+  'privacy-microphone': {
+    label: 'Microphone Privacy Settings',
+    kind: 'uri',
+    target: 'ms-settings:privacy-microphone',
+  },
+  'privacy-location': {
+    label: 'Location Privacy Settings',
+    kind: 'uri',
+    target: 'ms-settings:privacy-location',
+  },
+});
+
+const HIGH_RISK_EXCLUSION_EXTENSIONS = new Set([
+  'exe',
+  'dll',
+  'sys',
+  'ps1',
+  'psm1',
+  'bat',
+  'cmd',
+  'vbs',
+  'vbe',
+  'js',
+  'jse',
+  'wsf',
+  'wsh',
+  'hta',
+  'msi',
+  'msp',
+  'scr',
+  'com',
+  'pif',
+  'cpl',
+  'jar',
+  'lnk',
+  'iso',
+  'img',
+  'zip',
+  'rar',
+  '7z',
+  '*',
+]);
+
+const HIGH_RISK_EXCLUSION_PROCESSES = new Set([
+  'powershell.exe',
+  'pwsh.exe',
+  'cmd.exe',
+  'wscript.exe',
+  'cscript.exe',
+  'mshta.exe',
+  'rundll32.exe',
+  'regsvr32.exe',
+  'certutil.exe',
+  'bitsadmin.exe',
+  'msiexec.exe',
+  'explorer.exe',
+  'svchost.exe',
+  'conhost.exe',
+  'regasm.exe',
+  'regsvcs.exe',
+  'msbuild.exe',
+  'curl.exe',
+  'tar.exe',
+  '*',
+]);
+
+const FRIENDLY_APP_OVERRIDES = {
+  'msedge.exe': 'Microsoft Edge',
+  'chrome.exe': 'Google Chrome',
+  'brave.exe': 'Brave Browser',
+  'firefox.exe': 'Mozilla Firefox',
+  'opera.exe': 'Opera Browser',
+  'vivaldi.exe': 'Vivaldi Browser',
+  'discord.exe': 'Discord',
+  'discordptb.exe': 'Discord PTB',
+  'discordcanary.exe': 'Discord Canary',
+  'slack.exe': 'Slack',
+  'zoom.exe': 'Zoom',
+  'teams.exe': 'Microsoft Teams',
+  'ms-teams.exe': 'Microsoft Teams',
+  'obs64.exe': 'OBS Studio',
+  'obs32.exe': 'OBS Studio',
+  'steam.exe': 'Steam',
+  'steamwebhelper.exe': 'Steam',
+  'nvidia broadcast.exe': 'NVIDIA Broadcast',
+  'nvcontainer.exe': 'NVIDIA Container',
+  'code.exe': 'Visual Studio Code',
+  'spotify.exe': 'Spotify',
+  'whatsapp.exe': 'WhatsApp',
+  'telegram.exe': 'Telegram',
+  'signal.exe': 'Signal',
+  'skype.exe': 'Skype',
+  'audacity.exe': 'Audacity',
+  'voicemeeter.exe': 'Voicemeeter',
+  'voicemeeterpro.exe': 'Voicemeeter Banana',
+  'voicemeeter8.exe': 'Voicemeeter Potato',
+  'webex.exe': 'Cisco Webex',
+};
+
+const FRIENDLY_PACKAGED_OVERRIDES = {
+  'microsoft.windowscamera': 'Windows Camera',
+  'microsoft.windowscommunicationsapps': 'Mail & Calendar',
+  'microsoft.outlookforwindows': 'Outlook',
+  'microsoft.gamingapp': 'Xbox App',
+  'microsoft.gamingservices': 'Xbox Gaming Services',
+  'microsoft.xboxgamingoverlay': 'Xbox Game Bar',
+  'microsoft.bingweather': 'MSN Weather',
+  'microsoft.windowsmaps': 'Windows Maps',
+  'microsoft.windowsfeedbackhub': 'Feedback Hub',
+  'microsoft.windowssoundrecorder': 'Sound Recorder',
+  'microsoft.yourphone': 'Phone Link',
+  'microsoft.teams': 'Microsoft Teams',
+  'msteams': 'Microsoft Teams',
+  'microsoft.microsoftofficehub': 'Microsoft 365',
+  'microsoft.gethelp': 'Get Help',
+  'microsoft.screensketch': 'Snipping Tool',
+  'microsoft.copilot': 'Microsoft Copilot',
+  'windows.immersivecontrolpanel': 'Windows Settings',
+  'microsoft.windows.search': 'Windows Search',
+  'microsoft.windows.shellexperiencehost': 'Windows Shell',
+  'microsoft.lockapp': 'Windows Lock Screen',
+  '5319275a.whatsappdesktop': 'WhatsApp',
+  'spotifyab.spotifymusic': 'Spotify',
+};
+
+function toArray(val) {
+  if (val === null || val === undefined) return [];
+  return Array.isArray(val) ? val : [val];
+}
+
+function toBooleanOrNull(val) {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') {
+    if (val === 1) return true;
+    if (val === 0) return false;
+  }
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (lower === 'true' || lower === '1') return true;
+    if (lower === 'false' || lower === '0') return false;
+  }
+  return null;
+}
+
+function sanitizeAgeDays(val) {
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0 || n >= UINT32_MAX_SENTINEL || n > 36500) {
+    return null;
+  }
+  return Math.trunc(n);
+}
+
+/**
+ * Converts a Windows FILETIME (100-nanosecond ticks since 1601-01-01 UTC) to an ISO timestamp.
+ * Uses BigInt to avoid IEEE-754 floating-point precision loss on 18-digit integers.
+ */
+export function filetimeToIso(rawValue, nowMs = Date.now()) {
+  if (rawValue === null || rawValue === undefined || rawValue === '') return null;
+  let ft;
+  try {
+    if (typeof rawValue === 'bigint') {
+      ft = rawValue;
+    } else if (typeof rawValue === 'number') {
+      if (!Number.isFinite(rawValue) || rawValue <= 0) return null;
+      ft = BigInt(Math.trunc(rawValue));
+    } else if (typeof rawValue === 'string') {
+      const cleaned = rawValue.trim();
+      if (!/^\d+$/.test(cleaned)) return null;
+      ft = BigInt(cleaned);
+    } else {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  if (ft <= FILETIME_EPOCH_OFFSET) return null;
+  const unixMsBig = (ft - FILETIME_EPOCH_OFFSET) / FILETIME_TICKS_PER_MS;
+  const unixMs = Number(unixMsBig);
+  if (!Number.isFinite(unixMs)) return null;
+  if (unixMs < MIN_VALID_UNIX_MS || unixMs > nowMs + MAX_FUTURE_DRIFT_MS) return null;
+  const date = new Date(unixMs);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function parseFiletimeBigInt(rawValue) {
+  if (rawValue === null || rawValue === undefined || rawValue === '') return 0n;
+  try {
+    if (typeof rawValue === 'bigint') return rawValue > 0n ? rawValue : 0n;
+    if (typeof rawValue === 'number') {
+      return Number.isFinite(rawValue) && rawValue > 0 ? BigInt(Math.trunc(rawValue)) : 0n;
+    }
+    if (typeof rawValue === 'string' && /^\d+$/.test(rawValue.trim())) {
+      return BigInt(rawValue.trim());
+    }
+  } catch {
+    return 0n;
+  }
+  return 0n;
+}
+
+/**
+ * Decodes Windows SecurityCenter2 AntiVirusProduct productState bitmask.
+ */
+export function decodeAvProductState(productState) {
+  const n = Number(productState);
+  if (!Number.isFinite(n) || n < 0) {
+    return { enabled: false, upToDate: false };
+  }
+  const state = n >>> 0;
+  const scannerNibble = (state >> 12) & 0x0f;
+  const definitionByte = state & 0xff;
+  return {
+    enabled: scannerNibble === 1,
+    upToDate: definitionByte === 0,
+  };
+}
+
+/**
+ * Classifies a Windows Defender exclusion into plain-English risk levels.
+ */
+export function classifyDefenderExclusion(type, rawValue) {
+  const cleanType = typeof type === 'string' ? type.trim().toLowerCase() : '';
+  const value = String(rawValue ?? '').trim();
+  if (!EXCLUSION_TYPES.has(cleanType) || !value) {
+    return {
+      risk: 'review',
+      riskLabel: 'Review',
+      reason: 'Custom antivirus exclusion.',
+    };
+  }
+
+  if (cleanType === 'path') {
+    const norm = value.replace(/\//g, '\\').replace(/\\+$/, '');
+    const lower = norm.toLowerCase();
+
+    if (lower.includes('*') || lower.includes('?')) {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: 'Uses a wildcard path — lets files across multiple folders skip antivirus scans.',
+      };
+    }
+    if (/^[a-z]:$/i.test(lower) || lower === '\\') {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: `Excludes an entire drive (${norm}\\) — malware anywhere on this drive would be ignored.`,
+      };
+    }
+    if (/^[a-z]:\\users$/i.test(lower) || /^[a-z]:\\users\\[^\\]+$/i.test(lower) || lower === '%userprofile%') {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: 'Excludes your entire user profile folder — a common target for infostealers.',
+      };
+    }
+    if (
+      /\\downloads$/i.test(lower) ||
+      /\\downloads\\/i.test(lower) ||
+      lower === '%userprofile%\\downloads' ||
+      lower.startsWith('%userprofile%\\downloads\\')
+    ) {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: 'Excludes your Downloads folder or a file inside it — downloads from the web skip antivirus scanning.',
+      };
+    }
+    if (
+      /\\appdata(?:\\(?:local|roaming|locallow))?$/i.test(lower) ||
+      /\\appdata\\local\\temp(?:\\|$)/i.test(lower) ||
+      /\\temp$/i.test(lower) ||
+      /\\tmp$/i.test(lower) ||
+      /^%(?:appdata|localappdata|temp|tmp)%(?:\\|$)/i.test(lower)
+    ) {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: 'Excludes a broad AppData or Temp folder — malware commonly hides and runs here.',
+      };
+    }
+    if (
+      /^[a-z]:\\(?:windows|windows\\system32|windows\\syswow64|programdata|program files|program files \(x86\))$/i.test(
+        lower
+      ) ||
+      /\\desktop$/i.test(lower) ||
+      /\\documents$/i.test(lower)
+    ) {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: 'Excludes a broad Windows or personal folder — overly wide exclusions weaken protection.',
+      };
+    }
+    return {
+      risk: 'review',
+      riskLabel: 'Review',
+      reason: 'Specific folder or file excluded from scanning — keep only if you recognize and trust it.',
+    };
+  }
+
+  if (cleanType === 'extension') {
+    const ext = value.replace(/^\.+/, '').toLowerCase();
+    if (HIGH_RISK_EXCLUSION_EXTENSIONS.has(ext) || ext.includes('*')) {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: `Skips scanning all .${ext === '*' ? '*' : ext} files — attackers frequently abuse executable and script exclusions.`,
+      };
+    }
+    return {
+      risk: 'review',
+      riskLabel: 'Review',
+      reason: `Skips scanning .${ext} files across your PC — verify you intentionally added this file type.`,
+    };
+  }
+
+  if (cleanType === 'process') {
+    const base = path.win32.basename(value.replace(/\//g, '\\')).toLowerCase();
+    if (HIGH_RISK_EXCLUSION_PROCESSES.has(base) || value.includes('*')) {
+      return {
+        risk: 'high',
+        riskLabel: 'High Risk',
+        reason: `Excludes ${base || value} — malware commonly abuses built-in Windows tools to bypass antivirus.`,
+      };
+    }
+    return {
+      risk: 'review',
+      riskLabel: 'Review',
+      reason: 'Files opened by this program skip real-time scans — keep only if you recognize the app.',
+    };
+  }
+
+  // IP exclusions
+  if (
+    value === '*' ||
+    value === '0.0.0.0' ||
+    value.endsWith('/0') ||
+    value.endsWith('/8') ||
+    value === '::/0'
+  ) {
+    return {
+      risk: 'high',
+      riskLabel: 'High Risk',
+      reason: 'Excludes a very wide network address range from Defender network inspection.',
+    };
+  }
+  return {
+    risk: 'review',
+    riskLabel: 'Review',
+    reason: 'Network address excluded from Defender inspection — keep only if you recognize it.',
+  };
+}
+
+/**
+ * Formats a friendly app display name from a CapabilityAccessManager registry entry.
+ */
+export function formatPrivacyAppName(rawKey, { isPackaged = false, fileDescription = null } = {}) {
+  const raw = String(rawKey ?? '').trim();
+  if (!raw) {
+    return { appName: 'Unknown App', executablePath: null, processName: null };
+  }
+
+  if (!isPackaged) {
+    const decodedPath = raw.replace(/#/g, '\\');
+    const base = path.win32.basename(decodedPath);
+    const lowerBase = base.toLowerCase();
+    const override = FRIENDLY_APP_OVERRIDES[lowerBase];
+    const cleanDesc =
+      typeof fileDescription === 'string' && fileDescription.trim().length >= 2
+        ? fileDescription.trim()
+        : null;
+    const stem = base.replace(/\.exe$/i, '');
+    const appName = override || cleanDesc || stem || decodedPath;
+    return {
+      appName,
+      executablePath: decodedPath,
+      processName: stem.toLowerCase() || null,
+    };
+  }
+
+  // Packaged Microsoft Store / UWP app (e.g. Microsoft.WindowsCamera_8wekyb3d8bbwe)
+  const stripped = raw.replace(/_[a-z0-9]{10,16}$/i, '');
+  const lowerStripped = stripped.toLowerCase();
+  if (FRIENDLY_PACKAGED_OVERRIDES[lowerStripped]) {
+    return {
+      appName: FRIENDLY_PACKAGED_OVERRIDES[lowerStripped],
+      executablePath: null,
+      processName: null,
+    };
+  }
+
+  const parts = stripped.split('.').filter(Boolean);
+  let label = parts.length > 1 ? parts[parts.length - 1] : stripped;
+  label = label
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    appName: label || stripped,
+    executablePath: null,
+    processName: null,
+  };
+}
+
+/**
+ * Builds the plain-English PC Security Checkup scorecard from raw Windows telemetry.
+ */
+export function buildSecurityCheckup(raw = {}, { isAdmin = false } = {}) {
+  const checks = [];
+
+  // 1. Antivirus & Real-Time Protection
+  const mp = raw.defender && typeof raw.defender === 'object' ? raw.defender : {};
+  const avProducts = toArray(raw.avProducts)
+    .filter((p) => p && typeof p.displayName === 'string' && p.displayName.trim())
+    .map((p) => ({
+      name: p.displayName.trim(),
+      ...decodeAvProductState(p.productState),
+    }));
+  const thirdPartyActive = avProducts.find(
+    (p) => p.enabled && !/windows defender|microsoft defender/i.test(p.name)
+  );
+  const wscDefender = avProducts.find((p) => /windows defender|microsoft defender/i.test(p.name));
+  const avEnabled = toBooleanOrNull(mp.antivirusEnabled);
+  const rtpEnabled = toBooleanOrNull(mp.realTimeProtectionEnabled);
+  const tamperEnabled = toBooleanOrNull(mp.isTamperProtected);
+  const sigAgeDays = sanitizeAgeDays(mp.signatureAgeDays);
+  const quickScanAgeDays = sanitizeAgeDays(mp.quickScanAgeDays);
+  const sigUpdatedAt =
+    typeof mp.signatureLastUpdated === 'string' && mp.signatureLastUpdated.trim()
+      ? mp.signatureLastUpdated.trim()
+      : null;
+
+  let avStatus = 'unknown';
+  let avHeadline = 'Could not read antivirus status';
+  let avDetail = 'Open Windows Security to confirm real-time virus protection is turned on.';
+  const avBadges = [];
+
+  if (thirdPartyActive) {
+    avStatus = thirdPartyActive.upToDate ? 'protected' : 'attention';
+    avHeadline = `${thirdPartyActive.name} is protecting this PC`;
+    avDetail = thirdPartyActive.upToDate
+      ? 'Real-time protection is managed by your installed third-party antivirus and definitions are up to date.'
+      : 'Your third-party antivirus is active, but Windows reports its virus definitions may be out of date.';
+    avBadges.push({ label: thirdPartyActive.name, tone: 'ok' });
+    if (!thirdPartyActive.upToDate) {
+      avBadges.push({ label: 'Definitions Outdated', tone: 'warn' });
+    }
+  } else if (avEnabled === true && rtpEnabled === true) {
+    const staleSigs = sigAgeDays !== null && sigAgeDays > 7;
+    const tamperOff = tamperEnabled === false;
+    avStatus = staleSigs || tamperOff ? 'attention' : 'protected';
+    avHeadline =
+      avStatus === 'protected'
+        ? 'Windows Defender real-time shield is active'
+        : tamperOff && staleSigs
+          ? `Tamper Protection is off and virus definitions are ${sigAgeDays} days old`
+          : tamperOff
+            ? 'Antivirus is on, but Tamper Protection is off'
+            : `Virus definitions are ${sigAgeDays} days old`;
+    avDetail =
+      avStatus === 'protected'
+        ? 'Files and downloads are scanned automatically in the background to block malware.'
+        : tamperOff && staleSigs
+          ? 'Turn on Tamper Protection and check for virus definition updates in Windows Security.'
+          : tamperOff
+            ? 'Turn on Tamper Protection in Windows Security so malware cannot silently disable your antivirus.'
+            : 'Open Windows Security and check for virus definition updates to stay protected against new threats.';
+    avBadges.push({ label: 'Real-Time: On', tone: 'ok' });
+    if (tamperEnabled === true) {
+      avBadges.push({ label: 'Tamper Protection: On', tone: 'ok' });
+    } else if (tamperEnabled === false) {
+      avBadges.push({ label: 'Tamper Protection: Off', tone: 'warn' });
+    }
+    if (sigAgeDays !== null) {
+      avBadges.push({
+        label: sigAgeDays === 0 ? 'Definitions: Today' : `Definitions: ${sigAgeDays}d old`,
+        tone: staleSigs ? 'warn' : 'ok',
+      });
+    }
+    if (quickScanAgeDays !== null) {
+      avBadges.push({
+        label: quickScanAgeDays === 0 ? 'Last Scan: Today' : `Last Scan: ${quickScanAgeDays}d ago`,
+        tone: 'neutral',
+      });
+    }
+  } else if (avEnabled === false || rtpEnabled === false) {
+    avStatus = 'off';
+    avHeadline = 'Real-time antivirus protection is turned off';
+    avDetail =
+      'Without real-time scanning, malicious downloads and infostealers can run unchecked. Turn it back on in Windows Security.';
+    avBadges.push({ label: 'Real-Time: Off', tone: 'danger' });
+    if (tamperEnabled === false) {
+      avBadges.push({ label: 'Tamper Protection: Off', tone: 'warn' });
+    }
+  } else if (wscDefender) {
+    if (wscDefender.enabled) {
+      avStatus = wscDefender.upToDate ? 'protected' : 'attention';
+      avHeadline = wscDefender.upToDate
+        ? 'Windows Defender is protecting this PC'
+        : 'Windows Defender is on, but virus definitions may be out of date';
+      avDetail = wscDefender.upToDate
+        ? 'Windows Security reports Defender is active and up to date.'
+        : 'Open Windows Security and check for virus definition updates.';
+      avBadges.push({ label: 'Windows Defender: On', tone: 'ok' });
+      if (!wscDefender.upToDate) {
+        avBadges.push({ label: 'Definitions Outdated', tone: 'warn' });
+      }
+    } else {
+      avStatus = 'off';
+      avHeadline = 'Windows Defender appears to be turned off';
+      avDetail = 'Open Windows Security to confirm real-time virus protection is active.';
+      avBadges.push({ label: 'Windows Defender: Off', tone: 'danger' });
+    }
+  }
+
+  checks.push({
+    id: 'antivirus',
+    title: 'Antivirus & Real-Time Shield',
+    status: avStatus,
+    headline: avHeadline,
+    explanation: avDetail,
+    whyItMatters: 'Blocks ransomware, trojans, and password stealers before they can run.',
+    settingId: 'virus-protection',
+    actionLabel: 'Open Virus Protection',
+    badges: avBadges,
+    meta: {
+      signatureLastUpdated: sigUpdatedAt,
+      signatureAgeDays: sigAgeDays,
+      quickScanAgeDays,
+    },
+  });
+
+  // 2. Windows Firewall (with third-party FirewallProduct awareness)
+  const fwProducts = toArray(raw.firewallProducts)
+    .filter((p) => p && typeof p.displayName === 'string' && p.displayName.trim())
+    .map((p) => ({
+      name: p.displayName.trim(),
+      ...decodeAvProductState(p.productState),
+    }));
+  const thirdPartyFirewall = fwProducts.find(
+    (p) => p.enabled && !/windows firewall|windows defender firewall|microsoft defender firewall/i.test(p.name)
+  );
+  const fwProfiles = toArray(raw.firewall)
+    .filter((p) => p && typeof p.name === 'string')
+    .map((p) => ({
+      name: p.name.trim(),
+      enabled: toBooleanOrNull(p.enabled) === true,
+    }));
+
+  let fwStatus = 'unknown';
+  let fwHeadline = 'Could not read Firewall profiles';
+  let fwDetail = 'Open Windows Security to verify your network firewall is active.';
+  let fwBadges = fwProfiles.map((p) => ({
+    label: `${p.name}: ${p.enabled ? 'On' : 'Off'}`,
+    tone: p.enabled ? 'ok' : 'danger',
+  }));
+
+  if (thirdPartyFirewall) {
+    fwStatus = 'protected';
+    fwHeadline = `${thirdPartyFirewall.name} is managing your firewall`;
+    fwDetail = 'Incoming network connections are filtered by your installed third-party firewall.';
+    fwBadges = [{ label: `${thirdPartyFirewall.name}: Active`, tone: 'ok' }];
+  } else if (fwProfiles.length > 0) {
+    const enabledCount = fwProfiles.filter((p) => p.enabled).length;
+    const disabledNames = fwProfiles.filter((p) => !p.enabled).map((p) => p.name);
+    if (enabledCount === fwProfiles.length) {
+      fwStatus = 'protected';
+      fwHeadline = 'All Windows Firewall profiles are active';
+      fwDetail = 'Incoming network connections are filtered across Private, Public, and Domain networks.';
+    } else if (enabledCount === 0) {
+      fwStatus = 'off';
+      fwHeadline = 'Windows Firewall is completely turned off';
+      fwDetail = 'Your PC is accepting unsolicited inbound traffic. Turn Windows Firewall back on immediately.';
+    } else {
+      fwStatus = 'attention';
+      fwHeadline = `Firewall is off for ${disabledNames.join(', ')} network${disabledNames.length > 1 ? 's' : ''}`;
+      fwDetail = 'Keep all three firewall profiles enabled so coffee-shop Wi-Fi and untrusted networks stay blocked.';
+    }
+  }
+
+  checks.push({
+    id: 'firewall',
+    title: 'Windows Firewall',
+    status: fwStatus,
+    headline: fwHeadline,
+    explanation: fwDetail,
+    whyItMatters: 'Blocks unauthorized incoming connections and network attacks from other devices.',
+    settingId: 'firewall',
+    actionLabel: 'Open Firewall Settings',
+    badges: fwBadges,
+  });
+
+  // 3. Drive Encryption (BitLocker / Device Encryption)
+  const bl = raw.bitlocker && typeof raw.bitlocker === 'object' ? raw.bitlocker : {};
+  const systemDrive =
+    typeof bl.driveLetter === 'string' && bl.driveLetter.trim() ? bl.driveLetter.trim() : 'C:';
+  const blProtection = typeof bl.protectionStatus === 'number' ? bl.protectionStatus : null;
+  const blConversion = typeof bl.conversionStatus === 'number' ? bl.conversionStatus : null;
+  const blShellCode = typeof bl.shellCode === 'number' ? bl.shellCode : null;
+
+  let encStatus = 'unknown';
+  let encHeadline = `Could not confirm encryption on ${systemDrive}`;
+  let encDetail = 'Open Windows Device Encryption settings to check BitLocker status.';
+  const encBadges = [];
+
+  // Shell System.Volume.BitLockerProtection codes:
+  // 1=On, 2=Off, 3=Encrypting, 4=Decrypting, 5=Suspended, 6=Locked, 7=WaitingForActivation, 8=Encrypting
+  if (blProtection === 1 || blShellCode === 1) {
+    encStatus = 'protected';
+    encHeadline = `System drive (${systemDrive}) is encrypted`;
+    encDetail = 'Your files are scrambled at rest so nobody can read your drive if the PC is lost or stolen.';
+    encBadges.push({ label: `${systemDrive} Encrypted`, tone: 'ok' });
+  } else if (blShellCode === 5) {
+    encStatus = 'attention';
+    encHeadline = `Drive encryption on ${systemDrive} is paused`;
+    encDetail = 'BitLocker protection is currently suspended. Resume protection in Windows settings.';
+    encBadges.push({ label: `${systemDrive} Paused`, tone: 'warn' });
+  } else if (blConversion === 2 || blShellCode === 3 || blShellCode === 8) {
+    encStatus = 'attention';
+    encHeadline = `Drive ${systemDrive} is currently encrypting`;
+    encDetail = 'Encryption is still in progress and will finish automatically in the background.';
+    encBadges.push({ label: 'Encrypting...', tone: 'warn' });
+  } else if (blShellCode === 7) {
+    encStatus = 'attention';
+    encHeadline = `Device encryption on ${systemDrive} is waiting to activate`;
+    encDetail = 'Sign in with a Microsoft account or back up your recovery key to finish turning on protection.';
+    encBadges.push({ label: 'Waiting for Key Backup', tone: 'warn' });
+  } else if (blProtection === 0 || blShellCode === 2 || blShellCode === 4) {
+    encStatus = 'attention';
+    encHeadline = `System drive (${systemDrive}) is not encrypted`;
+    encDetail =
+      'Files on your drive are not encrypted. Strongly recommended for laptops; optional on a locked-down home desktop.';
+    encBadges.push({ label: `${systemDrive} Not Encrypted`, tone: 'warn' });
+  }
+
+  checks.push({
+    id: 'encryption',
+    title: 'Drive Encryption (BitLocker)',
+    status: encStatus,
+    headline: encHeadline,
+    explanation: encDetail,
+    whyItMatters: 'Protects saved passwords, photos, and documents if your PC or SSD is ever stolen.',
+    settingId: 'encryption',
+    actionLabel: 'Open Encryption Settings',
+    badges: encBadges,
+  });
+
+  // 4. Hardware Protection (Secure Boot, TPM 2.0, Core Isolation / Memory Integrity)
+  const hw = raw.hardwareSecurity && typeof raw.hardwareSecurity === 'object' ? raw.hardwareSecurity : {};
+  const secureBoot = toBooleanOrNull(hw.secureBoot);
+  const tpmReady = toBooleanOrNull(hw.tpmReady);
+  const memoryIntegrity = toBooleanOrNull(hw.memoryIntegrity);
+  const tpmSpec =
+    typeof hw.tpmSpecVersion === 'string' && hw.tpmSpecVersion.trim()
+      ? hw.tpmSpecVersion.split(',')[0].trim()
+      : null;
+
+  const hwBadges = [];
+  if (secureBoot !== null) {
+    hwBadges.push({
+      label: `Secure Boot: ${secureBoot ? 'On' : 'Off'}`,
+      tone: secureBoot ? 'ok' : 'warn',
+    });
+  }
+  if (tpmReady !== null) {
+    hwBadges.push({
+      label: tpmReady ? `TPM${tpmSpec ? ` ${tpmSpec}` : ''}: Ready` : 'TPM: Off',
+      tone: tpmReady ? 'ok' : 'warn',
+    });
+  } else if (!isAdmin) {
+    hwBadges.push({ label: 'TPM: Run as Admin to check', tone: 'neutral' });
+  }
+  if (memoryIntegrity !== null) {
+    hwBadges.push({
+      label: `Memory Integrity: ${memoryIntegrity ? 'On' : 'Off'}`,
+      tone: memoryIntegrity ? 'ok' : 'neutral',
+    });
+  }
+
+  let hwStatus = 'unknown';
+  let hwHeadline = 'Could not read hardware security status';
+  let hwDetail = 'Open Core Isolation in Windows Security to inspect hardware protections.';
+
+  if (secureBoot === true && tpmReady === true && memoryIntegrity === true) {
+    hwStatus = 'protected';
+    hwHeadline = 'Secure Boot, TPM, and Memory Integrity are all active';
+    hwDetail = 'Your PC verifies Windows at startup and isolates core system memory against rootkits.';
+  } else if (!isAdmin && secureBoot === true && tpmReady === null && memoryIntegrity === true) {
+    hwStatus = 'protected';
+    hwHeadline = 'Secure Boot & Memory Integrity are active';
+    hwDetail =
+      'Startup security and Memory Integrity are on. Run as Administrator if you also want RigPulse to verify TPM chip status directly.';
+  } else if (secureBoot === true && (tpmReady === true || (!isAdmin && tpmReady === null)) && memoryIntegrity === false) {
+    hwStatus = 'attention';
+    hwHeadline =
+      tpmReady === true
+        ? 'Secure Boot & TPM are on; Memory Integrity is off'
+        : 'Secure Boot is on; Memory Integrity is off';
+    hwDetail =
+      'Startup security is active. Turning on Memory Integrity (Core Isolation) adds extra protection against malicious drivers.';
+  } else if (secureBoot === false && tpmReady === false) {
+    hwStatus = 'off';
+    hwHeadline = 'Secure Boot and TPM are turned off';
+    hwDetail = 'Enabling UEFI Secure Boot and TPM 2.0 in BIOS protects Windows from low-level startup tampering.';
+  } else if (secureBoot !== null || tpmReady !== null || memoryIntegrity !== null) {
+    const offList = [];
+    if (secureBoot === false) offList.push('Secure Boot');
+    if (tpmReady === false) offList.push('TPM 2.0');
+    if (memoryIntegrity === false) offList.push('Memory Integrity');
+    if (offList.length === 0) {
+      hwStatus = 'protected';
+      hwHeadline = 'Detected hardware protections are active';
+      hwDetail =
+        'All readable hardware startup checks are on. Run as Administrator to verify remaining hardware details.';
+    } else {
+      hwStatus = 'attention';
+      hwHeadline =
+        secureBoot === false
+          ? 'Secure Boot is turned off'
+          : tpmReady === false
+            ? 'TPM security chip is not enabled'
+            : `${offList.join(' and ')} ${offList.length === 1 ? 'is' : 'are'} turned off`;
+      hwDetail = `Consider enabling ${offList.join(' and ')} in Windows Security or BIOS for stronger hardware protection.`;
+    }
+  }
+
+  checks.push({
+    id: 'hardware-security',
+    title: 'Hardware & Startup Security',
+    status: hwStatus,
+    headline: hwHeadline,
+    explanation: hwDetail,
+    whyItMatters: 'Stops rootkits and tampering before Windows even finishes starting up.',
+    settingId: 'device-security',
+    actionLabel: 'Open Device Security',
+    badges: hwBadges,
+  });
+
+  // 5. Admin Permission Prompts (UAC)
+  const uac = raw.uac && typeof raw.uac === 'object' ? raw.uac : {};
+  const enableLua = typeof uac.enableLua === 'number' ? uac.enableLua : null;
+  const promptAdmin = typeof uac.consentPromptBehaviorAdmin === 'number' ? uac.consentPromptBehaviorAdmin : null;
+
+  let uacStatus = 'unknown';
+  let uacHeadline = 'Could not read Admin Prompt (UAC) settings';
+  let uacDetail = 'Open User Account Control settings to verify Windows asks before system changes.';
+  const uacBadges = [];
+
+  if (enableLua === 1) {
+    if (promptAdmin === 0) {
+      uacStatus = 'attention';
+      uacHeadline = 'Admin prompts are silenced ("Never notify")';
+      uacDetail =
+        'Apps can elevate to Administrator without asking you first. Set UAC back to the default recommended level.';
+      uacBadges.push({ label: 'UAC: Never Notify', tone: 'warn' });
+    } else if (promptAdmin === null) {
+      uacStatus = 'attention';
+      uacHeadline = 'Admin prompts are enabled, but notification level could not be verified';
+      uacDetail = 'Open User Account Control settings to confirm Windows notifies you before apps make system changes.';
+      uacBadges.push({ label: 'UAC: On (Level Unknown)', tone: 'neutral' });
+    } else {
+      uacStatus = 'protected';
+      uacHeadline =
+        promptAdmin === 2
+          ? 'Admin prompts set to maximum protection ("Always notify")'
+          : 'Windows asks permission before apps make system changes';
+      uacDetail = 'User Account Control (UAC) prevents silent unauthorized installs and system modifications.';
+      uacBadges.push({
+        label: promptAdmin === 2 ? 'UAC: Always Notify' : 'UAC: Default Safe',
+        tone: 'ok',
+      });
+    }
+  } else if (enableLua === 0) {
+    uacStatus = 'off';
+    uacHeadline = 'User Account Control (UAC) is turned off';
+    uacDetail =
+      'Any program you run can silently take full Administrator control of Windows. Turn UAC back on.';
+    uacBadges.push({ label: 'UAC: Disabled', tone: 'danger' });
+  }
+
+  checks.push({
+    id: 'uac',
+    title: 'Admin Permission Prompts (UAC)',
+    status: uacStatus,
+    headline: uacHeadline,
+    explanation: uacDetail,
+    whyItMatters: 'Stops apps and malware from silently taking Administrator control without your approval.',
+    settingId: 'uac',
+    actionLabel: 'Open UAC Settings',
+    badges: uacBadges,
+  });
+
+  // 6. Remote Access & Legacy File Sharing (RDP & SMBv1)
+  const remote = raw.remoteAccess && typeof raw.remoteAccess === 'object' ? raw.remoteAccess : {};
+  // fDenyTSConnections === 1 means RDP is DISABLED (safe); 0 means RDP is ENABLED
+  const rdpDisabled =
+    typeof remote.fDenyTSConnections === 'number' ? remote.fDenyTSConnections !== 0 : null;
+  const smb1Enabled = toBooleanOrNull(remote.smb1Enabled);
+
+  let remoteStatus = 'unknown';
+  let remoteHeadline = 'Could not read Remote Access settings';
+  let remoteDetail = 'Open Remote Desktop settings to verify remote access is off when not needed.';
+  const remoteBadges = [];
+
+  if (rdpDisabled !== null) {
+    remoteBadges.push({
+      label: rdpDisabled ? 'Remote Desktop: Off' : 'Remote Desktop: On',
+      tone: rdpDisabled ? 'ok' : 'warn',
+    });
+  }
+  if (smb1Enabled !== null) {
+    remoteBadges.push({
+      label: smb1Enabled ? 'Old SMBv1: Enabled' : 'Old SMBv1: Off',
+      tone: smb1Enabled ? 'danger' : 'ok',
+    });
+  }
+
+  let remoteSettingId = 'remote-desktop';
+  let remoteActionLabel = 'Open Remote Settings';
+
+  if (smb1Enabled === true) {
+    remoteStatus = 'off';
+    remoteHeadline = 'Old SMBv1 file sharing is turned on';
+    remoteDetail =
+      'SMBv1 is an outdated 1990s protocol targeted by ransomware worms. Open Windows Features and uncheck "SMB 1.0/CIFS File Sharing Support".';
+    remoteSettingId = 'optional-features';
+    remoteActionLabel = 'Open Windows Features';
+  } else if (rdpDisabled === false) {
+    remoteStatus = 'attention';
+    remoteHeadline = 'Remote Desktop (RDP) is turned on';
+    remoteDetail =
+      'If you do not actively connect to this PC remotely, turning off Remote Desktop reduces your attack surface.';
+  } else if (rdpDisabled === true && smb1Enabled === false) {
+    remoteStatus = 'protected';
+    remoteHeadline = 'Remote Desktop & old SMBv1 file sharing are both off';
+    remoteDetail = 'No unnecessary remote desktop or outdated Windows file-sharing doors are left open.';
+  } else if (rdpDisabled === true && smb1Enabled === null) {
+    remoteStatus = 'protected';
+    remoteHeadline = 'Remote Desktop is off (old SMBv1 status unavailable)';
+    remoteDetail = 'Remote Desktop is turned off. Windows did not report SMBv1 status on this account.';
+    remoteBadges.push({ label: 'Old SMBv1: Unknown', tone: 'neutral' });
+  }
+
+  checks.push({
+    id: 'remote-access',
+    title: 'Remote Access & Old File Sharing',
+    status: remoteStatus,
+    headline: remoteHeadline,
+    explanation: remoteDetail,
+    whyItMatters: 'Keeps remote login ports and outdated file-sharing protocols closed when you do not need them.',
+    settingId: remoteSettingId,
+    actionLabel: remoteActionLabel,
+    badges: remoteBadges,
+  });
+
+  // Scorecard summary
+  let protectedCount = 0;
+  let attentionCount = 0;
+  let offCount = 0;
+  let unknownCount = 0;
+  let scoreTotal = 0;
+  let scoredCount = 0;
+
+  for (const check of checks) {
+    if (check.status === 'protected') {
+      protectedCount += 1;
+      scoreTotal += 100;
+      scoredCount += 1;
+    } else if (check.status === 'attention') {
+      attentionCount += 1;
+      scoreTotal += 60;
+      scoredCount += 1;
+    } else if (check.status === 'off') {
+      offCount += 1;
+      scoreTotal += 0;
+      scoredCount += 1;
+    } else {
+      unknownCount += 1;
+    }
+  }
+
+  const scorePct = scoredCount > 0 ? Math.round(scoreTotal / scoredCount) : 0;
+  let overallStatus = 'protected';
+  let verdict = 'Your PC’s core Windows protections are active.';
+  if (offCount > 0) {
+    overallStatus = 'off';
+    verdict =
+      offCount === 1
+        ? 'Action recommended — 1 important Windows defense is turned off.'
+        : `Action recommended — ${offCount} important Windows defenses are turned off.`;
+  } else if (attentionCount > 0) {
+    overallStatus = 'attention';
+    verdict =
+      attentionCount === 1
+        ? 'Mostly protected — 1 security setting is worth a quick look.'
+        : `Mostly protected — ${attentionCount} security settings are worth a quick look.`;
+  } else if (unknownCount === checks.length) {
+    overallStatus = 'attention';
+    verdict = 'Could not read Windows security status. Try refreshing or running as Administrator.';
+  } else if (unknownCount > 0) {
+    overallStatus = 'attention';
+    verdict =
+      unknownCount === 1
+        ? 'Checks that loaded look good, but 1 protection could not be verified.'
+        : `Checks that loaded look good, but ${unknownCount} protections could not be verified.`;
+  }
+
+  return {
+    ok: true,
+    scannedAt: new Date().toISOString(),
+    isAdmin: Boolean(isAdmin),
+    summary: {
+      scorePct,
+      overallStatus,
+      verdict,
+      totalChecks: checks.length,
+      protectedCount,
+      attentionCount,
+      offCount,
+      unknownCount,
+    },
+    checks,
+  };
+}
+
+/**
+ * Normalizes raw Windows Defender exclusions from Get-MpPreference.
+ */
+export function normalizeDefenderExclusions(raw = {}, { isAdmin = false } = {}) {
+  const buckets = [
+    { type: 'path', values: toArray(raw.paths) },
+    { type: 'extension', values: toArray(raw.extensions) },
+    { type: 'process', values: toArray(raw.processes) },
+    { type: 'ip', values: toArray(raw.ips) },
+  ];
+
+  let blockedByAdmin = false;
+  const seen = new Set();
+  const exclusions = [];
+
+  for (const bucket of buckets) {
+    for (const rawVal of bucket.values) {
+      if (typeof rawVal !== 'string') continue;
+      const val = rawVal.trim();
+      if (!val) continue;
+      if (DEFENDER_ADMIN_SENTINEL_RE.test(val)) {
+        blockedByAdmin = true;
+        continue;
+      }
+      const dedupeKey = `${bucket.type}:${val.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const classification = classifyDefenderExclusion(bucket.type, val);
+      exclusions.push({
+        id: `${bucket.type}:${val}`,
+        type: bucket.type,
+        value: val,
+        risk: classification.risk,
+        riskLabel: classification.riskLabel,
+        reason: classification.reason,
+      });
+    }
+  }
+
+  // Sort High Risk first, then by type and value
+  const riskOrder = { high: 0, review: 1 };
+  exclusions.sort(
+    (a, b) =>
+      (riskOrder[a.risk] ?? 9) - (riskOrder[b.risk] ?? 9) ||
+      a.type.localeCompare(b.type) ||
+      a.value.localeCompare(b.value)
+  );
+
+  if (isAdmin && !blockedByAdmin && exclusions.length === 0 && Boolean(raw.accessDenied)) {
+    return {
+      ok: false,
+      error:
+        (typeof raw.error === 'string' && raw.error.trim()) ||
+        'Could not read Windows Defender exclusions. Defender may be disabled or managed by another antivirus.',
+    };
+  }
+
+  const requiresAdmin = blockedByAdmin || (!isAdmin && exclusions.length === 0 && Boolean(raw.accessDenied));
+  const highRiskCount = exclusions.filter((e) => e.risk === 'high').length;
+  const reviewCount = exclusions.length - highRiskCount;
+
+  return {
+    ok: true,
+    scannedAt: new Date().toISOString(),
+    isAdmin: Boolean(isAdmin),
+    requiresAdmin,
+    summary: {
+      totalCount: exclusions.length,
+      highRiskCount,
+      reviewCount,
+      pathCount: exclusions.filter((e) => e.type === 'path').length,
+      extensionCount: exclusions.filter((e) => e.type === 'extension').length,
+      processCount: exclusions.filter((e) => e.type === 'process').length,
+      ipCount: exclusions.filter((e) => e.type === 'ip').length,
+    },
+    exclusions,
+  };
+}
+
+/**
+ * Normalizes Camera, Microphone, and Location privacy logs from CapabilityAccessManager\ConsentStore.
+ */
+export function normalizePrivacyLog(raw = {}, { nowMs = Date.now() } = {}) {
+  const runningSet = new Set(
+    toArray(raw.runningProcesses)
+      .filter((p) => typeof p === 'string' && p.trim())
+      .map((p) => p.trim().toLowerCase())
+  );
+
+  const capabilityDefs = [
+    {
+      id: 'camera',
+      storeKey: 'webcam',
+      label: 'Camera',
+      settingId: 'privacy-camera',
+    },
+    {
+      id: 'microphone',
+      storeKey: 'microphone',
+      label: 'Microphone',
+      settingId: 'privacy-microphone',
+    },
+    {
+      id: 'location',
+      storeKey: 'location',
+      label: 'Location',
+      settingId: 'privacy-location',
+    },
+  ];
+
+  const capabilities = {};
+  const entries = [];
+  const rawCaps = raw.capabilities && typeof raw.capabilities === 'object' ? raw.capabilities : {};
+
+  for (const def of capabilityDefs) {
+    const capData = rawCaps[def.storeKey] || rawCaps[def.id] || {};
+    const userMaster = typeof capData.userMaster === 'string' ? capData.userMaster.trim() : null;
+    const systemMaster = typeof capData.systemMaster === 'string' ? capData.systemMaster.trim() : null;
+    const desktopMaster = typeof capData.desktopMaster === 'string' ? capData.desktopMaster.trim() : null;
+
+    let accessState = 'unknown';
+    if (
+      (systemMaster && systemMaster.toLowerCase() === 'deny') ||
+      (userMaster && userMaster.toLowerCase() === 'deny')
+    ) {
+      accessState = 'blocked';
+    } else if (
+      (userMaster && userMaster.toLowerCase() === 'allow') ||
+      (systemMaster && systemMaster.toLowerCase() === 'allow')
+    ) {
+      accessState = 'allowed';
+    }
+
+    let desktopAccessState = 'unknown';
+    if (accessState === 'blocked' || (desktopMaster && desktopMaster.toLowerCase() === 'deny')) {
+      desktopAccessState = 'blocked';
+    } else if (desktopMaster && desktopMaster.toLowerCase() === 'allow') {
+      desktopAccessState = 'allowed';
+    } else if (accessState === 'allowed') {
+      desktopAccessState = 'allowed';
+    }
+
+    const capApps = toArray(capData.apps);
+    let activeNowCount = 0;
+    let usedRecentlyCount = 0;
+    const seenCapApps = new Set();
+
+    for (const app of capApps) {
+      if (!app || typeof app.rawName !== 'string' || !app.rawName.trim()) continue;
+      const isPackaged = Boolean(app.isPackaged);
+      const dedupeKey = `${def.id}:${isPackaged ? 'pkg' : 'np'}:${app.rawName.trim().toLowerCase()}`;
+      if (seenCapApps.has(dedupeKey)) continue;
+      seenCapApps.add(dedupeKey);
+
+      const startFt = parseFiletimeBigInt(app.lastUsedStart);
+      const stopFt = parseFiletimeBigInt(app.lastUsedStop);
+      const lastUsedStartAt = filetimeToIso(startFt, nowMs);
+      const lastUsedStopAt = filetimeToIso(stopFt, nowMs);
+
+      // Windows sets LastUsedTimeStop = 0 while a sensor is actively open.
+      // Cross-check running process (for desktop apps) or recent start (<12h) to avoid stale crashed-app ghosts.
+      const formatted = formatPrivacyAppName(app.rawName, {
+        isPackaged,
+        fileDescription: app.fileDescription || null,
+      });
+
+      const startMs = lastUsedStartAt ? Date.parse(lastUsedStartAt) : NaN;
+      const startedRecently = Number.isFinite(startMs) && nowMs - startMs < 12 * 60 * 60 * 1000;
+      const processIsRunning =
+        !isPackaged && formatted.processName ? runningSet.has(formatted.processName) : false;
+
+      const isActiveNow =
+        startFt > 0n &&
+        stopFt === 0n &&
+        lastUsedStartAt !== null &&
+        startedRecently &&
+        (isPackaged
+          ? true
+          : formatted.processName && runningSet.size > 0
+            ? processIsRunning
+            : true);
+
+      const lastUsedAt =
+        lastUsedStopAt && stopFt >= startFt ? lastUsedStopAt : lastUsedStartAt || lastUsedStopAt;
+      const hasUsed = Boolean(lastUsedAt);
+      const rawPermission =
+        typeof app.permission === 'string' && app.permission.trim()
+          ? app.permission.trim()
+          : isPackaged
+            ? 'Prompt'
+            : 'Allowed (Desktop)';
+
+      if (isActiveNow) activeNowCount += 1;
+      if (hasUsed) usedRecentlyCount += 1;
+
+      entries.push({
+        id: dedupeKey,
+        capability: def.id,
+        capabilityLabel: def.label,
+        appName: formatted.appName,
+        rawName: app.rawName.trim(),
+        executablePath: formatted.executablePath,
+        isPackaged,
+        permission: rawPermission,
+        isActiveNow,
+        hasUsed,
+        lastUsedStartAt,
+        lastUsedStopAt,
+        lastUsedAt,
+      });
+    }
+
+    capabilities[def.id] = {
+      id: def.id,
+      label: def.label,
+      accessState,
+      desktopAccessState,
+      settingId: def.settingId,
+      totalApps: seenCapApps.size,
+      usedAppsCount: usedRecentlyCount,
+      activeNowCount,
+    };
+  }
+
+  // Sort: Active Now first, then most recent usage descending, then alphabetical
+  entries.sort((a, b) => {
+    if (a.isActiveNow !== b.isActiveNow) return a.isActiveNow ? -1 : 1;
+    const aMs = a.lastUsedAt ? Date.parse(a.lastUsedAt) : 0;
+    const bMs = b.lastUsedAt ? Date.parse(b.lastUsedAt) : 0;
+    if (bMs !== aMs) return bMs - aMs;
+    return a.appName.localeCompare(b.appName);
+  });
+
+  const activeNowTotal = entries.filter((e) => e.isActiveNow).length;
+  const usedTotal = entries.filter((e) => e.hasUsed).length;
+
+  return {
+    ok: true,
+    scannedAt: new Date().toISOString(),
+    truncated: entries.length > 250,
+    summary: {
+      totalEntries: entries.length,
+      usedTotal,
+      activeNowTotal,
+      cameraUsedCount: capabilities.camera.usedAppsCount,
+      microphoneUsedCount: capabilities.microphone.usedAppsCount,
+      locationUsedCount: capabilities.location.usedAppsCount,
+    },
+    capabilities,
+    entries: entries.slice(0, 250),
+  };
+}
+
+/**
+ * Live Windows inspection: PC Security Checkup.
+ */
+export async function getSecurityCheckup() {
+  const isAdmin = await checkIsAdmin();
+  const script = `
+    $ErrorActionPreference = 'SilentlyContinue'
+    $sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
+
+    # 1. Windows Defender status + SecurityCenter2 registered AV products
+    $def = @{
+      antivirusEnabled = $null
+      realTimeProtectionEnabled = $null
+      isTamperProtected = $null
+      signatureAgeDays = $null
+      signatureLastUpdated = $null
+      quickScanAgeDays = $null
+    }
+    try {
+      $mp = Get-MpComputerStatus -ErrorAction Stop
+      if ($mp) {
+        $def.antivirusEnabled = $mp.AntivirusEnabled
+        $def.realTimeProtectionEnabled = $mp.RealTimeProtectionEnabled
+        $def.isTamperProtected = $mp.IsTamperProtected
+        $def.signatureAgeDays = $mp.AntivirusSignatureAge
+        $def.quickScanAgeDays = $mp.QuickScanAge
+        if ($mp.AntivirusSignatureLastUpdated) {
+          $def.signatureLastUpdated = ([datetime]$mp.AntivirusSignatureLastUpdated).ToUniversalTime().ToString('o')
+        }
+      }
+    } catch {}
+
+    $avProducts = @()
+    try {
+      $sc = Get-CimInstance -Namespace root\\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop
+      foreach ($p in @($sc)) {
+        if ($p -and $p.displayName) {
+          $avProducts += [PSCustomObject]@{
+            displayName = [string]$p.displayName
+            productState = [uint32]$p.productState
+          }
+        }
+      }
+    } catch {}
+
+    # 2. Windows Firewall profiles + SecurityCenter2 third-party firewalls
+    $fwProducts = @()
+    try {
+      $scFw = Get-CimInstance -Namespace root\\SecurityCenter2 -ClassName FirewallProduct -ErrorAction Stop
+      foreach ($p in @($scFw)) {
+        if ($p -and $p.displayName) {
+          $fwProducts += [PSCustomObject]@{
+            displayName = [string]$p.displayName
+            productState = [uint32]$p.productState
+          }
+        }
+      }
+    } catch {}
+
+    $fw = @()
+    try {
+      $profiles = Get-NetFirewallProfile -ErrorAction Stop
+      foreach ($fp in @($profiles)) {
+        if ($fp -and $fp.Name) {
+          $fw += [PSCustomObject]@{
+            name = [string]$fp.Name
+            enabled = ([string]$fp.Enabled -eq 'True' -or [int]$fp.Enabled -eq 1)
+          }
+        }
+      }
+    } catch {}
+
+    # 3. BitLocker / Device Encryption (WMI when Admin + Shell ExtendedProperty fallback for standard users)
+    $bl = @{
+      driveLetter = $sysDrive
+      protectionStatus = $null
+      conversionStatus = $null
+      shellCode = $null
+    }
+    try {
+      $vol = Get-CimInstance -Namespace root\\CIMV2\\Security\\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter ("DriveLetter='" + $sysDrive.Replace("'", "''") + "'") -ErrorAction Stop
+      if ($vol) {
+        $bl.protectionStatus = [int]$vol.ProtectionStatus
+        $bl.conversionStatus = [int]$vol.ConversionStatus
+      }
+    } catch {}
+    try {
+      $shell = New-Object -ComObject Shell.Application
+      $ns = $shell.NameSpace($sysDrive)
+      if ($ns -and $ns.Self) {
+        $code = $ns.Self.ExtendedProperty('System.Volume.BitLockerProtection')
+        if ($null -ne $code) { $bl.shellCode = [int]$code }
+      }
+    } catch {}
+
+    # 4. Hardware Security: Secure Boot, TPM, Memory Integrity (HVCI)
+    $secureBoot = $null
+    try {
+      $sbVal = Confirm-SecureBootUEFI -ErrorAction Stop
+      $secureBoot = [bool]$sbVal
+    } catch {
+      try {
+        $sbReg = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State' -Name UEFISecureBootEnabled -ErrorAction Stop).UEFISecureBootEnabled
+        if ($null -ne $sbReg) { $secureBoot = ([int]$sbReg -eq 1) }
+      } catch {}
+    }
+
+    $tpmReady = $null
+    $tpmSpec = $null
+    try {
+      $tpm = Get-CimInstance -Namespace root\\CIMV2\\Security\\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop
+      if ($tpm) {
+        $tpmReady = [bool]($tpm.IsEnabled_InitialValue -and $tpm.IsActivated_InitialValue)
+        $tpmSpec = [string]$tpm.SpecVersion
+      }
+    } catch {
+      try {
+        $tpmReg = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TPM\\WMI' -ErrorAction Stop
+        if ($tpmReg) {
+          if ($tpmReg.TaskReadyForAttestation -eq 1 -or $tpmReg.TaskReadyForStorage -eq 1 -or $tpmReg.TpmBackedDeviceID -eq 1) {
+            $tpmReady = $true
+          }
+        }
+      } catch {}
+    }
+
+    $memoryIntegrity = $null
+    try {
+      $dg = Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop
+      if ($dg) {
+        $running = @($dg.SecurityServicesRunning)
+        $memoryIntegrity = ($running -contains 2)
+      }
+    } catch {
+      try {
+        $hvci = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity' -Name Enabled -ErrorAction Stop).Enabled
+        if ($null -ne $hvci) { $memoryIntegrity = ([int]$hvci -eq 1) }
+      } catch {}
+    }
+
+    # 5. Admin Permission Prompts (UAC)
+    $uac = @{
+      enableLua = $null
+      consentPromptBehaviorAdmin = $null
+    }
+    try {
+      $uacReg = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -Name EnableLUA, ConsentPromptBehaviorAdmin -ErrorAction Stop
+      if ($null -ne $uacReg.EnableLUA) { $uac.enableLua = [int]$uacReg.EnableLUA }
+      if ($null -ne $uacReg.ConsentPromptBehaviorAdmin) { $uac.consentPromptBehaviorAdmin = [int]$uacReg.ConsentPromptBehaviorAdmin }
+    } catch {}
+
+    # 6. Remote Access (RDP & SMBv1)
+    $remote = @{
+      fDenyTSConnections = $null
+      smb1Enabled = $null
+    }
+    try {
+      $rdpReg = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server' -Name fDenyTSConnections -ErrorAction Stop
+      if ($null -ne $rdpReg.fDenyTSConnections) { $remote.fDenyTSConnections = [int]$rdpReg.fDenyTSConnections }
+    } catch {}
+    try {
+      $smb = Get-SmbServerConfiguration -ErrorAction Stop
+      if ($null -ne $smb.EnableSMB1Protocol) { $remote.smb1Enabled = [bool]$smb.EnableSMB1Protocol }
+    } catch {
+      try {
+        $smbReg = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters' -Name SMB1 -ErrorAction Stop).SMB1
+        if ($null -ne $smbReg) { $remote.smb1Enabled = ([int]$smbReg -ne 0) }
+      } catch {}
+    }
+
+    [PSCustomObject]@{
+      defender = $def
+      avProducts = $avProducts
+      firewallProducts = $fwProducts
+      firewall = $fw
+      bitlocker = $bl
+      hardwareSecurity = @{
+        secureBoot = $secureBoot
+        tpmReady = $tpmReady
+        tpmSpecVersion = $tpmSpec
+        memoryIntegrity = $memoryIntegrity
+      }
+      uac = $uac
+      remoteAccess = $remote
+    } | ConvertTo-Json -Depth 5 -Compress
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Could not inspect Windows Security status.',
+    };
+  }
+  return buildSecurityCheckup(res.data || {}, { isAdmin });
+}
+
+/**
+ * Live Windows inspection: Windows Defender Exclusions Audit.
+ */
+export async function getDefenderExclusions() {
+  const isAdmin = await checkIsAdmin();
+  if (!isAdmin) {
+    return normalizeDefenderExclusions({ accessDenied: true }, { isAdmin: false });
+  }
+
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    try {
+      $pref = Get-MpPreference
+      [PSCustomObject]@{
+        accessDenied = $false
+        paths = @($pref.ExclusionPath | Where-Object { $_ })
+        extensions = @($pref.ExclusionExtension | Where-Object { $_ })
+        processes = @($pref.ExclusionProcess | Where-Object { $_ })
+        ips = @($pref.ExclusionIpAddress | Where-Object { $_ })
+      } | ConvertTo-Json -Depth 4 -Compress
+    } catch {
+      [PSCustomObject]@{
+        accessDenied = $true
+        error = $_.Exception.Message
+        paths = @()
+        extensions = @()
+        processes = @()
+        ips = @()
+      } | ConvertTo-Json -Depth 4 -Compress
+    }
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 12000 });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Could not read Windows Defender exclusions.',
+    };
+  }
+  return normalizeDefenderExclusions(res.data || {}, { isAdmin: true });
+}
+
+const EXCLUSION_PARAM_MAP = {
+  path: '-ExclusionPath',
+  extension: '-ExclusionExtension',
+  process: '-ExclusionProcess',
+  ip: '-ExclusionIpAddress',
+};
+
+const inFlightExclusionRemovals = new Set();
+
+/**
+ * Removes a verified live Windows Defender exclusion (Admin-only, reversible via Audit Rollback Center).
+ */
+export async function removeDefenderExclusion({ type, value } = {}, { skipAudit = false } = {}) {
+  const cleanType = typeof type === 'string' ? type.trim().toLowerCase() : '';
+  const cleanValue = typeof value === 'string' ? value.trim() : '';
+
+  if (!EXCLUSION_TYPES.has(cleanType)) {
+    return { ok: false, status: 400, error: 'Invalid exclusion type.' };
+  }
+  if (!cleanValue || cleanValue.length > 512 || /[\x00-\x1f]/.test(cleanValue)) {
+    return { ok: false, status: 400, error: 'Invalid exclusion value.' };
+  }
+
+  let isAdmin = false;
+  try {
+    isAdmin = await checkIsAdminStrict();
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: err instanceof Error ? err.message : 'Unable to verify Administrator privileges.',
+    };
+  }
+  if (!isAdmin) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Administrator privileges are required to remove Windows Defender exclusions.',
+    };
+  }
+
+  const lockKey = `${cleanType}:${cleanValue.toLowerCase()}`;
+  if (inFlightExclusionRemovals.has(lockKey)) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'This antivirus exclusion is already being removed.',
+    };
+  }
+  inFlightExclusionRemovals.add(lockKey);
+
+  try {
+    // Verify the exclusion actually exists in the live Defender list before removing
+    const current = await getDefenderExclusions();
+    if (!current.ok) {
+      return { ok: false, status: 500, error: current.error || 'Could not inspect current exclusions.' };
+    }
+    const exactMatch = current.exclusions.find(
+      (item) => item.type === cleanType && item.value.toLowerCase() === cleanValue.toLowerCase()
+    );
+    if (!exactMatch) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'That Windows Defender exclusion is no longer present.',
+      };
+    }
+
+    const param = EXCLUSION_PARAM_MAP[cleanType];
+    const escaped = escapePsSingleQuoted(exactMatch.value);
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      Remove-MpPreference ${param} '${escaped}'
+      [PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress
+    `;
+
+    const res = await runPowerShellJson(script, { timeoutMs: 12000 });
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: 500,
+        error:
+          res.error ||
+          'Windows Defender blocked removing this exclusion (it may be enforced by organization policy or Tamper Protection).',
+      };
+    }
+
+    // Confirm the exclusion was actually removed (Group Policy exclusions can silently persist after exit 0)
+    const afterCheck = await getDefenderExclusions();
+    if (afterCheck.ok) {
+      const stillPresent = afterCheck.exclusions.some(
+        (item) => item.type === cleanType && item.value.toLowerCase() === exactMatch.value.toLowerCase()
+      );
+      if (stillPresent) {
+        return {
+          ok: false,
+          status: 500,
+          error:
+            'Windows kept this exclusion active. It may be managed by Group Policy or Tamper Protection.',
+        };
+      }
+    }
+
+    if (!skipAudit) {
+      await appendAuditEntry({
+        category: 'security',
+        action: 'remove-defender-exclusion',
+        target: `${cleanType}:${exactMatch.value}`,
+        summary: `Removed Windows Defender ${cleanType} exclusion: ${exactMatch.value}`,
+        before: { type: cleanType, value: exactMatch.value },
+        after: { removed: true },
+        reversible: true,
+        details: exactMatch.reason,
+      });
+    }
+
+    return {
+      ok: true,
+      removed: { type: cleanType, value: exactMatch.value },
+    };
+  } finally {
+    inFlightExclusionRemovals.delete(lockKey);
+  }
+}
+
+/**
+ * Restores a previously removed Windows Defender exclusion (used by Safety & Updates Rollback Center).
+ */
+export async function restoreDefenderExclusion({ type, value } = {}) {
+  const cleanType = typeof type === 'string' ? type.trim().toLowerCase() : '';
+  const cleanValue = typeof value === 'string' ? value.trim() : '';
+
+  if (!EXCLUSION_TYPES.has(cleanType) || !cleanValue || cleanValue.length > 512 || /[\x00-\x1f]/.test(cleanValue)) {
+    return { ok: false, error: 'Invalid saved Windows Defender exclusion rollback entry.' };
+  }
+
+  let isAdmin = false;
+  try {
+    isAdmin = await checkIsAdminStrict();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to verify Administrator privileges.',
+    };
+  }
+  if (!isAdmin) {
+    return {
+      ok: false,
+      error: 'Administrator privileges are required to restore a Windows Defender exclusion.',
+    };
+  }
+
+  const param = EXCLUSION_PARAM_MAP[cleanType];
+  const escaped = escapePsSingleQuoted(cleanValue);
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    Add-MpPreference ${param} '${escaped}'
+    [PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 12000 });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Failed to restore Windows Defender exclusion.',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Live Windows inspection: Camera, Microphone & Location Privacy Log.
+ */
+export async function getPrivacyAccessLog() {
+  const script = `
+    $ErrorActionPreference = 'SilentlyContinue'
+    $running = @(Get-Process | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
+    $caps = @{}
+
+    foreach ($cap in @('webcam', 'microphone', 'location')) {
+      $hkcuBase = "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\$cap"
+      $hklmBase = "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\$cap"
+
+      $userMaster = (Get-ItemProperty -LiteralPath $hkcuBase -Name Value).Value
+      $sysMaster = (Get-ItemProperty -LiteralPath $hklmBase -Name Value).Value
+
+      $apps = New-Object System.Collections.ArrayList
+
+      # Desktop (NonPackaged) apps
+      $npPath = "$hkcuBase\\NonPackaged"
+      $desktopMaster = $null
+      if (Test-Path -LiteralPath $npPath) {
+        $desktopMaster = (Get-ItemProperty -LiteralPath $npPath -Name Value).Value
+        foreach ($item in @(Get-ChildItem -LiteralPath $npPath)) {
+          $props = Get-ItemProperty -LiteralPath $item.PSPath
+          $startStr = if ($null -ne $props.LastUsedTimeStart) { [string]$props.LastUsedTimeStart } else { $null }
+          $stopStr = if ($null -ne $props.LastUsedTimeStop) { [string]$props.LastUsedTimeStop } else { $null }
+          $exePath = $item.PSChildName -replace '#', '\\'
+          $fileDesc = $null
+          if ($exePath -match '^[A-Za-z]:\\\\' -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            try {
+              $vi = (Get-Item -LiteralPath $exePath -Force).VersionInfo
+              if ($vi.ProductName -and $vi.ProductName.Trim().Length -ge 2 -and $vi.ProductName -notmatch '^Microsoft® Windows® Operating System$') {
+                $fileDesc = $vi.ProductName.Trim()
+              } elseif ($vi.FileDescription -and $vi.FileDescription.Trim().Length -ge 2) {
+                $fileDesc = $vi.FileDescription.Trim()
+              }
+            } catch {}
+          }
+          [void]$apps.Add([PSCustomObject]@{
+            rawName = [string]$item.PSChildName
+            isPackaged = $false
+            permission = if ($props.Value) { [string]$props.Value } else { $null }
+            lastUsedStart = $startStr
+            lastUsedStop = $stopStr
+            fileDescription = $fileDesc
+          })
+        }
+      }
+
+      # Packaged (Microsoft Store / UWP) apps
+      if (Test-Path -LiteralPath $hkcuBase) {
+        foreach ($item in @(Get-ChildItem -LiteralPath $hkcuBase | Where-Object { $_.PSChildName -ne 'NonPackaged' })) {
+          $props = Get-ItemProperty -LiteralPath $item.PSPath
+          $startStr = if ($null -ne $props.LastUsedTimeStart) { [string]$props.LastUsedTimeStart } else { $null }
+          $stopStr = if ($null -ne $props.LastUsedTimeStop) { [string]$props.LastUsedTimeStop } else { $null }
+          [void]$apps.Add([PSCustomObject]@{
+            rawName = [string]$item.PSChildName
+            isPackaged = $true
+            permission = if ($props.Value) { [string]$props.Value } else { $null }
+            lastUsedStart = $startStr
+            lastUsedStop = $stopStr
+            fileDescription = $null
+          })
+        }
+      }
+
+      $caps[$cap] = [PSCustomObject]@{
+        userMaster = if ($userMaster) { [string]$userMaster } else { $null }
+        systemMaster = if ($sysMaster) { [string]$sysMaster } else { $null }
+        desktopMaster = if ($desktopMaster) { [string]$desktopMaster } else { $null }
+        apps = @($apps)
+      }
+    }
+
+    [PSCustomObject]@{
+      runningProcesses = $running
+      capabilities = $caps
+    } | ConvertTo-Json -Depth 6 -Compress
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Could not read Windows Camera, Microphone & Location privacy log.',
+    };
+  }
+  return normalizePrivacyLog(res.data || {});
+}
+
+/**
+ * Opens an allowlisted native Windows Security or Privacy settings screen.
+ * Strictly allowlisted — never accepts arbitrary URIs, paths, or commands.
+ */
+export async function openSecuritySetting(settingId) {
+  const cleanId = typeof settingId === 'string' ? settingId.trim() : '';
+  const entry = Object.prototype.hasOwnProperty.call(ALLOWED_SECURITY_SETTINGS, cleanId)
+    ? ALLOWED_SECURITY_SETTINGS[cleanId]
+    : null;
+
+  if (!entry) {
+    return { ok: false, status: 400, error: `Unknown Windows setting shortcut "${cleanId}".` };
+  }
+
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const exe =
+    entry.kind === 'exe'
+      ? path.join(sysRoot, 'System32', entry.target)
+      : path.join(sysRoot, 'explorer.exe');
+  const args = entry.kind === 'exe' ? [] : [entry.target];
+
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+    try {
+      const child = spawn(exe, args, {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+        windowsHide: false,
+      });
+      child.once('error', (err) => {
+        finish({
+          ok: false,
+          status: 500,
+          error: err instanceof Error ? err.message : `Failed to open ${entry.label}.`,
+        });
+      });
+      child.once('spawn', () => {
+        child.unref();
+        finish({ ok: true, settingId: cleanId, label: entry.label });
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        status: 500,
+        error: err instanceof Error ? err.message : `Failed to open ${entry.label}.`,
+      });
+    }
+  });
+}

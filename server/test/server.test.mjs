@@ -23,6 +23,7 @@ import {
   pickPreferredPowerPlan,
   readCustomProfiles,
   saveCustomProfile,
+  selectBulkRevertibleAuditEntries,
   validateCustomProfileInput,
 } from '../lib/optimizer.mjs';
 import {
@@ -57,6 +58,17 @@ import {
   getParentStoragePath,
   validateLocalStoragePath,
 } from '../lib/storage-analyzer.mjs';
+import {
+  ALLOWED_SECURITY_SETTINGS,
+  buildSecurityCheckup,
+  classifyDefenderExclusion,
+  decodeAvProductState,
+  filetimeToIso,
+  formatPrivacyAppName,
+  normalizeDefenderExclusions,
+  normalizePrivacyLog,
+  openSecuritySetting,
+} from '../lib/security.mjs';
 import { parseWingetUpgradeOutput, buildOfficialVendorLinks } from '../lib/drivers.mjs';
 import {
   computeAuditRecordHmac,
@@ -3432,5 +3444,502 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  it('builds plain-English PC Security Checkup scorecard across protected, attention, off, and third-party AV states', () => {
+    // 1. All protected scenario (100%)
+    const fullProtected = buildSecurityCheckup(
+      {
+        defender: {
+          antivirusEnabled: true,
+          realTimeProtectionEnabled: true,
+          isTamperProtected: true,
+          signatureAgeDays: 0,
+          quickScanAgeDays: 1,
+        },
+        firewall: [
+          { name: 'Domain', enabled: true },
+          { name: 'Private', enabled: 1 },
+          { name: 'Public', enabled: 'True' },
+        ],
+        bitlocker: { driveLetter: 'C:', protectionStatus: 1, conversionStatus: 1, shellCode: 1 },
+        hardwareSecurity: {
+          secureBoot: true,
+          tpmReady: true,
+          tpmSpecVersion: '2.0, 0, 1.59',
+          memoryIntegrity: true,
+        },
+        uac: { enableLua: 1, consentPromptBehaviorAdmin: 5 },
+        remoteAccess: { fDenyTSConnections: 1, smb1Enabled: false },
+      },
+      { isAdmin: true }
+    );
+    assert.equal(fullProtected.ok, true);
+    assert.equal(fullProtected.summary.scorePct, 100);
+    assert.equal(fullProtected.summary.overallStatus, 'protected');
+    assert.equal(fullProtected.summary.protectedCount, 6);
+    assert.equal(fullProtected.summary.offCount, 0);
+
+    // 2. Third-party AV active does NOT raise false Defender off alarm + UINT32_MAX scan age sanitized
+    const thirdPartyAv = buildSecurityCheckup({
+      defender: {
+        antivirusEnabled: false,
+        realTimeProtectionEnabled: false,
+        signatureAgeDays: 4294967295,
+        quickScanAgeDays: 4294967295,
+      },
+      avProducts: [
+        { displayName: 'Windows Defender', productState: 393472 },
+        { displayName: 'Bitdefender Antivirus', productState: 397568 },
+      ],
+      firewall: [{ name: 'Private', enabled: true }],
+      bitlocker: { driveLetter: 'C:', shellCode: 2 },
+      hardwareSecurity: { secureBoot: true, tpmReady: true, memoryIntegrity: false },
+      uac: { enableLua: 1, consentPromptBehaviorAdmin: 0 },
+      remoteAccess: { fDenyTSConnections: 0, smb1Enabled: false },
+    });
+    const avCheck = thirdPartyAv.checks.find((c) => c.id === 'antivirus');
+    assert.equal(avCheck?.status, 'protected');
+    assert.match(avCheck?.headline || '', /Bitdefender Antivirus/);
+    assert.equal(avCheck?.meta?.signatureAgeDays, null);
+    assert.equal(thirdPartyAv.checks.find((c) => c.id === 'encryption')?.status, 'attention');
+    assert.equal(thirdPartyAv.checks.find((c) => c.id === 'uac')?.status, 'attention');
+    assert.equal(thirdPartyAv.checks.find((c) => c.id === 'remote-access')?.status, 'attention');
+
+    // 3. Turned-off Firewall, UAC disabled, and SMBv1 enabled trigger 'off' status
+    const risky = buildSecurityCheckup({
+      defender: { antivirusEnabled: false, realTimeProtectionEnabled: false },
+      firewall: [
+        { name: 'Private', enabled: false },
+        { name: 'Public', enabled: false },
+      ],
+      uac: { enableLua: 0, consentPromptBehaviorAdmin: 0 },
+      remoteAccess: { fDenyTSConnections: 1, smb1Enabled: true },
+    });
+    assert.equal(risky.summary.overallStatus, 'off');
+    assert.equal(risky.checks.find((c) => c.id === 'antivirus')?.status, 'off');
+    assert.equal(risky.checks.find((c) => c.id === 'firewall')?.status, 'off');
+    assert.equal(risky.checks.find((c) => c.id === 'uac')?.status, 'off');
+    assert.equal(risky.checks.find((c) => c.id === 'remote-access')?.status, 'off');
+
+    // 4. SecurityCenter2 productState bitmask decoding
+    assert.deepEqual(decodeAvProductState(397568), { enabled: true, upToDate: true });
+    assert.deepEqual(decodeAvProductState(393216), { enabled: false, upToDate: true });
+    assert.deepEqual(decodeAvProductState(397584), { enabled: true, upToDate: false });
+  });
+
+  it('classifies Windows Defender exclusions accurately and strips non-Admin N/A sentinels', () => {
+    assert.equal(classifyDefenderExclusion('path', 'C:\\').risk, 'high');
+    assert.equal(classifyDefenderExclusion('path', 'C:\\Users\\Alice\\Downloads').risk, 'high');
+    assert.equal(classifyDefenderExclusion('path', 'C:\\Users\\Alice\\AppData\\Local\\Temp').risk, 'high');
+    assert.equal(classifyDefenderExclusion('path', 'C:\\Dev\\MyTrustedRepo').risk, 'review');
+    assert.equal(classifyDefenderExclusion('extension', '.exe').risk, 'high');
+    assert.equal(classifyDefenderExclusion('extension', 'ps1').risk, 'high');
+    assert.equal(classifyDefenderExclusion('extension', '.log').risk, 'review');
+    assert.equal(classifyDefenderExclusion('process', 'powershell.exe').risk, 'high');
+    assert.equal(classifyDefenderExclusion('process', 'C:\\Windows\\System32\\cmd.exe').risk, 'high');
+    assert.equal(classifyDefenderExclusion('process', 'my-custom-tool.exe').risk, 'review');
+    assert.equal(classifyDefenderExclusion('ip', '0.0.0.0').risk, 'high');
+    assert.equal(classifyDefenderExclusion('ip', '192.168.1.50').risk, 'review');
+
+    // Non-admin Defender sentinel must NEVER surface as a fake exclusion
+    const nonAdmin = normalizeDefenderExclusions(
+      {
+        paths: ['N/A: Must be an administrator to view exclusions'],
+        extensions: ['N/A: Must be an administrator to view exclusions'],
+      },
+      { isAdmin: false }
+    );
+    assert.equal(nonAdmin.requiresAdmin, true);
+    assert.equal(nonAdmin.exclusions.length, 0);
+
+    // Deduplication and High-Risk-first sorting
+    const adminList = normalizeDefenderExclusions(
+      {
+        paths: ['C:\\Projects\\Game', 'C:\\Users\\Alice\\Downloads', 'c:\\projects\\game'],
+        processes: ['powershell.exe'],
+      },
+      { isAdmin: true }
+    );
+    assert.equal(adminList.requiresAdmin, false);
+    assert.equal(adminList.summary.totalCount, 3);
+    assert.equal(adminList.summary.highRiskCount, 2);
+    assert.equal(adminList.summary.reviewCount, 1);
+    assert.equal(adminList.exclusions[0].risk, 'high');
+    assert.equal(adminList.exclusions[2].risk, 'review');
+  });
+
+  it('parses Windows FILETIME privacy logs cleanly and detects active-now vs historical apps', () => {
+    const fixedNowMs = Date.UTC(2026, 11, 21, 0, 0, 0);
+    // 2026-12-20T23:55:00.000Z in Windows FILETIME ticks
+    const fiveMinAgoFt = (BigInt(fixedNowMs - 5 * 60 * 1000) * 10000n + 116444736000000000n).toString();
+    const oneHourAgoFt = (BigInt(fixedNowMs - 60 * 60 * 1000) * 10000n + 116444736000000000n).toString();
+    const oldCrashFt = (BigInt(fixedNowMs - 40 * 24 * 60 * 60 * 1000) * 10000n + 116444736000000000n).toString();
+
+    assert.equal(filetimeToIso(fiveMinAgoFt, fixedNowMs), '2026-12-20T23:55:00.000Z');
+    assert.equal(filetimeToIso('0', fixedNowMs), null);
+    assert.equal(filetimeToIso('not-a-number', fixedNowMs), null);
+
+    const desktopFormatted = formatPrivacyAppName(
+      'C:#Program Files (x86)#Microsoft#Edge#Application#msedge.exe',
+      { isPackaged: false }
+    );
+    assert.equal(desktopFormatted.appName, 'Microsoft Edge');
+    assert.equal(desktopFormatted.executablePath, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe');
+
+    const storeFormatted = formatPrivacyAppName('Microsoft.WindowsCamera_8wekyb3d8bbwe', {
+      isPackaged: true,
+    });
+    assert.equal(storeFormatted.appName, 'Windows Camera');
+
+    const log = normalizePrivacyLog(
+      {
+        runningProcesses: ['Discord'],
+        capabilities: {
+          webcam: {
+            userMaster: 'Allow',
+            apps: [
+              {
+                rawName: 'C:#Users#Alice#AppData#Local#OldCrash#crashed.exe',
+                isPackaged: false,
+                lastUsedStart: oldCrashFt,
+                lastUsedStop: '0',
+              },
+            ],
+          },
+          microphone: {
+            userMaster: 'Allow',
+            apps: [
+              {
+                rawName: 'C:#Users#Alice#AppData#Local#Discord#Discord.exe',
+                isPackaged: false,
+                lastUsedStart: fiveMinAgoFt,
+                lastUsedStop: '0',
+              },
+              {
+                rawName: 'Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe',
+                isPackaged: true,
+                permission: 'Allow',
+                lastUsedStart: oneHourAgoFt,
+                lastUsedStop: oneHourAgoFt,
+              },
+            ],
+          },
+          location: {
+            userMaster: 'Deny',
+            apps: [],
+          },
+        },
+      },
+      { nowMs: fixedNowMs }
+    );
+
+    assert.equal(log.capabilities.location.accessState, 'blocked');
+    assert.equal(log.capabilities.microphone.accessState, 'allowed');
+    assert.equal(log.summary.activeNowTotal, 1);
+    assert.equal(log.entries[0].appName, 'Discord');
+    assert.equal(log.entries[0].isActiveNow, true);
+    // Stale 40-day-old crashed process with stop=0 and not running must NOT show as Active Now
+    const crashed = log.entries.find((e) => e.appName === 'crashed');
+    assert.equal(crashed?.isActiveNow, false);
+  });
+
+  it('enforces auth and strict allowlist validation on security API routes', async () => {
+    const { server, sessionToken } = createRigPulseServer({ strictAuth: true });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    try {
+      // Unauthenticated requests must be rejected
+      const unauthCheckup = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/security/checkup',
+      });
+      assert.equal(unauthCheckup.status, 401);
+
+      const unauthPrivacy = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/security/privacy',
+      });
+      assert.equal(unauthPrivacy.status, 401);
+
+      // Arbitrary URIs / executables must be rejected by openSecuritySetting allowlist
+      const badSettingDirect = await openSecuritySetting('cmd.exe /c calc');
+      assert.equal(badSettingDirect.ok, false);
+      assert.equal(badSettingDirect.status, 400);
+      assert.ok(Object.keys(ALLOWED_SECURITY_SETTINGS).includes('virus-protection'));
+
+      const badSettingHttp = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/security/open-setting',
+        headers: {
+          'X-RigPulse-Token': sessionToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ settingId: 'https://evil.example' }),
+      });
+      assert.equal(badSettingHttp.status, 400);
+
+      // Invalid exclusion removal payload must be rejected
+      const badExclusion = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/security/exclusions/remove',
+        headers: {
+          'X-RigPulse-Token': sessionToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ type: 'invalid-type', value: 'C:\\' }),
+      });
+      assert.equal(badExclusion.status, 400);
+
+      // Authenticated GET checkup & privacy succeed cleanly
+      const checkupRes = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/security/checkup',
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(checkupRes.status, 200);
+      const checkupPayload = JSON.parse(checkupRes.body);
+      assert.equal(checkupPayload.ok, true);
+      assert.equal(checkupPayload.checks.length, 6);
+
+      const privacyRes = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/security/privacy',
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(privacyRes.status, 200);
+      const privacyPayload = JSON.parse(privacyRes.body);
+      assert.equal(privacyPayload.ok, true);
+      assert.ok(privacyPayload.capabilities.camera);
+      assert.ok(privacyPayload.capabilities.microphone);
+      assert.ok(privacyPayload.capabilities.location);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('security reliability regressions: admin read failure, unknown checks, 3p firewall, privacy & revertAll guard', async () => {
+    // 1. Admin Get-MpPreference failure must fail cleanly (never fake green "0 exclusions")
+    const adminFail = normalizeDefenderExclusions(
+      { accessDenied: true, error: 'Defender service stopped', paths: [], extensions: [], processes: [], ips: [] },
+      { isAdmin: true }
+    );
+    assert.equal(adminFail.ok, false);
+    assert.match(adminFail.error, /Defender service stopped/i);
+
+    // 2. Downloads / Temp subpaths classified High Risk
+    assert.equal(classifyDefenderExclusion('path', 'C:\\Users\\Alice\\Downloads\\evil.exe').risk, 'high');
+    assert.equal(classifyDefenderExclusion('path', '%TEMP%\\dropper').risk, 'high');
+
+    // 3. Unknown check mixed with protected must NOT say overall protected / ALL CLEAR
+    const partialUnknown = buildSecurityCheckup({
+      defender: {},
+      avProducts: [],
+      firewall: [{ name: 'Private', enabled: true }],
+      bitlocker: { driveLetter: 'C:', protectionStatus: 1 },
+      hardwareSecurity: { secureBoot: true, tpmReady: true, memoryIntegrity: true },
+      uac: { enableLua: 1, consentPromptBehaviorAdmin: 5 },
+      remoteAccess: { fDenyTSConnections: 1, smb1Enabled: false },
+    });
+    assert.equal(partialUnknown.summary.unknownCount, 1);
+    assert.equal(partialUnknown.summary.overallStatus, 'attention');
+    assert.match(partialUnknown.summary.verdict, /could not be verified/i);
+
+    // 4. Third-party Firewall recognized cleanly without false red alarm
+    const thirdPartyFw = buildSecurityCheckup({
+      defender: { antivirusEnabled: true, realTimeProtectionEnabled: true, isTamperProtected: true, signatureAgeDays: 0 },
+      firewallProducts: [{ displayName: 'Bitdefender Firewall', productState: 266240 }],
+      firewall: [
+        { name: 'Domain', enabled: false },
+        { name: 'Private', enabled: false },
+        { name: 'Public', enabled: false },
+      ],
+      bitlocker: { driveLetter: 'C:', protectionStatus: 1 },
+      hardwareSecurity: { secureBoot: true, tpmReady: true, memoryIntegrity: true },
+      uac: { enableLua: 1, consentPromptBehaviorAdmin: 5 },
+      remoteAccess: { fDenyTSConnections: 1, smb1Enabled: false },
+    });
+    const fwCheck = thirdPartyFw.checks.find((c) => c.id === 'firewall');
+    assert.equal(fwCheck?.status, 'protected');
+    assert.match(fwCheck?.headline || '', /Bitdefender Firewall/i);
+
+    // 5. Standard-user tpmReady=null with Secure Boot + Memory Integrity does not falsely downgrade
+    const stdHw = buildSecurityCheckup(
+      {
+        defender: { antivirusEnabled: true, realTimeProtectionEnabled: true, isTamperProtected: true, signatureAgeDays: 0 },
+        firewall: [{ name: 'Private', enabled: true }],
+        bitlocker: { driveLetter: 'C:', protectionStatus: 1 },
+        hardwareSecurity: { secureBoot: true, tpmReady: null, memoryIntegrity: true },
+        uac: { enableLua: 1, consentPromptBehaviorAdmin: null },
+        remoteAccess: { fDenyTSConnections: 1, smb1Enabled: null },
+      },
+      { isAdmin: false }
+    );
+    assert.equal(stdHw.checks.find((c) => c.id === 'hardware-security')?.status, 'protected');
+    assert.equal(stdHw.checks.find((c) => c.id === 'uac')?.status, 'attention');
+    assert.match(stdHw.checks.find((c) => c.id === 'remote-access')?.headline || '', /SMBv1 status unavailable/i);
+
+    // 6. SMBv1 enabled points to optional-features, and windows-update is allowlisted
+    const smb1On = buildSecurityCheckup({
+      remoteAccess: { fDenyTSConnections: 1, smb1Enabled: true },
+    });
+    assert.equal(smb1On.checks.find((c) => c.id === 'remote-access')?.settingId, 'optional-features');
+    assert.ok(Object.keys(ALLOWED_SECURITY_SETTINGS).includes('windows-update'));
+    assert.ok(Object.keys(ALLOWED_SECURITY_SETTINGS).includes('optional-features'));
+
+    // 7. Closed desktop app <12h ago must NOT show Active Now; stopFt < startFt uses startFt; desktopMaster Deny tracked; >250 sets truncated
+    const fixedNow = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const twoHrsAgoFt = (BigInt(fixedNow - 2 * 60 * 60 * 1000) * 10000n + 116444736000000000n).toString();
+    const twoDaysAgoFt = (BigInt(fixedNow - 48 * 60 * 60 * 1000) * 10000n + 116444736000000000n).toString();
+    const manyApps = Array.from({ length: 255 }, (_, i) => ({
+      rawName: `C:#Apps#Tool${i}.exe`,
+      isPackaged: false,
+      lastUsedStart: twoDaysAgoFt,
+      lastUsedStop: twoDaysAgoFt,
+    }));
+    const privLog = normalizePrivacyLog(
+      {
+        runningProcesses: ['explorer'],
+        capabilities: {
+          webcam: {
+            userMaster: 'Allow',
+            desktopMaster: 'Deny',
+            apps: [
+              {
+                rawName: 'C:#Users#Alice#Zoom#Zoom.exe',
+                isPackaged: false,
+                lastUsedStart: twoHrsAgoFt,
+                lastUsedStop: '0',
+              },
+              {
+                rawName: 'C:#Program Files#obs#obs64.exe',
+                isPackaged: false,
+                lastUsedStart: twoHrsAgoFt,
+                lastUsedStop: twoDaysAgoFt,
+              },
+            ],
+          },
+          microphone: { userMaster: 'Allow', apps: manyApps },
+          location: { userMaster: 'Deny', apps: [] },
+        },
+      },
+      { nowMs: fixedNow }
+    );
+    assert.equal(privLog.capabilities.camera.desktopAccessState, 'blocked');
+    assert.equal(privLog.truncated, true);
+    assert.equal(privLog.entries.length, 250);
+    const zoom = privLog.entries.find((e) => e.appName === 'Zoom');
+    assert.equal(zoom?.isActiveNow, false);
+    const obs = privLog.entries.find((e) => e.appName === 'OBS Studio');
+    assert.equal(obs?.lastUsedAt, filetimeToIso(twoHrsAgoFt, fixedNow));
+
+    // 8. Bulk Revert All filter must skip remove-defender-exclusion so bulk undo never re-opens malware exclusions
+    const filteredBulk = selectBulkRevertibleAuditEntries([
+      {
+        id: 'aud_sec_1',
+        category: 'security',
+        action: 'remove-defender-exclusion',
+        reversible: true,
+        status: 'applied',
+      },
+      {
+        id: 'aud_tweak_1',
+        category: 'tweak',
+        action: 'apply-tweak',
+        reversible: true,
+        status: 'applied',
+      },
+      {
+        id: 'aud_tweak_done',
+        category: 'tweak',
+        action: 'apply-tweak',
+        reversible: true,
+        status: 'reverted',
+      },
+    ]);
+    assert.equal(filteredBulk.revertible.length, 1);
+    assert.equal(filteredBulk.revertible[0].id, 'aud_tweak_1');
+    assert.equal(filteredBulk.skippedSecurityEntries.length, 1);
+    assert.equal(filteredBulk.skippedSecurityEntries[0].id, 'aud_sec_1');
+
+    // 9. Stale crashed desktop app (>12h old, stop=0) must NOT report Active Now even if executable is running again
+    const thirtyDaysAgoFt = (BigInt(fixedNow - 30 * 24 * 60 * 60 * 1000) * 10000n + 116444736000000000n).toString();
+    const staleRunningLog = normalizePrivacyLog(
+      {
+        runningProcesses: ['chrome', 'discord'],
+        capabilities: {
+          webcam: {
+            userMaster: 'Allow',
+            apps: [
+              {
+                rawName: 'C:#Program Files#Google#Chrome#Application#chrome.exe',
+                isPackaged: false,
+                lastUsedStart: thirtyDaysAgoFt,
+                lastUsedStop: '0',
+              },
+              {
+                rawName: 'C:#Users#Alice#AppData#Local#Discord#Discord.exe',
+                isPackaged: false,
+                lastUsedStart: twoHrsAgoFt,
+                lastUsedStop: '0',
+              },
+            ],
+          },
+          microphone: { userMaster: 'Allow', apps: [] },
+          location: { userMaster: 'Deny', apps: [] },
+        },
+      },
+      { nowMs: fixedNow }
+    );
+    assert.equal(staleRunningLog.entries.find((e) => e.appName === 'Google Chrome')?.isActiveNow, false);
+    assert.equal(staleRunningLog.entries.find((e) => e.appName === 'Discord')?.isActiveNow, true);
+    assert.equal(staleRunningLog.summary.activeNowTotal, 1);
+
+    // 10. System Health Report includes PC Security Summary and redacts user paths / IPs in exclusions
+    const secReport = sanitizeHealthReport(
+      {
+        system: { appVersion: '1.3.0', generatedAt: '2026-12-21T09:00:00.000Z', hostname: 'WORKSTATION-9' },
+        security: {
+          checkup: {
+            scorePct: 87,
+            overallStatus: 'attention',
+            verdict: 'Mostly protected — 1 security setting is worth a quick look.',
+            protectedCount: 5,
+            attentionCount: 1,
+            offCount: 0,
+            unknownCount: 0,
+            checks: [
+              { id: 'antivirus', title: 'Antivirus & Real-Time Shield', status: 'protected', headline: 'Windows Defender real-time shield is active' },
+            ],
+          },
+          exclusions: {
+            requiresAdmin: false,
+            totalCount: 2,
+            highRiskCount: 2,
+            reviewCount: 0,
+            highRiskItems: [
+              { type: 'path', value: 'C:\\Users\\Alice\\Downloads' },
+              { type: 'ip', value: 'fe80::1' },
+            ],
+          },
+        },
+      },
+      { redactPrivacy: true }
+    );
+    assert.equal(secReport.security?.exclusions?.highRiskItems[0]?.value, 'C:\\Users\\<USER>\\Downloads');
+    assert.equal(secReport.security?.exclusions?.highRiskItems[1]?.value, '[REDACTED-IP]');
+    const secMd = formatHealthReportMarkdown(secReport);
+    assert.match(secMd, /## PC Security Summary/);
+    assert.match(secMd, /Security Score:\*\* 87%/);
+    assert.ok(secMd.includes('C:\\Users\\<USER>\\Downloads'));
+    assert.ok(!secMd.includes('Alice'));
+    assert.ok(!secMd.includes('fe80::1'));
   });
 });

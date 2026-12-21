@@ -3,6 +3,7 @@ export type NavSection =
   | 'hardware'
   | 'cleaner'
   | 'optimizer'
+  | 'security'
   | 'diagnostics'
   | 'drivers'
   | 'safety';
@@ -262,6 +263,7 @@ export interface RevertAllResult {
   totalAttempted: number;
   revertedCount: number;
   failedCount: number;
+  skippedSecurityCount?: number;
   revertedIds: string[];
   failures: Array<{ id: string; summary: string; error: string }>;
 }
@@ -777,4 +779,120 @@ export interface UpdaterStatus {
   assetSize: number;
   installState: UpdaterInstallState;
   message: string;
+}
+
+export type SecurityCheckStatus = 'protected' | 'attention' | 'off' | 'unknown';
+export type SecurityBadgeTone = 'ok' | 'warn' | 'danger' | 'neutral';
+
+export interface SecurityCheckBadge {
+  label: string;
+  tone: SecurityBadgeTone;
+}
+
+export interface SecurityCheckItem {
+  id: string;
+  title: string;
+  status: SecurityCheckStatus;
+  headline: string;
+  explanation: string;
+  whyItMatters: string;
+  settingId: string;
+  actionLabel: string;
+  badges: SecurityCheckBadge[];
+  meta?: {
+    signatureLastUpdated?: string | null;
+    signatureAgeDays?: number | null;
+    quickScanAgeDays?: number | null;
+  };
+}
+
+export interface SecurityCheckupSnapshot {
+  ok: true;
+  scannedAt: string;
+  isAdmin: boolean;
+  summary: {
+    scorePct: number;
+    overallStatus: 'protected' | 'attention' | 'off';
+    verdict: string;
+    totalChecks: number;
+    protectedCount: number;
+    attentionCount: number;
+    offCount: number;
+    unknownCount: number;
+  };
+  checks: SecurityCheckItem[];
+}
+
+export type DefenderExclusionType = 'path' | 'extension' | 'process' | 'ip';
+export type DefenderExclusionRisk = 'high' | 'review';
+
+export interface DefenderExclusionItem {
+  id: string;
+  type: DefenderExclusionType;
+  value: string;
+  risk: DefenderExclusionRisk;
+  riskLabel: string;
+  reason: string;
+}
+
+export interface DefenderExclusionsSnapshot {
+  ok: true;
+  scannedAt: string;
+  isAdmin: boolean;
+  requiresAdmin: boolean;
+  summary: {
+    totalCount: number;
+    highRiskCount: number;
+    reviewCount: number;
+    pathCount: number;
+    extensionCount: number;
+    processCount: number;
+    ipCount: number;
+  };
+  exclusions: DefenderExclusionItem[];
+}
+
+export type PrivacyCapabilityId = 'camera' | 'microphone' | 'location';
+
+export interface PrivacyCapabilitySummary {
+  id: PrivacyCapabilityId;
+  label: string;
+  accessState: 'allowed' | 'blocked' | 'unknown';
+  desktopAccessState?: 'allowed' | 'blocked' | 'unknown';
+  settingId: string;
+  totalApps: number;
+  usedAppsCount: number;
+  activeNowCount: number;
+}
+
+export interface PrivacyAccessEntry {
+  id: string;
+  capability: PrivacyCapabilityId;
+  capabilityLabel: string;
+  appName: string;
+  rawName: string;
+  executablePath: string | null;
+  isPackaged: boolean;
+  permission: string;
+  isActiveNow: boolean;
+  hasUsed: boolean;
+  lastUsedStartAt: string | null;
+  lastUsedStopAt: string | null;
+  lastUsedAt: string | null;
+}
+
+export interface PrivacyAccessLogSnapshot {
+  ok: true;
+  scannedAt: string;
+  truncated?: boolean;
+  summary: {
+    totalEntries: number;
+    usedTotal: number;
+    activeNowTotal: number;
+    cameraUsedCount: number;
+    microphoneUsedCount: number;
+    locationUsedCount: number;
+  };
+  capabilities: Record<PrivacyCapabilityId, PrivacyCapabilitySummary>;
+  entries: PrivacyAccessEntry[];
 }

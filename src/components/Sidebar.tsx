@@ -7,6 +7,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Stethoscope,
@@ -34,10 +35,11 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: typeof Activity;
 }> = [
-  { id: 'overview', label: 'Telemetry', icon: Activity },
+  { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'hardware', label: 'Hardware', icon: CircuitBoard },
   { id: 'cleaner', label: 'Deep Cleaner', icon: Trash2 },
   { id: 'optimizer', label: 'Optimizer', icon: SlidersHorizontal },
+  { id: 'security', label: 'Security', icon: Shield },
   { id: 'diagnostics', label: 'Diagnostics', icon: Stethoscope },
   { id: 'drivers', label: 'Drivers & Apps', icon: Cpu },
   { id: 'safety', label: 'Safety & Updates', icon: ShieldCheck },
@@ -106,14 +108,14 @@ export const Sidebar = memo(function Sidebar({
       {/* Bottom version, privilege & theme controls */}
       <div className="mt-4 flex flex-col gap-2.5 border-t border-border pt-4">
         <div className="flex items-center justify-between gap-2 px-1">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+          <span className="text-[11px] font-medium text-ink-muted">
             Version
           </span>
           {updater?.updateAvailable && updater.latestVersion ? (
             <button
               type="button"
               onClick={() => onSelect('safety')}
-              className="inline-flex items-center gap-1 rounded-md bg-emerald-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-strong px-2 py-0.5 font-mono text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
               title={`DGC_RigPulse v${updater.latestVersion} is available`}
             >
               <ArrowUpCircle size={12} />
@@ -132,49 +134,54 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         <div className="flex items-center justify-between gap-2 px-1">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
-            Privilege
+          <span className="text-[11px] font-medium text-ink-muted">
+            Access
           </span>
           {isAdmin === null ? (
             <span className="rounded-md bg-elevated px-2 py-0.5 text-[11px] font-semibold text-ink-muted">
               Checking
             </span>
           ) : isAdmin ? (
-            <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
+            <button
+              type="button"
+              onClick={() => onSelect('safety')}
+              className="rounded-md bg-emerald-strong px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
+              title="Running with Administrator permissions"
+            >
               Administrator
-            </span>
+            </button>
           ) : (
-            <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[11px] font-semibold text-white dark:text-anchor">
+            <button
+              type="button"
+              onClick={() => onSelect('safety')}
+              className="rounded-md bg-amber-strong px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:bg-amber-accent dark:text-anchor"
+              title="Click to see how to unlock Administrator features"
+            >
               Standard
-            </span>
+            </button>
           )}
         </div>
 
         <button
           type="button"
           onClick={onToggleFullscreen}
-          className="flex w-full items-center justify-between rounded-xl border border-border bg-elevated px-3 py-2 text-[12.5px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+          className="flex w-full items-center gap-2 rounded-xl border border-border bg-elevated px-3 py-2 text-[12.5px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
         >
-          <span className="flex items-center gap-2">
-            {fullscreen ? (
-              <Minimize2 size={15} strokeWidth={1.8} />
-            ) : (
-              <Maximize2 size={15} strokeWidth={1.8} />
-            )}
-            {fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-          </span>
-          <span className="font-mono text-[10.5px] text-ink-muted">F11</span>
+          {fullscreen ? (
+            <Minimize2 size={15} strokeWidth={1.8} />
+          ) : (
+            <Maximize2 size={15} strokeWidth={1.8} />
+          )}
+          {fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
         </button>
 
         <button
           type="button"
           onClick={onToggleTheme}
-          className="flex w-full items-center justify-between rounded-xl border border-border bg-elevated px-3 py-2 text-[12.5px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+          className="flex w-full items-center gap-2 rounded-xl border border-border bg-elevated px-3 py-2 text-[12.5px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
         >
-          <span className="flex items-center gap-2">
-            {dark ? <Sun size={15} strokeWidth={1.8} /> : <Moon size={15} strokeWidth={1.8} />}
-            {dark ? 'Alabaster Light' : 'Charcoal Dark'}
-          </span>
+          {dark ? <Sun size={15} strokeWidth={1.8} /> : <Moon size={15} strokeWidth={1.8} />}
+          {dark ? 'Light Mode' : 'Dark Mode'}
         </button>
       </div>
     </aside>

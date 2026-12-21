@@ -101,6 +101,8 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
 
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [showPaths, setShowPaths] = useState(false);
+  const [showEmptyTargets, setShowEmptyTargets] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [lastOutcome, setLastOutcome] = useState<CleanOutcome | null>(null);
@@ -340,6 +342,29 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   const filtered =
     filter === 'all' ? targets : targets.filter((t) => t.category === filter);
 
+  const isTargetCleanable = (t: CleanerTarget) =>
+    t.ok !== false && t.exists && t.bytes > 0 && !(t.requiresAdmin && !isAdmin);
+
+  const activeTargets = filtered.filter((t) => t.ok === false || (t.exists && t.bytes > 0));
+  const emptyTargets = filtered.filter((t) => t.ok !== false && (!t.exists || t.bytes === 0));
+  const selectableVisible = filtered.filter(isTargetCleanable);
+  const allVisibleSelected =
+    selectableVisible.length > 0 && selectableVisible.every((t) => selectedIds.has(t.id));
+
+  function handleSelectToggleAll() {
+    if (cleaning || cleaningRef.current) return;
+    setConfirming(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const t of selectableVisible) next.delete(t.id);
+      } else {
+        for (const t of selectableVisible) next.add(t.id);
+      }
+      return next;
+    });
+  }
+
   const selectedBytes = targets
     .filter((t) => selectedIds.has(t.id))
     .reduce((sum, t) => sum + t.bytes, 0);
@@ -361,8 +386,8 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
             {activeTab === 'caches'
-              ? 'Dry-run first. Only verified system, GPU shader, browser cache, and developer caches are scanned—never cookies, logins, personal folders, or symlinks.'
-              : 'Read-only, reparse-safe storage breakdown. Drill into large folders, inspect biggest individual files, and jump to File Explorer without risking accidental deletion.'}
+              ? 'Preview before deleting. Only safe temporary files and app caches are included—never passwords, cookies, logins, or personal folders.'
+              : 'Read-only storage breakdown. See which folders and files use the most space and open them in File Explorer—this view never deletes anything.'}
           </p>
         </div>
 
@@ -464,43 +489,52 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                 <div
                   role="status"
                   className={cn(
-                    'rounded-xl border px-4 py-3 text-sm font-medium',
+                    'flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
                     hasIssues
                       ? 'border-amber-accent/40 bg-amber-accent/10 text-ink'
                       : 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
                   )}
                 >
-                  <div>
-                    {hasIssues ? 'Cleanup finished with warnings: freed ' : 'Cleanup finished: freed '}
-                    <span className="font-mono font-bold numeric-table">
-                      {formatBytes(lastOutcome.totalBytesFreed)}
-                    </span>{' '}
-                    ({lastOutcome.totalFilesDeleted.toLocaleString()} files removed,{' '}
-                    {lastOutcome.totalSkipped.toLocaleString()} locked/in-use skipped).
+                  <div className="min-w-0">
+                    <div>
+                      {hasIssues ? 'Cleanup finished with warnings: freed ' : 'Cleanup finished: freed '}
+                      <span className="font-mono font-bold numeric-table">
+                        {formatBytes(lastOutcome.totalBytesFreed)}
+                      </span>{' '}
+                      ({lastOutcome.totalFilesDeleted.toLocaleString()} files removed,{' '}
+                      {lastOutcome.totalSkipped.toLocaleString()} in-use skipped).
+                    </div>
+                    {failedOutcomes.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-xs text-coral-accent">
+                        {failedOutcomes.map((o) => (
+                          <li key={o.id}>
+                            <strong>{o.name}:</strong>{' '}
+                            {o.error
+                              ? o.warning
+                                ? `${o.error} (${o.warning})`
+                                : o.error
+                              : o.warning || 'Target could not be cleaned.'}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {warningOutcomes.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-xs text-amber-strong dark:text-amber-accent">
+                        {warningOutcomes.map((o) => (
+                          <li key={o.id}>
+                            <strong>{o.name}:</strong> {o.warning}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
-                  {failedOutcomes.length > 0 && (
-                    <ul className="mt-2 space-y-1 text-xs text-coral-accent">
-                      {failedOutcomes.map((o) => (
-                        <li key={o.id}>
-                          <strong>{o.name}:</strong>{' '}
-                          {o.error
-                            ? o.warning
-                              ? `${o.error} (${o.warning})`
-                              : o.error
-                            : o.warning || 'Target could not be cleaned.'}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {warningOutcomes.length > 0 && (
-                    <ul className="mt-2 space-y-1 text-xs text-amber-accent">
-                      {warningOutcomes.map((o) => (
-                        <li key={o.id}>
-                          <strong>{o.name}:</strong> {o.warning}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setLastOutcome(null)}
+                    className="shrink-0 text-xs font-semibold text-ink-muted hover:text-ink"
+                  >
+                    Dismiss
+                  </button>
                 </div>
               );
             })()}
@@ -508,22 +542,29 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
           {actionError && (
             <div
               role="alert"
-              className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+              className="flex items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
             >
-              {actionError}
+              <span>{actionError}</span>
+              <button
+                type="button"
+                onClick={() => setActionError(null)}
+                className="shrink-0 text-xs font-semibold text-ink-muted hover:text-ink"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 
           {/* Filter pills + Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'all', label: 'All Targets' },
+                  { id: 'all', label: 'All' },
                   { id: 'system', label: 'Windows System' },
-                  { id: 'gpu', label: 'GPU Shaders' },
+                  { id: 'gpu', label: 'Graphics Cache' },
                   { id: 'browser', label: 'Browsers' },
-                  { id: 'dev', label: 'Dev Caches' },
+                  { id: 'dev', label: 'Developer Tools' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -540,24 +581,42 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                   {tab.label}
                 </button>
               ))}
+              {selectableVisible.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectToggleAll}
+                  className="ml-1 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                >
+                  {allVisibleSelected ? 'Clear Selection' : 'Select All'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowPaths((v) => !v)}
+                className="rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+              >
+                {showPaths ? 'Hide Folders' : 'Show Folders'}
+              </button>
             </div>
 
             <div className="flex items-center gap-2.5">
-              <span className="font-mono text-xs text-ink-secondary numeric-table">
-                Selected: <strong className="text-ink">{selectedIds.size}</strong> (
-                {formatBytes(selectedBytes)}
-                {hiddenSelectedCount > 0 ? `, ${hiddenSelectedCount} in other tabs` : ''})
-              </span>
+              {hiddenSelectedCount > 0 && (
+                <span className="font-mono text-xs text-ink-secondary numeric-table">
+                  +{hiddenSelectedCount} hidden by filter
+                </span>
+              )}
 
               {!confirming ? (
                 <button
                   type="button"
                   disabled={selectedIds.size === 0 || cleaning || scanState.status !== 'ready'}
                   onClick={() => setConfirming(true)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:text-anchor"
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                 >
                   <Trash2 size={14} />
-                  Clean Selected
+                  {selectedIds.size > 0
+                    ? `Clean Selected (${formatBytes(selectedBytes)})`
+                    : 'Clean Selected'}
                 </button>
               ) : (
                 <div className="flex items-center gap-2">
@@ -586,35 +645,62 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
           {/* Targets Table */}
           <section className="surface-card-crafted overflow-hidden rounded-[20px]">
             {scanState.status === 'loading' ? (
-              <div className="p-10 text-center text-sm text-ink-muted">
-                Measuring cache directories safely...
+              <div className="flex items-center justify-center gap-3 p-10 text-sm text-ink-muted">
+                <RefreshCw size={15} className="animate-spin text-emerald-strong dark:text-emerald-accent" />
+                <span>Measuring temporary files and app caches...</span>
               </div>
             ) : scanState.status === 'error' ? (
-              <div className="p-10 text-center text-sm text-coral-accent">{scanState.error}</div>
+              <div className="flex flex-col items-center gap-3 p-10 text-center">
+                <div className="text-sm font-medium text-coral-accent">{scanState.error}</div>
+                <button
+                  type="button"
+                  onClick={() => void runScan()}
+                  className="rounded-xl bg-emerald-strong px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
+                >
+                  Try Again
+                </button>
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="p-10 text-center text-sm text-ink-muted">
+                No cleanup items found in this category.
+              </div>
             ) : (
               <div className="divide-y divide-border">
-                {filtered.map((target) => {
+                {activeTargets.length === 0 && (
+                  <div className="p-8 text-center text-sm text-ink-muted">
+                    Everything in this category is already clean.
+                  </div>
+                )}
+                {activeTargets.map((target) => {
                   const checked = selectedIds.has(target.id);
                   const needsElevation = target.requiresAdmin && !isAdmin;
+                  const cleanable = isTargetCleanable(target);
                   return (
                     <div
                       key={target.id}
+                      onClick={() => {
+                        if (cleanable && !cleaning) toggleTarget(target.id);
+                      }}
                       className={cn(
                         'flex flex-col justify-between gap-3 px-5 py-4 transition-colors sm:flex-row sm:items-center',
-                        checked ? 'bg-emerald-accent/[0.04]' : 'hover:bg-elevated/60'
+                        cleanable ? 'cursor-pointer' : 'opacity-75',
+                        checked ? 'bg-emerald-accent/[0.04]' : cleanable ? 'hover:bg-elevated/60' : ''
                       )}
                     >
                       <div className="flex min-w-0 items-start gap-3.5">
                         <button
                           type="button"
-                          disabled={cleaning}
-                          onClick={() => toggleTarget(target.id)}
+                          disabled={cleaning || !cleanable}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleTarget(target.id);
+                          }}
                           aria-pressed={checked}
                           aria-label={`Select ${target.name}`}
-                          className="-ml-1.5 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p-1.5 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                          className="-ml-1.5 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p-1.5 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           {checked ? (
-                            <CheckSquare size={18} className="text-emerald-accent" />
+                            <CheckSquare size={18} className="text-emerald-strong dark:text-emerald-accent" />
                           ) : (
                             <Square size={18} />
                           )}
@@ -625,29 +711,28 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                             <span className="font-display text-sm font-semibold text-ink">
                               {target.name}
                             </span>
-                            <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-ink-secondary">
-                              {target.category}
-                            </span>
                             {target.risk === 'moderate' && (
-                              <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
-                                Permanent
+                              <span className="rounded-md bg-amber-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-amber-accent dark:text-anchor">
+                                Review first
                               </span>
                             )}
                             {needsElevation && (
-                              <span className="rounded-md border border-amber-accent/40 px-2 py-0.5 text-[10.5px] font-medium text-amber-accent">
-                                Admin recommended
+                              <span className="rounded-md border border-amber-accent/40 px-2 py-0.5 text-[10.5px] font-medium text-amber-strong dark:text-amber-accent">
+                                Admin required
                               </span>
                             )}
                             {target.ok === false && (
-                              <span className="rounded-md border border-amber-accent/40 bg-amber-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent">
+                              <span className="rounded-md border border-amber-accent/40 bg-amber-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-strong dark:text-amber-accent">
                                 Scan unavailable
                               </span>
                             )}
                           </div>
                           <p className="mt-1 text-xs text-ink-secondary">{target.description}</p>
-                          <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
-                            {target.paths.join(' · ')}
-                          </div>
+                          {showPaths && (
+                            <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
+                              {target.paths.join(' · ')}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -655,7 +740,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                         <div className="text-right">
                           {target.ok === false ? (
                             <>
-                              <div className="font-mono text-sm font-bold text-amber-accent">
+                              <div className="font-mono text-sm font-bold text-amber-strong dark:text-amber-accent">
                                 Unavailable
                               </div>
                               <div className="font-mono text-[11px] text-ink-muted">
@@ -665,7 +750,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                           ) : (
                             <>
                               <div className="font-mono text-sm font-bold text-ink numeric-table">
-                                {target.exists ? formatBytes(target.bytes) : 'Not present'}
+                                {formatBytes(target.bytes)}
                               </div>
                               <div className="font-mono text-[11px] text-ink-muted numeric-table">
                                 {target.files.toLocaleString()}
@@ -678,6 +763,38 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                     </div>
                   );
                 })}
+
+                {emptyTargets.length > 0 && (
+                  <div className="bg-elevated/40 px-5 py-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowEmptyTargets((v) => !v)}
+                      className="text-xs font-semibold text-ink-secondary transition-colors hover:text-ink"
+                    >
+                      {showEmptyTargets
+                        ? `Hide ${emptyTargets.length} empty or not-installed items`
+                        : `Show ${emptyTargets.length} empty or not-installed items`}
+                    </button>
+                    {showEmptyTargets && (
+                      <div className="mt-3 divide-y divide-border rounded-xl border border-border bg-card">
+                        {emptyTargets.map((target) => (
+                          <div
+                            key={target.id}
+                            className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs opacity-70"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-ink">{target.name}</div>
+                              <div className="text-[11px] text-ink-muted">{target.description}</div>
+                            </div>
+                            <span className="shrink-0 font-mono text-[11px] text-ink-muted">
+                              {target.exists ? 'Empty (0 B)' : 'Not installed'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -687,15 +804,22 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
         <div className="flex flex-col gap-6">
           {explorerBanner && (
             <div
-              role="alert"
+              role={explorerBanner.kind === 'err' ? 'alert' : 'status'}
               className={cn(
-                'rounded-xl border px-4 py-3 text-sm font-medium',
+                'flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
                 explorerBanner.kind === 'ok'
                   ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
                   : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
               )}
             >
-              {explorerBanner.text}
+              <span>{explorerBanner.text}</span>
+              <button
+                type="button"
+                onClick={() => setExplorerBanner(null)}
+                className="shrink-0 text-xs font-semibold text-ink-muted hover:text-ink"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 
@@ -780,7 +904,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                               drive.freePct < 20
                                 ? 'text-coral-accent'
                                 : drive.freePct < 50
-                                  ? 'text-amber-accent'
+                                  ? 'text-amber-strong dark:text-amber-accent'
                                   : 'text-emerald-strong dark:text-emerald-accent'
                             )}
                           >
@@ -825,7 +949,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-ink-muted">
-                        System &amp; Virtual Disk Footprint
+                        Large Windows System Files
                       </span>
                       <span className="font-mono text-[10.5px] text-ink-muted">Read-Only</span>
                     </div>
@@ -850,6 +974,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                             <button
                               type="button"
                               title="Show in File Explorer"
+                              aria-label={`Show ${hog.label} in File Explorer`}
                               onClick={() => void handleOpenExplorer(hog.path, hog.kind === 'file')}
                               className="rounded-md border border-border bg-card p-1 text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
                             >
@@ -858,6 +983,11 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                           </div>
                         </div>
                       ))}
+                      {storageOverview.systemHogs.length > 4 && (
+                        <div className="text-[11px] text-ink-muted">
+                          +{storageOverview.systemHogs.length - 4} more system files detected
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -953,21 +1083,26 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
               role="status"
               className="rounded-xl border border-amber-accent/40 bg-amber-accent/10 px-4 py-2.5 text-xs text-ink-secondary"
             >
-              Bounded quick-scan cap reached (
-              {storageAnalysis.truncatedReason === 'entry-limit'
-                ? '120,000 entry budget'
-                : '8-second time budget'}
-              ). Top-level folders were sampled fairly—click into any folder below for an exact
-              breakdown.
+              Quick scan stopped early so your PC stays responsive. Click into any folder below to
+              see its exact size.
             </div>
           )}
 
           {storageAnalyzeError && !storageAnalyzingPath && (
             <div
               role="alert"
-              className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
             >
-              {storageAnalyzeError}
+              <span>{storageAnalyzeError}</span>
+              {storageAnalysis?.rootPath && (
+                <button
+                  type="button"
+                  onClick={() => void runStorageAnalyze(storageAnalysis.rootPath)}
+                  className="rounded-lg border border-coral-accent/40 bg-card px-3 py-1 text-xs font-semibold text-ink hover:bg-elevated"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
@@ -987,7 +1122,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
               {storageAnalyzingPath ? (
                 <div className="p-10 text-center text-sm text-ink-muted">
                   Scanning <span className="font-mono text-ink">{storageAnalyzingPath}</span>{' '}
-                  safely (skipping junctions &amp; symlinks)...
+                  safely (skipping shortcut links)...
                 </div>
               ) : !storageAnalysis ? (
                 <div className="p-10 text-center text-sm text-ink-muted">
@@ -995,7 +1130,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                 </div>
               ) : storageAnalysis.children.length === 0 ? (
                 <div className="p-10 text-center text-sm text-ink-muted">
-                  This folder is empty or contains only protected system junctions.
+                  This folder is empty or contains only protected system shortcuts.
                 </div>
               ) : (
                 <div className="divide-y divide-border">
@@ -1060,6 +1195,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                           <button
                             type="button"
                             title={isDir ? 'Open folder in Explorer' : 'Show file in Explorer'}
+                            aria-label={isDir ? `Open ${item.name} in Explorer` : `Show ${item.name} in Explorer`}
                             onClick={() => void handleOpenExplorer(item.path, !isDir)}
                             className="rounded-lg border border-border bg-elevated p-1.5 text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
                           >
@@ -1127,6 +1263,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                         <button
                           type="button"
                           title="Select file in File Explorer"
+                          aria-label={`Select ${file.name} in File Explorer`}
                           onClick={() => void handleOpenExplorer(file.path, true)}
                           className="rounded-lg border border-border bg-elevated p-1.5 text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
                         >

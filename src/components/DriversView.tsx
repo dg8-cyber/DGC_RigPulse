@@ -2,17 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   ExternalLink,
+  Lock,
   PackageCheck,
   RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
-import { formatBytes, safeHttpsUrl } from '../lib/format';
+import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
 import type {
   DriverInventoryResult,
   WindowsUpdateDriver,
@@ -20,6 +24,25 @@ import type {
 } from '../types/rigpulse';
 
 type DriversSubTab = 'inventory' | 'wua' | 'winget';
+
+const DEVICE_CLASS_LABELS: Record<string, string> = {
+  ALL: 'All',
+  DISPLAY: 'Graphics',
+  NET: 'Network',
+  MEDIA: 'Audio & Media',
+  BLUETOOTH: 'Bluetooth',
+  DISKDRIVE: 'Storage Drives',
+  USB: 'USB',
+  HIDCLASS: 'Input Devices',
+  SYSTEM: 'System',
+  PROCESSOR: 'Processor',
+  HDC: 'Storage Controllers',
+  SCSIADAPTER: 'Storage Controllers',
+};
+
+function formatDeviceClass(deviceClass: string): string {
+  return DEVICE_CLASS_LABELS[deviceClass.toUpperCase()] ?? deviceClass;
+}
 
 function getWingetRowKey(pkg: WingetUpgradeItem, idx: number): string {
   return `${pkg.id}::${pkg.currentVersion}::${idx}`;
@@ -61,7 +84,9 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   } | null>(null);
   const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null);
   const [upgradeLog, setUpgradeLog] = useState<string | null>(null);
+  const [showUpgradeLog, setShowUpgradeLog] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+  const [openingWindowsUpdate, setOpeningWindowsUpdate] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const mountedRef = useRef(true);
   const invAbortRef = useRef<AbortController | null>(null);
@@ -71,6 +96,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   const wingetStatusPollRef = useRef<number | null>(null);
   const backupPostRef = useRef(false);
   const wingetPostRef = useRef(false);
+  const openWinUpdateRef = useRef(false);
   const isWingetBusy = upgradingId !== null || remoteWingetJob !== null;
 
   const clearWingetStatusPoll = useCallback(() => {
@@ -246,6 +272,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
     setConfirmUninstallId(null);
     setBanner(null);
     setUpgradeLog(null);
+    setShowUpgradeLog(false);
     const endpoint =
       action === 'install'
         ? '/api/drivers/winget/install'
@@ -263,23 +290,51 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
           : action === 'uninstall'
             ? 'Uninstalled'
             : 'Upgraded';
-      setBanner({ kind: 'ok', text: `${verb} ${pkg.name} (${pkg.id}) via official Winget.` });
-      setUpgradeLog(res.output || 'Winget command completed.');
+      setBanner({ kind: 'ok', text: `${verb} ${pkg.name} (${pkg.id}).` });
+      setUpgradeLog(res.output || 'Update completed.');
+      setShowUpgradeLog(false);
       setRemoteWingetJob(null);
       await handleScanWinget(false);
     } catch (err) {
       if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : `Winget ${action} failed for ${pkg.id}.`,
+        text: err instanceof Error ? err.message : `Failed to ${action} ${pkg.name}.`,
       });
       if (err instanceof ApiRequestError) {
-        if (err.output) setUpgradeLog(err.output);
+        if (err.output) {
+          setUpgradeLog(err.output);
+          setShowUpgradeLog(true);
+        }
         if (err.status === 409) void syncWingetJobStatus();
       }
     } finally {
       wingetPostRef.current = false;
       if (mountedRef.current) setUpgradingId(null);
+    }
+  }
+
+  async function handleOpenWindowsUpdate() {
+    if (openingWindowsUpdate || openWinUpdateRef.current) return;
+    openWinUpdateRef.current = true;
+    setOpeningWindowsUpdate(true);
+    setBanner(null);
+    try {
+      await apiPost('/api/security/open-setting', { settingId: 'windows-update' });
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'ok',
+        text: 'Opened Windows Update settings. You can install pending driver updates there.',
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to open Windows Update settings.',
+      });
+    } finally {
+      openWinUpdateRef.current = false;
+      if (mountedRef.current) setOpeningWindowsUpdate(false);
     }
   }
 
@@ -307,57 +362,65 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       <section className="surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-6 lg:flex-row lg:items-center">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-            Driver & Runtime Health Center
+            Drivers &amp; App Updates
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            Zero third-party driver scrapers. Uses Windows PnP inventory, Microsoft WHQL Update
-            Catalog, official Winget packages, and direct vendor portals.
+            Check your hardware drivers and installed apps using official Microsoft sources and
+            hardware makers.
           </p>
         </div>
 
-        <div className="flex shrink-0 flex-wrap gap-2 lg:flex-nowrap">
-          <button
-            type="button"
-            disabled={backingUp || !isAdmin}
-            title={
-              isAdmin
-                ? 'Export third-party drivers with pnputil'
-                : 'Requires Administrator privileges'
-            }
-            onClick={() => void handleBackupDrivers()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
-          >
-            <Archive size={14} />
-            {backingUp ? 'Exporting...' : 'Backup Drivers'}
-          </button>
-          <button
-            type="button"
-            disabled={wuaState.status === 'loading'}
-            onClick={() => void handleScanWua()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-anchor px-3.5 py-2 text-xs font-semibold text-on-anchor transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-elevated dark:text-ink"
-          >
-            <ShieldCheck size={14} />
-            {wuaState.status === 'loading' ? 'Checking WHQL...' : 'Scan Windows Updates'}
-          </button>
-          <button
-            type="button"
-            disabled={wingetState.status === 'loading' || isWingetBusy}
-            onClick={() => void handleScanWinget()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:text-anchor"
-          >
-            <PackageCheck size={14} />
-            {wingetState.status === 'loading' ? 'Scanning Winget...' : 'Check Winget Updates'}
-          </button>
+        <div className="flex shrink-0 flex-col items-start gap-1.5 lg:items-end">
+          <div className="flex flex-wrap gap-2 lg:flex-nowrap">
+            <button
+              type="button"
+              disabled={backingUp || !isAdmin}
+              title={
+                isAdmin
+                  ? 'Save a backup copy of your hardware drivers'
+                  : 'Requires Administrator privileges'
+              }
+              onClick={() => void handleBackupDrivers()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
+            >
+              <Archive size={14} />
+              {backingUp ? 'Backing up...' : 'Backup Drivers'}
+            </button>
+            <button
+              type="button"
+              disabled={wuaState.status === 'loading'}
+              onClick={() => void handleScanWua()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-anchor px-3.5 py-2 text-xs font-semibold text-on-anchor transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-elevated dark:text-ink"
+            >
+              <ShieldCheck size={14} />
+              {wuaState.status === 'loading' ? 'Checking Updates...' : 'Check Windows Updates'}
+            </button>
+            <button
+              type="button"
+              disabled={wingetState.status === 'loading' || isWingetBusy}
+              onClick={() => void handleScanWinget()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-strong px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-emerald-accent dark:text-anchor"
+            >
+              <PackageCheck size={14} />
+              {wingetState.status === 'loading' ? 'Checking Apps...' : 'Check App Updates'}
+            </button>
+          </div>
+          {!isAdmin && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-strong dark:text-amber-accent">
+              <Lock size={11} />
+              Run as Administrator to back up drivers
+            </span>
+          )}
         </div>
       </section>
 
       {remoteWingetJob && !upgradingId && (
         <div
           role="status"
-          className="rounded-xl border border-amber-accent/30 bg-amber-accent/10 px-4 py-3 text-sm font-medium text-amber-accent"
+          className="rounded-xl border border-amber-accent/30 bg-amber-accent/10 px-4 py-3 text-sm font-medium text-amber-strong dark:text-amber-accent"
         >
-          Winget {remoteWingetJob.action} for &ldquo;{remoteWingetJob.packageId}&rdquo; is currently
-          running in the background. Package actions are locked until it completes.
+          App update task ({remoteWingetJob.action}) for &ldquo;{remoteWingetJob.packageId}&rdquo;
+          is currently running in the background. Package actions are locked until it completes.
         </div>
       )}
 
@@ -365,13 +428,21 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         <div
           role="status"
           className={cn(
-            'rounded-xl border px-4 py-3 text-sm font-medium',
+            'flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
             banner.kind === 'ok'
               ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
               : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
           )}
         >
-          {banner.text}
+          <span>{banner.text}</span>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            onClick={() => setBanner(null)}
+            className="shrink-0 rounded-md p-0.5 text-current opacity-70 transition-opacity hover:opacity-100"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 
@@ -389,9 +460,9 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             </div>
             <div className="surface-card-crafted rounded-2xl p-4">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                Signed & Healthy
+                Signed &amp; Healthy
               </div>
-              <div className="mt-1.5 font-display text-2xl font-bold text-emerald-accent numeric-kpi">
+              <div className="mt-1.5 font-display text-2xl font-bold text-emerald-strong numeric-kpi dark:text-emerald-accent">
                 {invState.data.summary.healthy}
               </div>
             </div>
@@ -402,7 +473,9 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
               <div
                 className={cn(
                   'mt-1.5 font-display text-2xl font-bold numeric-kpi',
-                  invState.data.summary.aging > 0 ? 'text-amber-accent' : 'text-ink-muted'
+                  invState.data.summary.aging > 0
+                    ? 'text-amber-strong dark:text-amber-accent'
+                    : 'text-ink-muted'
                 )}
               >
                 {invState.data.summary.aging}
@@ -460,20 +533,20 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              { id: 'inventory', label: 'Installed PnP Drivers' },
+              { id: 'inventory', label: 'Installed Drivers' },
               {
                 id: 'wua',
                 label:
                   wuaState.status === 'ready'
-                    ? `Windows Update WHQL (${wuaState.updates.length})`
-                    : 'Windows Update WHQL',
+                    ? `Driver Updates (${wuaState.updates.length})`
+                    : 'Driver Updates',
               },
               {
                 id: 'winget',
                 label:
                   wingetState.status === 'ready'
-                    ? `Winget Upgrades (${wingetState.upgrades.length})`
-                    : 'Winget Upgrades',
+                    ? `App Updates (${wingetState.upgrades.length})`
+                    : 'App Updates',
               },
             ] as const
           ).map((t) => (
@@ -503,7 +576,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             >
               {classes.map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {formatDeviceClass(c)}
                 </option>
               ))}
             </select>
@@ -541,10 +614,20 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         <section className="surface-card-crafted overflow-hidden rounded-[20px]">
           {invState.status === 'loading' ? (
             <div className="p-10 text-center text-sm text-ink-muted">
-              Querying signed Windows PnP drivers...
+              Loading installed hardware drivers...
             </div>
           ) : invState.status === 'error' ? (
-            <div className="p-10 text-center text-sm text-coral-accent">{invState.error}</div>
+            <div className="flex flex-col items-center justify-center gap-3 p-10 text-center">
+              <p className="text-sm font-medium text-coral-accent">{invState.error}</p>
+              <button
+                type="button"
+                onClick={() => void loadInventory()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+              >
+                <RefreshCw size={13} />
+                Retry
+              </button>
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
@@ -574,8 +657,11 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                         <td className="max-w-[280px] truncate px-5 py-3 font-medium text-ink">
                           {d.deviceName}
                         </td>
-                        <td className="px-3 py-3 font-mono text-[11px] text-ink-secondary">
-                          {d.deviceClass}
+                        <td
+                          title={d.deviceClass}
+                          className="px-3 py-3 text-[11.5px] text-ink-secondary"
+                        >
+                          {formatDeviceClass(d.deviceClass)}
                         </td>
                         <td className="max-w-[160px] truncate px-3 py-3 text-ink-secondary">
                           {d.provider || d.manufacturer || '—'}
@@ -584,7 +670,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                           {d.version || '—'}
                         </td>
                         <td className="px-3 py-3 font-mono text-[11.5px] text-ink-muted numeric-table">
-                          {d.isMicrosoftInbox ? 'OS Inbox' : d.date || '—'}
+                          {d.isMicrosoftInbox ? 'Built-in' : d.date || '—'}
                         </td>
                         <td className="px-5 py-3 text-right">
                           {d.health === 'error' ? (
@@ -592,19 +678,19 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                               Device Error
                             </span>
                           ) : d.health === 'unsigned' ? (
-                            <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                            <span className="rounded-md bg-amber-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-amber-accent dark:text-anchor">
                               Unsigned
                             </span>
                           ) : d.health === 'aging' ? (
-                            <span className="rounded-md border border-amber-accent/40 bg-amber-accent/12 px-2 py-0.5 text-[10.5px] font-semibold text-amber-accent">
+                            <span className="rounded-md border border-amber-accent/40 bg-amber-accent/12 px-2 py-0.5 text-[10.5px] font-semibold text-amber-strong dark:text-amber-accent">
                               Aging ({Math.floor((d.ageDays ?? 0) / 365)}y+)
                             </span>
                           ) : d.isMicrosoftInbox ? (
                             <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
-                              OS Inbox
+                              Built-in
                             </span>
                           ) : (
-                            <span className="rounded-md bg-emerald-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
+                            <span className="rounded-md bg-emerald-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-emerald-accent dark:text-anchor">
                               Signed
                             </span>
                           )}
@@ -625,66 +711,129 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
               <ShieldCheck size={28} className="text-ink-muted" />
               <div className="font-display text-base font-bold text-ink">
-                Official Microsoft WHQL Driver Scan
+                Windows Driver Updates
               </div>
               <p className="max-w-md text-xs text-ink-secondary">
-                Queries the built-in Windows Update COM service for signed optional and recommended
-                hardware driver updates.
+                Checks Microsoft Windows Update for signed optional and recommended driver updates
+                for your hardware.
               </p>
               <button
                 type="button"
                 onClick={() => void handleScanWua()}
-                className="mt-1 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
+                className="mt-1 rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
               >
-                Run Windows Update Driver Scan
+                Check Windows Updates
               </button>
             </div>
           ) : wuaState.status === 'loading' ? (
             <div className="py-10 text-center text-sm text-ink-muted">
-              Querying Microsoft.Update.Session for WHQL driver packages (may take 10–25s)...
+              Checking Windows Update for driver updates (may take 10–25s)...
             </div>
           ) : wuaState.status === 'error' ? (
-            <div className="py-10 text-center text-sm text-coral-accent">{wuaState.error}</div>
+            <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+              <p className="text-sm font-medium text-coral-accent">{wuaState.error}</p>
+              <button
+                type="button"
+                onClick={() => void handleScanWua()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+              >
+                <RefreshCw size={13} />
+                Retry
+              </button>
+            </div>
           ) : wuaState.updates.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 py-10 text-center">
-              <CheckCircle2 size={28} className="text-emerald-accent" />
+            <div className="flex flex-col items-center gap-2.5 py-10 text-center">
+              <CheckCircle2 size={28} className="text-emerald-strong dark:text-emerald-accent" />
               <div className="font-display text-base font-bold text-ink">
-                No Pending Windows Driver Updates
+                Your Drivers Are Up to Date
               </div>
               <p className="text-xs text-ink-secondary">
-                Windows Update reports all WHQL-cataloged drivers are up to date.
+                Windows Update found no pending driver updates.
               </p>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5 text-[11px] text-ink-muted">
+                <span>Checked {formatRelativeDate(wuaState.scannedAt)}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleScanWua()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                >
+                  <RefreshCw size={12} />
+                  Check again
+                </button>
+                <button
+                  type="button"
+                  disabled={openingWindowsUpdate}
+                  onClick={() => void handleOpenWindowsUpdate()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-50"
+                >
+                  <ExternalLink size={12} />
+                  {openingWindowsUpdate ? 'Opening...' : 'Open Windows Update'}
+                </button>
+              </div>
             </div>
           ) : (
-            <div className="divide-y divide-border">
-              {wuaState.updates.map((u, idx) => (
-                <div
-                  key={`${u.title}-${idx}`}
-                  className="flex flex-col justify-between gap-2 py-3.5 sm:flex-row sm:items-center"
-                >
-                  <div>
-                    <div className="font-display text-sm font-semibold text-ink">{u.title}</div>
-                    <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
-                      <span>{u.driverClass || 'Driver'}</span>
-                      {u.manufacturer && <span>{u.manufacturer}</span>}
-                      {u.versionDate && <span>Date: {u.versionDate}</span>}
-                      <span>{formatBytes(u.maxDownloadBytes)}</span>
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-xs font-semibold text-ink">
+                    {wuaState.updates.length} driver update
+                    {wuaState.updates.length === 1 ? '' : 's'} available
+                  </span>
+                  <span className="text-[11px] text-ink-muted">
+                    Checked {formatRelativeDate(wuaState.scannedAt)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleScanWua()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                  >
+                    <RefreshCw size={12} />
+                    Check again
+                  </button>
+                  <button
+                    type="button"
+                    disabled={openingWindowsUpdate}
+                    onClick={() => void handleOpenWindowsUpdate()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-strong px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-emerald-accent dark:text-anchor"
+                  >
+                    <ExternalLink size={13} />
+                    {openingWindowsUpdate ? 'Opening...' : 'Open Windows Update'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-border">
+                {wuaState.updates.map((u, idx) => (
+                  <div
+                    key={`${u.title}-${idx}`}
+                    className="flex flex-col justify-between gap-2 py-3.5 sm:flex-row sm:items-center"
+                  >
+                    <div>
+                      <div className="font-display text-sm font-semibold text-ink">{u.title}</div>
+                      <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
+                        <span>{u.driverClass || 'Driver'}</span>
+                        {u.manufacturer && <span>{u.manufacturer}</span>}
+                        {u.versionDate && <span>Date: {u.versionDate}</span>}
+                        <span>{formatBytes(u.maxDownloadBytes)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {u.isOptional && (
+                        <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
+                          Optional
+                        </span>
+                      )}
+                      {u.rebootRequired && (
+                        <span className="rounded-md bg-amber-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-amber-accent dark:text-anchor">
+                          Restart
+                        </span>
+                      )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    {u.isOptional && (
-                      <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
-                        Optional
-                      </span>
-                    )}
-                    {u.rebootRequired && (
-                      <span className="rounded-md bg-amber-accent px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-anchor">
-                        Reboot
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           )}
         </section>
@@ -696,29 +845,29 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
               <PackageCheck size={28} className="text-ink-muted" />
               <div className="font-display text-base font-bold text-ink">
-                Official Winget Runtime & App Scanner
+                App &amp; System Component Updates
               </div>
               <p className="max-w-md text-xs text-ink-secondary">
-                Checks installed Visual C++ runtimes, .NET, GPU utilities, dev tools, and desktop
-                apps against Microsoft&apos;s official Winget catalog.
+                Checks installed apps, runtimes, and desktop tools against Microsoft&apos;s official
+                catalog for newer versions.
               </p>
               <button
                 type="button"
                 onClick={() => void handleScanWinget()}
-                className="mt-1 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
+                className="mt-1 rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
               >
-                Scan Winget Upgrades
+                Check App Updates
               </button>
             </div>
           ) : wingetState.status === 'loading' ? (
             <div className="py-10 text-center text-sm text-ink-muted">
-              Running winget upgrade check...
+              Checking for app updates...
             </div>
           ) : wingetState.status === 'unavailable' ? (
             <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
-              <PackageCheck size={28} className="text-amber-accent" />
+              <PackageCheck size={28} className="text-amber-strong dark:text-amber-accent" />
               <div className="font-display text-base font-bold text-ink">
-                Winget (App Installer) Is Not Installed
+                App Installer (Winget) Is Not Installed
               </div>
               <p className="max-w-md text-xs text-ink-secondary">
                 Windows Package Manager is built into Windows 11 and available as an official free
@@ -729,7 +878,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                   href={safeHttpsUrl(wingetState.installUrl)!}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
+                  className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
                 >
                   Get Microsoft App Installer
                   <ExternalLink size={13} />
@@ -737,16 +886,59 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
               )}
             </div>
           ) : wingetState.status === 'error' ? (
-            <div className="py-10 text-center text-sm text-coral-accent">{wingetState.error}</div>
+            <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+              <p className="text-sm font-medium text-coral-accent">{wingetState.error}</p>
+              <button
+                type="button"
+                onClick={() => void handleScanWinget()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+              >
+                <RefreshCw size={13} />
+                Retry
+              </button>
+            </div>
           ) : wingetState.upgrades.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 py-10 text-center">
-              <CheckCircle2 size={28} className="text-emerald-accent" />
+            <div className="flex flex-col items-center gap-2.5 py-10 text-center">
+              <CheckCircle2 size={28} className="text-emerald-strong dark:text-emerald-accent" />
               <div className="font-display text-base font-bold text-ink">
-                All Winget Packages Are Current
+                All Apps Are Up to Date
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 text-[11px] text-ink-muted">
+                <span>Checked {formatRelativeDate(wingetState.scannedAt)}</span>
+                <button
+                  type="button"
+                  disabled={isWingetBusy}
+                  onClick={() => void handleScanWinget()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-45"
+                >
+                  <RefreshCw size={12} />
+                  Check again
+                </button>
               </div>
             </div>
           ) : (
             <div className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-xs font-semibold text-ink">
+                    {wingetState.upgrades.length} update
+                    {wingetState.upgrades.length === 1 ? '' : 's'} available
+                  </span>
+                  <span className="text-[11px] text-ink-muted">
+                    Checked {formatRelativeDate(wingetState.scannedAt)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isWingetBusy}
+                  onClick={() => void handleScanWinget()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-45"
+                >
+                  <RefreshCw size={12} />
+                  Check again
+                </button>
+              </div>
+
               <div className="divide-y divide-border">
                 {wingetState.upgrades.map((pkg, idx) => {
                   const rowKey = getWingetRowKey(pkg, idx);
@@ -763,20 +955,22 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                           </span>
                           <span
                             className={cn(
-                              'rounded-md px-2 py-0.5 text-[10.5px] font-semibold uppercase',
+                              'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                               pkg.kind === 'runtime'
-                                ? 'bg-amber-accent text-white dark:text-anchor'
+                                ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                                 : 'bg-elevated text-ink-secondary'
                             )}
                           >
-                            {pkg.kind}
+                            {pkg.kind === 'runtime' ? 'System Component' : 'App'}
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted numeric-table">
                           <span>{pkg.id}</span>
                           <span>
                             {pkg.currentVersion} →{' '}
-                            <strong className="text-emerald-accent">{pkg.availableVersion}</strong>
+                            <strong className="text-emerald-strong dark:text-emerald-accent">
+                              {pkg.availableVersion}
+                            </strong>
                           </span>
                         </div>
                       </div>
@@ -784,10 +978,10 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                       <div className="flex shrink-0 items-center gap-2">
                         {pkg.upgradeStrategy === 'self-updated' ? (
                           <span
-                            title="Built-in Windows Edge updates via edge://settings/help rather than Winget MSI"
+                            title="Built-in Microsoft Edge updates via edge://settings/help rather than Winget"
                             className="rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary"
                           >
-                            Self-Updated (edge://settings/help)
+                            Updates itself
                           </span>
                         ) : (
                           <>
@@ -805,10 +999,10 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                               if (isProtectedRuntime) {
                                 return (
                                   <span
-                                    title="Shared Windows runtime required by installed applications"
+                                    title="Shared Windows component required by installed apps"
                                     className="inline-flex items-center rounded-xl border border-border bg-elevated px-2.5 py-1.5 text-[11px] font-medium text-ink-muted"
                                   >
-                                    Shared Runtime
+                                    Required by apps
                                   </span>
                                 );
                               }
@@ -854,7 +1048,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                                   pkg.upgradeStrategy === 'side-by-side' ? 'install' : 'upgrade'
                                 )
                               }
-                              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:text-anchor"
+                              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-strong px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:bg-emerald-accent dark:text-anchor"
                             >
                               <Download size={13} />
                               {isBusy
@@ -873,9 +1067,22 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             </div>
           )}
           {upgradeLog && (
-            <pre className="mt-4 max-h-52 overflow-auto rounded-xl border border-border bg-anchor p-4 font-mono text-[11px] text-on-anchor-muted">
-              {upgradeLog}
-            </pre>
+            <div className="mt-4">
+              <button
+                type="button"
+                aria-expanded={showUpgradeLog}
+                onClick={() => setShowUpgradeLog((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted transition-colors hover:text-ink"
+              >
+                {showUpgradeLog ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                {showUpgradeLog ? 'Hide details' : 'Show details'}
+              </button>
+              {showUpgradeLog && (
+                <pre className="mt-2 max-h-52 overflow-auto rounded-xl border border-border bg-anchor p-4 font-mono text-[11px] text-on-anchor-muted">
+                  {upgradeLog}
+                </pre>
+              )}
+            </div>
           )}
         </section>
       )}

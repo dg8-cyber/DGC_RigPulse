@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  X,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { apiPost } from '../lib/api';
@@ -34,6 +35,18 @@ interface OverviewViewProps {
 }
 
 const PRIORITIES = ['Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High'] as const;
+
+const PRIORITY_LABELS: Record<(typeof PRIORITIES)[number], string> = {
+  Idle: 'Idle',
+  BelowNormal: 'Below Normal',
+  Normal: 'Normal',
+  AboveNormal: 'Above Normal',
+  High: 'High',
+};
+
+function formatPriorityLabel(priority: string): string {
+  return PRIORITY_LABELS[priority as (typeof PRIORITIES)[number]] ?? priority;
+}
 
 function formatVramUsage(usedMb: number, totalMb: number | null): string {
   if (totalMb && totalMb >= 1024) {
@@ -84,6 +97,7 @@ export function OverviewView({
     };
   }, []);
 
+  const isDisconnected = Boolean(connectionError || appConnectionError);
   const cpuPct = telemetry?.cpu.totalPct ?? 0;
   const ramPct = telemetry?.memory.usedPct ?? 0;
   // Headroom score: 100 = completely idle, drops smoothly under sustained CPU/RAM saturation
@@ -161,11 +175,23 @@ export function OverviewView({
         payload
       );
       if (!mountedRef.current) return;
-      setFeedback({ kind: 'ok', text: `Set ${res.name} (PID ${pid}) priority to ${res.priority}.` });
-      await refreshSnapshot();
+      const successMsg = `Set ${res.name} (ID ${pid}) priority to ${formatPriorityLabel(res.priority)}.`;
+      const refreshRes = await refreshSnapshot();
+      if (!mountedRef.current) return;
+      if (!refreshRes.ok) {
+        setFeedback({
+          kind: 'err',
+          text: `${successMsg} Could not refresh app list: ${refreshRes.error}`,
+        });
+      } else {
+        setFeedback({ kind: 'ok', text: successMsg });
+      }
     } catch (err) {
       if (!mountedRef.current) return;
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Priority update failed.' });
+      setFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not update priority.',
+      });
     } finally {
       procActionRef.current = false;
       if (mountedRef.current) setBusyPid(null);
@@ -190,12 +216,24 @@ export function OverviewView({
       if (expectedStartTime) payload.expectedStartTime = expectedStartTime;
       const res = await apiPost<{ ok: boolean; name: string }>('/api/processes/terminate', payload);
       if (!mountedRef.current) return;
-      setFeedback({ kind: 'ok', text: `Terminated ${res.name} (PID ${pid}).` });
+      const successMsg = `Closed ${res.name} (ID ${pid}).`;
       setConfirmKillTarget(null);
-      await refreshSnapshot();
+      const refreshRes = await refreshSnapshot();
+      if (!mountedRef.current) return;
+      if (!refreshRes.ok) {
+        setFeedback({
+          kind: 'err',
+          text: `${successMsg} Could not refresh app list: ${refreshRes.error}`,
+        });
+      } else {
+        setFeedback({ kind: 'ok', text: successMsg });
+      }
     } catch (err) {
       if (!mountedRef.current) return;
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Terminate failed.' });
+      setFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not close app.',
+      });
     } finally {
       procActionRef.current = false;
       if (mountedRef.current) setBusyPid(null);
@@ -207,9 +245,18 @@ export function OverviewView({
       {connectionError && !appConnectionError && (
         <div
           role="alert"
-          className="rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
         >
-          {connectionError}
+          <span>{connectionError}</span>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void handleRefreshClick()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-coral-accent/30 bg-card px-3 py-1 text-xs font-semibold text-coral-accent transition-colors hover:bg-coral-accent/10 disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={cn(refreshing && 'animate-spin')} />
+            {refreshing ? 'Retrying...' : 'Retry'}
+          </button>
         </div>
       )}
 
@@ -221,10 +268,12 @@ export function OverviewView({
               <span
                 className={cn(
                   'rounded-md px-2.5 py-0.5 text-[11px] font-semibold text-white dark:text-anchor',
-                  connected ? 'bg-emerald-accent' : 'bg-amber-accent'
+                  connected
+                    ? 'bg-emerald-strong dark:bg-emerald-accent'
+                    : 'bg-amber-strong dark:bg-amber-accent'
                 )}
               >
-                {connected ? 'Live Telemetry' : 'Connecting...'}
+                {connected ? 'Live' : isDisconnected ? 'Paused' : 'Connecting...'}
               </span>
               <span className="font-mono text-xs text-on-anchor-muted">
                 {profile?.osCaption || 'Windows Workstation'}
@@ -250,7 +299,7 @@ export function OverviewView({
                 {formatUptime(telemetry?.uptimeSeconds)}
               </span>
               <span className="numeric-table">
-                <strong className="font-semibold text-on-anchor">DGC_RigPulse Overhead:</strong>{' '}
+                <strong className="font-semibold text-on-anchor">App memory:</strong>{' '}
                 {formatBytes(telemetry?.selfRssBytes)}
               </span>
             </div>
@@ -259,9 +308,9 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => onNavigate('cleaner')}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-accent px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-strong px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
               >
-                Scan Reclaimable Caches
+                Find Junk Files
                 <ArrowRight size={14} />
               </button>
               <button
@@ -269,14 +318,14 @@ export function OverviewView({
                 onClick={() => onNavigate('drivers')}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/6 px-3.5 py-2 text-xs font-semibold text-on-anchor transition-colors hover:bg-white/12"
               >
-                Audit Drivers & Updates
+                Check Drivers &amp; Apps
               </button>
             </div>
           </div>
 
-          {/* Right Headroom Gauge */}
+          {/* Right Free Capacity Gauge */}
           <div className="flex shrink-0 items-center gap-5 rounded-2xl bg-anchor-subtle px-5 py-4">
-            <RadialGauge score={headroomScore} label="Headroom" sublabel="Headroom" />
+            <RadialGauge score={headroomScore} label="Free Capacity" sublabel="Capacity" />
             <div className="flex flex-col gap-2 text-xs">
               <div>
                 <div className="text-on-anchor-muted">Logical Cores</div>
@@ -327,11 +376,11 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={resetSessionPeaks}
-                title="Reset rolling session peaks across CPU, RAM, Disk I/O, and Network"
+                title="Resets the recorded session peaks for CPU, memory, disk, and network"
                 className="inline-flex items-center gap-1 text-[10.5px] font-sans font-medium text-ink-muted transition-colors hover:text-ink"
               >
                 <RotateCcw size={10} />
-                Reset
+                Reset Peaks
               </button>
             </div>
           )}
@@ -398,7 +447,12 @@ export function OverviewView({
               </div>
             </div>
             <div>
-              <div className="text-ink-muted">Standby Cache</div>
+              <div
+                title="Windows standby memory cache kept ready to speed up recently used apps."
+                className="text-ink-muted"
+              >
+                Cached
+              </div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
                 {formatBytes(telemetry?.memory.cachedBytes)}
               </div>
@@ -432,10 +486,10 @@ export function OverviewView({
               </span>
             ) : (
               <span
-                title="DGC_RigPulse avoids third-party Ring-0 kernel sensor drivers to stay zero-bloat and anti-cheat safe."
+                title="DGC_RigPulse avoids kernel drivers to stay lightweight and safe with game anti-cheat software."
                 className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2 py-0.5 text-[10.5px] font-medium text-ink-muted 2xl:px-2.5 2xl:py-1 2xl:text-[11px]"
               >
-                No Ring-0
+                No temp sensor
               </span>
             )}
           </div>
@@ -540,13 +594,13 @@ export function OverviewView({
 
           <div className="mt-4 grid grid-cols-3 gap-3 border-t border-border pt-3 text-xs">
             <div>
-              <div className="text-ink-muted">Download (Rx)</div>
+              <div className="text-ink-muted">Download</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
                 {formatBitrate(telemetry?.networkIo?.rxBitsPerSec ?? 0)}
               </div>
             </div>
             <div>
-              <div className="text-ink-muted">Upload (Tx)</div>
+              <div className="text-ink-muted">Upload</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
                 {formatBitrate(telemetry?.networkIo?.txBitsPerSec ?? 0)}
               </div>
@@ -568,25 +622,33 @@ export function OverviewView({
         <div
           role="status"
           className={cn(
-            'rounded-xl border px-4 py-2.5 text-sm font-medium',
+            'flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-sm font-medium',
             feedback.kind === 'ok'
               ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
               : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
           )}
         >
-          {feedback.text}
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            onClick={() => setFeedback(null)}
+            className="shrink-0 rounded-md p-1 opacity-75 transition-opacity hover:opacity-100"
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
 
-      {/* Bottom Split: Top Processes (7 cols) + Storage Volumes (5 cols) */}
+      {/* Bottom Split: Running Apps (8 cols) + Storage Volumes (4 cols) */}
       <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Top Resource Hogs / Process Radar */}
+        {/* Running Apps */}
         <div className="surface-card-crafted min-w-0 rounded-[20px] p-5 xl:col-span-8">
           <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
-              <h2 className="font-display text-base font-bold text-ink">Process Radar</h2>
+              <h2 className="font-display text-base font-bold text-ink">Running Apps</h2>
               <p className="text-xs text-ink-muted">
-                Protected Windows kernel processes cannot be terminated from DGC_RigPulse.
+                Essential Windows system processes are protected and cannot be closed here.
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -597,10 +659,10 @@ export function OverviewView({
                 />
                 <input
                   type="search"
-                  aria-label="Filter processes"
+                  aria-label="Filter running apps"
                   value={processQuery}
                   onChange={(e) => setProcessQuery(e.target.value)}
-                  placeholder="Filter name or PID..."
+                  placeholder="Filter name or ID..."
                   className="w-full rounded-lg border border-border bg-elevated py-1.5 pr-2.5 pl-7 text-xs text-ink placeholder:text-ink-muted"
                 />
               </div>
@@ -639,7 +701,7 @@ export function OverviewView({
                       onClick={() => toggleSort('name')}
                       className="inline-flex items-center gap-1 uppercase hover:text-ink"
                     >
-                      Process
+                      App
                       {sortBy === 'name' &&
                         (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
                     </button>
@@ -650,7 +712,7 @@ export function OverviewView({
                       onClick={() => toggleSort('pid')}
                       className="inline-flex items-center justify-end gap-1 uppercase hover:text-ink"
                     >
-                      PID
+                      ID
                       {sortBy === 'pid' &&
                         (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
                     </button>
@@ -661,7 +723,7 @@ export function OverviewView({
                       onClick={() => toggleSort('memoryBytes')}
                       className="inline-flex items-center justify-end gap-1 uppercase hover:text-ink"
                     >
-                      Working Set
+                      Memory
                       {sortBy === 'memoryBytes' &&
                         (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
                     </button>
@@ -685,13 +747,13 @@ export function OverviewView({
                 {(telemetry?.processes ?? []).length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-ink-muted">
-                      Sampling active Windows processes...
+                      {isDisconnected ? 'Connection paused' : 'Loading running apps...'}
                     </td>
                   </tr>
                 ) : visibleProcesses.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-ink-muted">
-                      No active processes match the current filter.
+                      No running apps match the current filter.
                     </td>
                   </tr>
                 ) : (
@@ -739,7 +801,7 @@ export function OverviewView({
                                 )}
                                 {PRIORITIES.map((p) => (
                                   <option key={p} value={p}>
-                                    {p}
+                                    {PRIORITY_LABELS[p]}
                                   </option>
                                 ))}
                               </select>
@@ -791,7 +853,7 @@ export function OverviewView({
                               className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-coral-accent/40 hover:text-coral-accent disabled:opacity-50"
                             >
                               <OctagonX size={12} />
-                              End
+                              End Task
                             </button>
                           )}
                         </td>
@@ -813,7 +875,9 @@ export function OverviewView({
 
           <div className="flex flex-1 flex-col gap-4">
             {(telemetry?.disks ?? []).length === 0 ? (
-              <div className="py-8 text-center text-xs text-ink-muted">Reading fixed drives...</div>
+              <div className="py-8 text-center text-xs text-ink-muted">
+                {isDisconnected ? 'Connection paused' : 'Reading drives...'}
+              </div>
             ) : (
               telemetry!.disks.map((disk) => {
                 const used = Math.max(0, disk.totalBytes - disk.freeBytes);
