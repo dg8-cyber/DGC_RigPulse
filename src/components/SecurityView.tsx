@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   Cpu,
+  Download,
   ExternalLink,
   FolderOpen,
   HardDrive,
@@ -11,6 +12,7 @@ import {
   MapPin,
   Mic,
   Network,
+  Play,
   RefreshCw,
   Search,
   Shield,
@@ -24,9 +26,13 @@ import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
 import { formatRelativeDate } from '../lib/format';
 import type {
+  DefenderActionStatus,
   DefenderExclusionItem,
   DefenderExclusionsSnapshot,
   DefenderExclusionType,
+  DefenderThreatHistorySnapshot,
+  FirewallAppRuleItem,
+  FirewallAppRulesSnapshot,
   PrivacyAccessEntry,
   PrivacyAccessLogSnapshot,
   PrivacyCapabilityId,
@@ -36,11 +42,14 @@ import type {
   SecurityCheckupSnapshot,
 } from '../types/rigpulse';
 
-type SecurityTab = 'checkup' | 'exclusions' | 'privacy';
+type SecurityTab = 'checkup' | 'threats' | 'firewall' | 'exclusions' | 'privacy';
 type ExclusionFilter = 'all' | 'high' | DefenderExclusionType;
+type FirewallFilter = 'all' | 'public' | 'orphaned' | 'enabled' | 'disabled';
 type PrivacyFilter = 'all' | PrivacyCapabilityId;
 
 let cachedCheckup: SecurityCheckupSnapshot | null = null;
+let cachedThreats: DefenderThreatHistorySnapshot | null = null;
+let cachedFirewallRules: FirewallAppRulesSnapshot | null = null;
 let cachedExclusions: DefenderExclusionsSnapshot | null = null;
 let cachedPrivacy: PrivacyAccessLogSnapshot | null = null;
 
@@ -185,7 +194,27 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   const [checkupLoading, setCheckupLoading] = useState(() => !cachedCheckup);
   const [checkupError, setCheckupError] = useState<string | null>(null);
 
-  // Tab 2: Antivirus Exclusions
+  // Tab 2: Virus Scan & Threat History
+  const [threats, setThreats] = useState<DefenderThreatHistorySnapshot | null>(() => cachedThreats);
+  const [threatsLoading, setThreatsLoading] = useState(false);
+  const [threatsError, setThreatsError] = useState<string | null>(null);
+  const [scanStatus, setScanStatus] = useState<DefenderActionStatus | null>(null);
+  const [startingScanAction, setStartingScanAction] = useState<
+    'quick-scan' | 'update-definitions' | null
+  >(null);
+
+  // Tab 3: Windows Firewall App Rules
+  const [firewallRules, setFirewallRules] = useState<FirewallAppRulesSnapshot | null>(
+    () => cachedFirewallRules
+  );
+  const [firewallLoading, setFirewallLoading] = useState(false);
+  const [firewallError, setFirewallError] = useState<string | null>(null);
+  const [firewallFilter, setFirewallFilter] = useState<FirewallFilter>('all');
+  const [firewallUserAppsOnly, setFirewallUserAppsOnly] = useState(true);
+  const [firewallQuery, setFirewallQuery] = useState('');
+  const [togglingRuleName, setTogglingRuleName] = useState<string | null>(null);
+
+  // Tab 4: Antivirus Exclusions
   const [exclusions, setExclusions] = useState<DefenderExclusionsSnapshot | null>(() => cachedExclusions);
   const [exclusionsLoading, setExclusionsLoading] = useState(false);
   const [exclusionsError, setExclusionsError] = useState<string | null>(null);
@@ -194,7 +223,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
 
-  // Tab 3: Camera, Mic & Location Privacy Log
+  // Tab 5: Camera, Mic & Location Privacy Log
   const [privacy, setPrivacy] = useState<PrivacyAccessLogSnapshot | null>(() => cachedPrivacy);
   const [privacyLoading, setPrivacyLoading] = useState(false);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
@@ -210,10 +239,19 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   const mountedRef = useRef(true);
   const checkupSeqRef = useRef(0);
   const checkupAbortRef = useRef<AbortController | null>(null);
+  const threatsSeqRef = useRef(0);
+  const threatsAbortRef = useRef<AbortController | null>(null);
+  const firewallSeqRef = useRef(0);
+  const firewallAbortRef = useRef<AbortController | null>(null);
   const exclusionsSeqRef = useRef(0);
   const exclusionsAbortRef = useRef<AbortController | null>(null);
   const privacySeqRef = useRef(0);
   const privacyAbortRef = useRef<AbortController | null>(null);
+  const scanPollTimerRef = useRef<number | null>(null);
+  const defenderActionLockRef = useRef(false);
+  const firewallToggleLockRef = useRef(false);
+  const threatsLoadedRef = useRef(false);
+  const firewallLoadedRef = useRef(false);
   const exclusionsLoadedRef = useRef(false);
   const privacyLoadedRef = useRef(false);
 
@@ -237,6 +275,67 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
     } finally {
       if (!controller.signal.aborted && mountedRef.current && seq === checkupSeqRef.current) {
         setCheckupLoading(false);
+      }
+    }
+  }, []);
+
+  const loadThreats = useCallback(async () => {
+    threatsAbortRef.current?.abort();
+    const controller = new AbortController();
+    threatsAbortRef.current = controller;
+    const seq = ++threatsSeqRef.current;
+    threatsLoadedRef.current = true;
+    setThreatsLoading(true);
+    setThreatsError(null);
+    try {
+      const [historyRes, statusRes] = await Promise.all([
+        apiGet<DefenderThreatHistorySnapshot>('/api/security/threats', controller.signal),
+        apiGet<DefenderActionStatus>('/api/security/defender/scan-status', controller.signal).catch(
+          () => null
+        ),
+      ]);
+      if (controller.signal.aborted || !mountedRef.current || seq !== threatsSeqRef.current) return;
+      cachedThreats = historyRes;
+      setThreats(historyRes);
+      if (statusRes) {
+        setScanStatus(statusRes);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || seq !== threatsSeqRef.current) return;
+      setThreatsError(
+        err instanceof Error ? err.message : 'Could not load Windows Defender threat history.'
+      );
+    } finally {
+      if (!controller.signal.aborted && mountedRef.current && seq === threatsSeqRef.current) {
+        setThreatsLoading(false);
+      }
+    }
+  }, []);
+
+  const loadFirewallRules = useCallback(async () => {
+    firewallAbortRef.current?.abort();
+    const controller = new AbortController();
+    firewallAbortRef.current = controller;
+    const seq = ++firewallSeqRef.current;
+    firewallLoadedRef.current = true;
+    setFirewallLoading(true);
+    setFirewallError(null);
+    try {
+      const res = await apiGet<FirewallAppRulesSnapshot>(
+        '/api/security/firewall-rules',
+        controller.signal
+      );
+      if (controller.signal.aborted || !mountedRef.current || seq !== firewallSeqRef.current) return;
+      cachedFirewallRules = res;
+      setFirewallRules(res);
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || seq !== firewallSeqRef.current) return;
+      setFirewallError(
+        err instanceof Error ? err.message : 'Could not inspect Windows Firewall app rules.'
+      );
+    } finally {
+      if (!controller.signal.aborted && mountedRef.current && seq === firewallSeqRef.current) {
+        setFirewallLoading(false);
       }
     }
   }, []);
@@ -302,18 +401,129 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
     return () => {
       mountedRef.current = false;
       checkupAbortRef.current?.abort();
+      threatsAbortRef.current?.abort();
+      firewallAbortRef.current?.abort();
       exclusionsAbortRef.current?.abort();
       privacyAbortRef.current?.abort();
+      if (scanPollTimerRef.current !== null) {
+        window.clearTimeout(scanPollTimerRef.current);
+        scanPollTimerRef.current = null;
+      }
     };
   }, [loadCheckup]);
 
   useEffect(() => {
-    if (tab === 'exclusions' && !exclusionsLoadedRef.current) {
+    if (tab === 'threats' && !threatsLoadedRef.current) {
+      void loadThreats();
+    } else if (tab === 'firewall' && !firewallLoadedRef.current) {
+      void loadFirewallRules();
+    } else if (tab === 'exclusions' && !exclusionsLoadedRef.current) {
       void loadExclusions();
     } else if (tab === 'privacy' && !privacyLoadedRef.current) {
       void loadPrivacy();
     }
-  }, [tab, loadExclusions, loadPrivacy]);
+  }, [tab, loadThreats, loadFirewallRules, loadExclusions, loadPrivacy]);
+
+  // Poll Defender Quick Scan / Definition Update while running
+  useEffect(() => {
+    if (!scanStatus?.running) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await apiGet<DefenderActionStatus>('/api/security/defender/scan-status');
+        if (cancelled || !mountedRef.current) return;
+        setScanStatus(next);
+        if (next.running) {
+          scanPollTimerRef.current = window.setTimeout(() => void poll(), 1500);
+        } else {
+          void loadThreats();
+          void loadCheckup();
+        }
+      } catch {
+        if (!cancelled && mountedRef.current) {
+          scanPollTimerRef.current = window.setTimeout(() => void poll(), 2500);
+        }
+      }
+    };
+    scanPollTimerRef.current = window.setTimeout(() => void poll(), 1500);
+    return () => {
+      cancelled = true;
+      if (scanPollTimerRef.current !== null) {
+        window.clearTimeout(scanPollTimerRef.current);
+        scanPollTimerRef.current = null;
+      }
+    };
+  }, [scanStatus?.running, loadThreats, loadCheckup]);
+
+  const handleStartDefenderAction = useCallback(
+    async (action: 'quick-scan' | 'update-definitions') => {
+      if (defenderActionLockRef.current || startingScanAction !== null || scanStatus?.running) {
+        return;
+      }
+      defenderActionLockRef.current = true;
+      setStartingScanAction(action);
+      setBanner(null);
+      try {
+        const res = await apiPost<DefenderActionStatus>('/api/security/defender/action', {
+          action,
+        });
+        if (!mountedRef.current) return;
+        setScanStatus(res);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setBanner({
+          kind: 'err',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Could not start Windows Defender scan or update.',
+        });
+      } finally {
+        defenderActionLockRef.current = false;
+        if (mountedRef.current) {
+          setStartingScanAction(null);
+        }
+      }
+    },
+    [startingScanAction, scanStatus?.running]
+  );
+
+  const handleToggleFirewallRule = useCallback(
+    async (rule: FirewallAppRuleItem) => {
+      if (firewallToggleLockRef.current || togglingRuleName !== null || !rule.canToggle) return;
+      firewallToggleLockRef.current = true;
+      const nextEnabled = !rule.enabled;
+      setTogglingRuleName(rule.name);
+      setBanner(null);
+      try {
+        await apiPost('/api/security/firewall-rules/toggle', {
+          name: rule.name,
+          enabled: nextEnabled,
+        });
+        if (!mountedRef.current) return;
+        setBanner({
+          kind: 'ok',
+          text: nextEnabled
+            ? `Allowed "${rule.appName}" through Windows Firewall again.`
+            : `Blocked inbound rule for "${rule.appName}". You can re-enable it here or in Safety & Updates.`,
+        });
+        await loadFirewallRules();
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setBanner({
+          kind: 'err',
+          text:
+            err instanceof Error ? err.message : 'Could not update that Windows Firewall rule.',
+        });
+      } finally {
+        firewallToggleLockRef.current = false;
+        if (mountedRef.current) {
+          setTogglingRuleName(null);
+        }
+      }
+    },
+    [togglingRuleName, loadFirewallRules]
+  );
 
   const handleOpenSetting = useCallback(async (settingId: string) => {
     setOpeningSettingId(settingId);
@@ -436,19 +646,45 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
     });
   }, [privacy, privacyFilter, onlyUsedApps, privacyQuery]);
 
+  const filteredFirewallRules = useMemo(() => {
+    const items = firewallRules?.rules ?? [];
+    const q = firewallQuery.trim().toLowerCase();
+    return items.filter((rule) => {
+      if (firewallUserAppsOnly && rule.isSystemRule) return false;
+      if (firewallFilter === 'public' && !(rule.enabled && rule.allowsPublic)) return false;
+      if (firewallFilter === 'orphaned' && !rule.isOrphaned) return false;
+      if (firewallFilter === 'enabled' && !rule.enabled) return false;
+      if (firewallFilter === 'disabled' && rule.enabled) return false;
+      if (!q) return true;
+      return (
+        rule.appName.toLowerCase().includes(q) ||
+        rule.displayName.toLowerCase().includes(q) ||
+        (rule.resolvedPath && rule.resolvedPath.toLowerCase().includes(q)) ||
+        (rule.publisher && rule.publisher.toLowerCase().includes(q)) ||
+        rule.localPort.toLowerCase().includes(q)
+      );
+    });
+  }, [firewallRules, firewallUserAppsOnly, firewallFilter, firewallQuery]);
+
   const handleRefreshActive = useCallback(() => {
     setBanner(null);
     if (tab === 'checkup') {
       void loadCheckup();
+    } else if (tab === 'threats') {
+      void loadThreats();
+    } else if (tab === 'firewall') {
+      void loadFirewallRules();
     } else if (tab === 'exclusions') {
       void loadExclusions();
     } else {
       void loadPrivacy();
     }
-  }, [tab, loadCheckup, loadExclusions, loadPrivacy]);
+  }, [tab, loadCheckup, loadThreats, loadFirewallRules, loadExclusions, loadPrivacy]);
 
   const isActiveLoading =
     (tab === 'checkup' && checkupLoading) ||
+    (tab === 'threats' && threatsLoading) ||
+    (tab === 'firewall' && firewallLoading) ||
     (tab === 'exclusions' && exclusionsLoading) ||
     (tab === 'privacy' && privacyLoading);
 
@@ -461,8 +697,8 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
             PC Security
           </h1>
           <p className="mt-1 text-[13.5px] text-ink-secondary">
-            Plain-English check of your built-in Windows protections, hidden antivirus exclusions,
-            and camera, microphone, or location privacy history.
+            Plain-English check of your built-in Windows protections, quick virus scans, firewall
+            app permissions, hidden antivirus exclusions, and camera or microphone history.
           </p>
         </div>
 
@@ -496,6 +732,27 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                   ? `${checkup.summary.offCount} Off`
                   : null,
               badgeTone: 'danger' as const,
+            },
+            {
+              id: 'threats',
+              label: 'Virus Scan & Threats',
+              icon: Shield,
+              badge: scanStatus?.running
+                ? 'Scanning'
+                : threats && threats.summary.activeCount > 0
+                  ? `${threats.summary.activeCount} Active`
+                  : null,
+              badgeTone: scanStatus?.running ? ('warn' as const) : ('danger' as const),
+            },
+            {
+              id: 'firewall',
+              label: 'Firewall Apps',
+              icon: Network,
+              badge:
+                firewallRules && firewallRules.summary.publicUserRules > 0
+                  ? `${firewallRules.summary.publicUserRules} Public`
+                  : null,
+              badgeTone: 'warn' as const,
             },
             {
               id: 'exclusions',
@@ -547,7 +804,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                     'rounded-md px-1.5 py-0.5 text-[11px] font-bold',
                     item.badgeTone === 'danger'
                       ? 'bg-coral-strong text-white'
-                      : 'bg-amber-accent text-white dark:text-anchor'
+                      : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                   )}
                 >
                   {item.badge}
@@ -806,7 +1063,609 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
         </div>
       )}
 
-      {/* ==================== TAB 2: ANTIVIRUS EXCLUSIONS AUDIT ==================== */}
+      {/* ==================== TAB 2: VIRUS SCAN & THREAT HISTORY ==================== */}
+      {tab === 'threats' && (
+        <div className="flex flex-col gap-5">
+          {threatsError && threats && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-coral-accent/35 bg-card px-4 py-3 text-[13px] font-medium text-coral-accent"
+            >
+              <span>
+                Could not refresh Defender threat history: {threatsError} (showing last snapshot).
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadThreats()}
+                disabled={threatsLoading}
+                className="rounded-lg border border-coral-accent/35 bg-elevated px-3 py-1 text-xs font-semibold text-ink hover:bg-sunken disabled:opacity-60"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* Quick Scan & Definition Update Action Card */}
+          <section className="surface-card-crafted rounded-[20px] p-5">
+            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+              <div className="max-w-2xl">
+                <h2 className="font-display text-[17px] font-bold text-ink">
+                  Windows Defender Quick Scan & Virus List
+                </h2>
+                <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
+                  Run Microsoft&apos;s built-in Windows Defender Quick Scan right from here to
+                  check common malware spots (startup folders, memory, and system files) without
+                  installing any extra scanner.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleStartDefenderAction('quick-scan')}
+                  disabled={Boolean(scanStatus?.running || startingScanAction)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-strong px-4 py-2.5 text-[13px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-55 dark:bg-emerald-accent dark:text-anchor"
+                >
+                  {scanStatus?.running && scanStatus.action === 'quick-scan' ? (
+                    <RefreshCw size={14} className="animate-spin" />
+                  ) : (
+                    <Play size={14} />
+                  )}
+                  {scanStatus?.running && scanStatus.action === 'quick-scan'
+                    ? 'Quick Scan Running...'
+                    : 'Run Quick Scan'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStartDefenderAction('update-definitions')}
+                  disabled={Boolean(scanStatus?.running || startingScanAction)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[13px] font-semibold text-ink transition-colors hover:bg-sunken disabled:opacity-55"
+                >
+                  {scanStatus?.running && scanStatus.action === 'update-definitions' ? (
+                    <RefreshCw size={14} className="animate-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}
+                  Update Virus List
+                </button>
+              </div>
+            </div>
+
+            {scanStatus && scanStatus.outcome !== 'idle' && (
+              <div
+                role={scanStatus.outcome === 'error' ? 'alert' : 'status'}
+                className={cn(
+                  'mt-4 rounded-2xl border p-4',
+                  scanStatus.outcome === 'running'
+                    ? 'border-amber-accent/35 bg-elevated'
+                    : scanStatus.outcome === 'clean'
+                      ? 'border-emerald-accent/35 bg-elevated'
+                      : 'border-coral-accent/35 bg-elevated'
+                )}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-ink">
+                    {scanStatus.running ? (
+                      <RefreshCw
+                        size={15}
+                        className="animate-spin text-amber-strong dark:text-amber-accent"
+                      />
+                    ) : scanStatus.outcome === 'clean' ? (
+                      <CheckCircle2
+                        size={15}
+                        className="text-emerald-strong dark:text-emerald-accent"
+                      />
+                    ) : (
+                      <AlertTriangle size={15} className="text-coral-accent" />
+                    )}
+                    <span>{scanStatus.summary}</span>
+                  </div>
+                  {scanStatus.finishedAt && (
+                    <span className="text-[11.5px] text-ink-muted">
+                      Finished {formatRelativeDate(scanStatus.finishedAt).toLowerCase()}
+                    </span>
+                  )}
+                </div>
+                {scanStatus.outputLines.length > 0 && (
+                  <pre className="mt-2.5 max-h-32 overflow-y-auto rounded-xl border border-border bg-card p-3 font-mono text-[11.5px] leading-relaxed text-ink-secondary">
+                    {scanStatus.outputLines.slice(-8).join('\n')}
+                  </pre>
+                )}
+              </div>
+            )}
+          </section>
+
+          {threatsLoading && !threats ? (
+            <div className="surface-card-crafted flex items-center justify-center gap-3 rounded-[20px] p-10 text-sm text-ink-muted">
+              <RefreshCw
+                size={16}
+                className="animate-spin text-emerald-strong dark:text-emerald-accent"
+              />
+              <span>Reading Windows Defender scan status and blocked threat history...</span>
+            </div>
+          ) : threatsError && !threats ? (
+            <div className="surface-card-crafted flex flex-col items-center gap-3 rounded-[20px] p-8 text-center">
+              <AlertTriangle size={26} className="text-coral-accent" />
+              <div className="font-display text-base font-bold text-ink">
+                Could not load Threat History
+              </div>
+              <p className="max-w-md text-xs text-ink-secondary">{threatsError}</p>
+              <button
+                type="button"
+                onClick={() => void loadThreats()}
+                className="rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white dark:bg-emerald-accent dark:text-anchor"
+              >
+                Try Again
+              </button>
+            </div>
+          ) : threats ? (
+            <>
+              {/* 3 Plain-English Status Summary Cards */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="surface-card-crafted rounded-[20px] p-5">
+                  <div className="text-[12px] font-semibold text-ink-muted">Virus Definitions</div>
+                  <div className="mt-1.5 font-display text-[19px] font-bold text-ink">
+                    {threats.status.signatureAgeDays === null
+                      ? 'Unavailable'
+                      : threats.status.signatureAgeDays === 0
+                        ? 'Up to date (Today)'
+                        : `${threats.status.signatureAgeDays} day${threats.status.signatureAgeDays === 1 ? '' : 's'} old`}
+                  </div>
+                  <div className="mt-1 font-mono text-[11.5px] text-ink-secondary">
+                    {threats.status.signatureVersion
+                      ? `Version ${threats.status.signatureVersion}`
+                      : 'Managed by another antivirus or offline'}
+                  </div>
+                </div>
+
+                <div className="surface-card-crafted rounded-[20px] p-5">
+                  <div className="text-[12px] font-semibold text-ink-muted">Last Quick Scan</div>
+                  <div className="mt-1.5 font-display text-[19px] font-bold text-ink">
+                    {threats.status.quickScanEndTime
+                      ? formatRelativeDate(threats.status.quickScanEndTime)
+                      : threats.status.quickScanAgeDays !== null
+                        ? threats.status.quickScanAgeDays === 0
+                          ? 'Today'
+                          : `${threats.status.quickScanAgeDays} days ago`
+                        : 'No recent scan'}
+                  </div>
+                  <div className="mt-1 text-[12px] text-ink-secondary">
+                    {threats.status.fullScanEndTime
+                      ? `Last Full Scan: ${formatRelativeDate(threats.status.fullScanEndTime).toLowerCase()}`
+                      : 'Quick scans check the most common threat spots'}
+                  </div>
+                </div>
+
+                <div className="surface-card-crafted rounded-[20px] p-5">
+                  <div className="text-[12px] font-semibold text-ink-muted">
+                    Recorded Threat History
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-2">
+                    {!threats.defenderAvailable ? (
+                      <span className="font-display text-[19px] font-bold text-ink">
+                        Unavailable
+                      </span>
+                    ) : (
+                      <>
+                        <span className="numeric-kpi font-display text-[22px] font-bold text-ink">
+                          {threats.summary.totalDetections}
+                        </span>
+                        <span className="text-[12.5px] font-medium text-ink-secondary">
+                          {threats.summary.activeCount > 0
+                            ? `${threats.summary.activeCount} active`
+                            : 'all blocked or handled'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[12px] text-ink-secondary">
+                    {!threats.defenderAvailable
+                      ? 'Another antivirus may be managing threat protection on this PC'
+                      : 'Shows items Windows Defender caught or quarantined on this PC'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Recent Detections List */}
+              <section className="surface-card-crafted flex flex-col gap-4 rounded-[20px] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-[16px] font-bold text-ink">
+                      Recent Blocked & Quarantined Items
+                    </h3>
+                    <p className="mt-0.5 text-[12.5px] text-ink-secondary">
+                      Past detections handled by Windows Defender stay listed here for your records
+                      even after they are removed.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenSetting('virus-protection')}
+                    disabled={openingSettingId === 'virus-protection'}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-[12px] font-semibold text-ink transition-colors hover:bg-sunken"
+                  >
+                    <ExternalLink size={13} />
+                    Open Protection History
+                  </button>
+                </div>
+
+                {!threats.defenderAvailable && threats.detections.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-border bg-elevated p-8 text-center">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-accent/35 bg-card text-amber-strong dark:text-amber-accent">
+                      <AlertTriangle size={22} />
+                    </div>
+                    <div className="font-display text-[15px] font-bold text-ink">
+                      Windows Defender History Unavailable
+                    </div>
+                    <p className="max-w-md text-[12.5px] text-ink-secondary">
+                      Windows Defender did not report threat history on this PC. If you use another
+                      antivirus app, check its built-in history or open Windows Security.
+                    </p>
+                  </div>
+                ) : threats.detections.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-border bg-elevated p-8 text-center">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-accent text-white dark:text-anchor">
+                      <CheckCircle2 size={22} />
+                    </div>
+                    <div className="font-display text-[15px] font-bold text-ink">
+                      No Threat Detections Recorded
+                    </div>
+                    <p className="max-w-md text-[12.5px] text-ink-secondary">
+                      Windows Defender has not recorded any malware or unwanted app detections on
+                      this PC.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {threats.detections.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-col gap-2 rounded-2xl border border-border bg-elevated p-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'rounded-md px-2 py-0.5 text-[11px] font-bold',
+                                item.isActive
+                                  ? 'bg-coral-strong text-white'
+                                  : 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                              )}
+                            >
+                              {item.actionLabel}
+                            </span>
+                            <span
+                              className={cn(
+                                'rounded-md border px-2 py-0.5 text-[11px] font-semibold',
+                                item.severity === 'severe' || item.severity === 'high'
+                                  ? 'border-coral-accent/35 bg-card text-coral-accent'
+                                  : item.severity === 'moderate'
+                                    ? 'border-amber-accent/35 bg-card text-amber-strong dark:text-amber-accent'
+                                    : 'border-border bg-card text-ink-secondary'
+                              )}
+                            >
+                              {item.severityLabel}
+                            </span>
+                            <span className="font-display text-[14px] font-bold text-ink">
+                              {item.threatName}
+                            </span>
+                          </div>
+                          {item.detectedAt && (
+                            <span
+                              className="text-[12px] font-medium text-ink-muted"
+                              title={new Date(item.detectedAt).toLocaleString()}
+                            >
+                              {formatRelativeDate(item.detectedAt)}
+                            </span>
+                          )}
+                        </div>
+
+                        {item.resources.length > 0 && (
+                          <div className="flex flex-col gap-1">
+                            {item.resources.map((res, idx) => (
+                              <div
+                                key={`${item.id}-res-${idx}`}
+                                className="flex items-start gap-2 text-[12px] text-ink-secondary"
+                              >
+                                <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-[10.5px] font-semibold text-ink-muted">
+                                  {res.kind}
+                                </span>
+                                <code className="break-all font-mono text-[11.5px] text-ink-secondary">
+                                  {res.target}
+                                </code>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* ==================== TAB 3: WINDOWS FIREWALL APP RULES ==================== */}
+      {tab === 'firewall' && (
+        <div className="flex flex-col gap-5">
+          <section className="surface-card-crafted rounded-[20px] p-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-3xl">
+                <h2 className="font-display text-[17px] font-bold text-ink">
+                  Apps Allowed Through Windows Firewall
+                </h2>
+                <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
+                  These apps have rules letting them accept incoming network connections. Watch out
+                  for unfamiliar apps open on <strong>Public Wi-Fi</strong> or{' '}
+                  <strong>Missing Apps</strong> left behind after uninstalling old software. Core
+                  Windows networking rules stay locked so your internet can never break.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleOpenSetting('firewall')}
+                disabled={openingSettingId === 'firewall'}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-[12.5px] font-semibold text-ink transition-colors hover:bg-sunken"
+              >
+                <ExternalLink size={13} />
+                Open Firewall Settings
+              </button>
+            </div>
+          </section>
+
+          {firewallError && firewallRules && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-coral-accent/35 bg-card px-4 py-3 text-[13px] font-medium text-coral-accent"
+            >
+              <span>
+                Could not refresh Windows Firewall app rules: {firewallError} (showing last
+                snapshot).
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadFirewallRules()}
+                disabled={firewallLoading}
+                className="rounded-lg border border-coral-accent/35 bg-elevated px-3 py-1 text-xs font-semibold text-ink hover:bg-sunken disabled:opacity-60"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {firewallLoading && !firewallRules ? (
+            <div className="surface-card-crafted flex items-center justify-center gap-3 rounded-[20px] p-10 text-sm text-ink-muted">
+              <RefreshCw
+                size={16}
+                className="animate-spin text-emerald-strong dark:text-emerald-accent"
+              />
+              <span>Inspecting Windows Firewall inbound app rules...</span>
+            </div>
+          ) : firewallError && !firewallRules ? (
+            <div className="surface-card-crafted flex flex-col items-center gap-3 rounded-[20px] p-8 text-center">
+              <AlertTriangle size={26} className="text-coral-accent" />
+              <div className="font-display text-base font-bold text-ink">
+                Could not load Firewall App Rules
+              </div>
+              <p className="max-w-md text-xs text-ink-secondary">{firewallError}</p>
+              <button
+                type="button"
+                onClick={() => void loadFirewallRules()}
+                className="rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white dark:bg-emerald-accent dark:text-anchor"
+              >
+                Try Again
+              </button>
+            </div>
+          ) : firewallRules ? (
+            <div className="surface-card-crafted flex flex-col gap-4 rounded-[20px] p-5">
+              {/* Summary Chips + Search */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-lg bg-elevated px-3 py-1.5 text-[12.5px] font-semibold text-ink">
+                    User App Rules:{' '}
+                    <span className="numeric-table font-bold">
+                      {firewallRules.summary.userRules}
+                    </span>
+                  </span>
+                  <span
+                    className={cn(
+                      'rounded-lg px-3 py-1.5 text-[12.5px] font-bold',
+                      firewallRules.summary.publicUserRules > 0
+                        ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
+                        : 'bg-elevated text-ink-muted'
+                    )}
+                  >
+                    Open on Public Wi-Fi:{' '}
+                    <span className="numeric-table">{firewallRules.summary.publicUserRules}</span>
+                  </span>
+                  <span
+                    className={cn(
+                      'rounded-lg px-3 py-1.5 text-[12.5px] font-bold',
+                      firewallRules.summary.orphanedUserRules > 0
+                        ? 'bg-coral-strong text-white'
+                        : 'bg-elevated text-ink-muted'
+                    )}
+                  >
+                    Missing Apps:{' '}
+                    <span className="numeric-table">{firewallRules.summary.orphanedUserRules}</span>
+                  </span>
+                </div>
+
+                <div className="relative w-full sm:w-64">
+                  <Search
+                    size={14}
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-muted"
+                  />
+                  <input
+                    type="text"
+                    value={firewallQuery}
+                    onChange={(e) => setFirewallQuery(e.target.value)}
+                    placeholder="Search apps or ports..."
+                    aria-label="Search firewall app rules"
+                    className="w-full rounded-xl border border-border bg-elevated py-2 pr-3 pl-9 text-[13px] text-ink placeholder:text-ink-muted"
+                  />
+                </div>
+              </div>
+
+              {/* Filter Pills + User Apps Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'public', label: 'Public Wi-Fi' },
+                      { id: 'orphaned', label: 'Missing Apps' },
+                      { id: 'enabled', label: 'Allowed' },
+                      { id: 'disabled', label: 'Blocked / Off' },
+                    ] as const
+                  ).map((pill) => {
+                    const selected = firewallFilter === pill.id;
+                    return (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setFirewallFilter(pill.id)}
+                        className={cn(
+                          'rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-colors',
+                          selected
+                            ? 'bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
+                            : 'bg-elevated text-ink-secondary hover:text-ink'
+                        )}
+                      >
+                        {pill.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setFirewallUserAppsOnly((v) => !v)}
+                  aria-pressed={firewallUserAppsOnly}
+                  className={cn(
+                    'rounded-lg border px-3 py-1.5 text-[12px] font-semibold transition-colors',
+                    firewallUserAppsOnly
+                      ? 'border-emerald-strong/40 bg-emerald-strong text-white dark:border-emerald-accent/40 dark:bg-emerald-accent dark:text-anchor'
+                      : 'border-border bg-elevated text-ink-secondary hover:text-ink'
+                  )}
+                >
+                  {firewallUserAppsOnly ? 'Showing: User Apps Only' : 'Showing: User + Windows Rules'}
+                </button>
+              </div>
+
+              {firewallRules.truncated && (
+                <div className="rounded-xl border border-border bg-elevated px-3.5 py-2 text-[12px] text-ink-secondary">
+                  Showing the first 350 of {firewallRules.summary.totalRules} inbound app rules
+                  (user app rules are listed first).
+                </div>
+              )}
+
+              {filteredFirewallRules.length === 0 ? (
+                <div className="rounded-2xl border border-border bg-elevated p-6 text-center text-[13px] text-ink-muted">
+                  No firewall app rules match your current filter.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {filteredFirewallRules.map((rule) => {
+                    const isBusy = togglingRuleName === rule.name;
+                    return (
+                      <div
+                        key={rule.name}
+                        className="flex flex-col justify-between gap-3 rounded-2xl border border-border bg-elevated p-4 sm:flex-row sm:items-center"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'rounded-md px-2 py-0.5 text-[11px] font-bold',
+                                rule.isSystemRule
+                                  ? 'border border-border bg-card text-ink-secondary'
+                                  : !rule.enabled
+                                    ? 'bg-card text-ink-muted border border-border'
+                                    : rule.isOrphaned
+                                      ? 'bg-coral-strong text-white'
+                                      : rule.allowsPublic
+                                        ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
+                                        : 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                              )}
+                            >
+                              {rule.riskLabel}
+                            </span>
+                            <span className="font-display text-[14px] font-bold text-ink">
+                              {rule.appName}
+                            </span>
+                            <span className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
+                              {rule.protocol} · Port {rule.localPort}
+                            </span>
+                            <span className="rounded-md border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                              {rule.profiles.join(', ')}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[12.5px] text-ink-secondary">{rule.riskReason}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-muted">
+                            {rule.publisher && (
+                              <span className="font-medium text-ink-secondary">
+                                {rule.publisher}
+                              </span>
+                            )}
+                            {rule.publisher && <span aria-hidden="true">·</span>}
+                            <code
+                              className="truncate font-mono text-[11.5px]"
+                              title={rule.resolvedPath || rule.program}
+                            >
+                              {rule.resolvedPath || rule.program}
+                            </code>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {rule.isSystemRule ? (
+                            <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-[12px] font-medium text-ink-muted">
+                              <Lock size={12} />
+                              Protected System
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!isAdmin || togglingRuleName !== null}
+                              onClick={() => void handleToggleFirewallRule(rule)}
+                              title={
+                                isAdmin
+                                  ? rule.enabled
+                                    ? 'Block this inbound firewall rule (reversible)'
+                                    : 'Allow this inbound firewall rule again'
+                                  : 'Run DGC_RigPulse.exe as Administrator to change firewall rules'
+                              }
+                              className={cn(
+                                'inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12px] font-semibold transition-colors disabled:opacity-50',
+                                rule.enabled
+                                  ? 'border border-border bg-card text-ink hover:bg-sunken'
+                                  : 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                              )}
+                            >
+                              {!isAdmin && <Lock size={12} />}
+                              {!isAdmin
+                                ? 'Admin Required'
+                                : isBusy
+                                  ? 'Updating...'
+                                  : rule.enabled
+                                    ? 'Block Rule'
+                                    : 'Allow Rule'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {/* ==================== TAB 4: ANTIVIRUS EXCLUSIONS AUDIT ==================== */}
       {tab === 'exclusions' && (
         <div className="flex flex-col gap-5">
           {/* Plain-English Explainer Card */}

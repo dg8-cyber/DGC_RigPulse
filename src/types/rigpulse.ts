@@ -37,6 +37,8 @@ export interface SystemProfile {
   gpus: GpuStaticInfo[];
 }
 
+export type SignatureStatus = 'verified' | 'unsigned' | 'invalid' | 'unknown';
+
 export interface ProcessItem {
   pid: number;
   name: string;
@@ -45,6 +47,8 @@ export interface ProcessItem {
   threads: number;
   priority: string;
   startTime?: string | null;
+  signatureStatus?: SignatureStatus;
+  signerName?: string | null;
   isProtected?: boolean;
 }
 
@@ -160,6 +164,8 @@ export interface StartupItem {
   fileSizeBytes?: number | null;
   publisher?: string | null;
   fileDescription?: string | null;
+  signatureStatus?: SignatureStatus;
+  signerName?: string | null;
   impact?: 'high' | 'medium' | 'low' | 'orphaned';
   impactReason?: string;
 }
@@ -895,4 +901,96 @@ export interface PrivacyAccessLogSnapshot {
   };
   capabilities: Record<PrivacyCapabilityId, PrivacyCapabilitySummary>;
   entries: PrivacyAccessEntry[];
+}
+
+export interface DefenderThreatResource {
+  kind: string;
+  target: string;
+}
+
+export interface DefenderThreatDetectionItem {
+  id: string;
+  threatName: string;
+  severity: 'low' | 'moderate' | 'high' | 'severe' | 'unknown';
+  severityLabel: string;
+  actionLabel: string;
+  actionSuccess: boolean;
+  isActive: boolean;
+  detectedAt: string | null;
+  remediatedAt: string | null;
+  processName: string | null;
+  resources: DefenderThreatResource[];
+}
+
+export interface DefenderThreatHistorySnapshot {
+  ok: true;
+  scannedAt: string;
+  defenderAvailable: boolean;
+  status: {
+    antivirusEnabled: boolean | null;
+    realTimeEnabled: boolean | null;
+    signatureVersion: string | null;
+    signatureAgeDays: number | null;
+    signatureLastUpdated: string | null;
+    quickScanEndTime: string | null;
+    quickScanAgeDays: number | null;
+    fullScanEndTime: string | null;
+    fullScanAgeDays: number | null;
+  };
+  summary: {
+    totalDetections: number;
+    activeCount: number;
+    blockedOrRemovedCount: number;
+  };
+  detections: DefenderThreatDetectionItem[];
+}
+
+export interface DefenderActionStatus {
+  ok: true;
+  running: boolean;
+  action: 'quick-scan' | 'update-definitions' | null;
+  label: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  outcome: 'idle' | 'running' | 'clean' | 'threats-found' | 'error';
+  summary: string | null;
+  exitCode: number | null;
+  outputLines: string[];
+}
+
+export interface FirewallAppRuleItem {
+  name: string;
+  displayName: string;
+  appName: string;
+  program: string;
+  resolvedPath: string | null;
+  publisher: string | null;
+  enabled: boolean;
+  profiles: string[];
+  allowsPublic: boolean;
+  protocol: string;
+  localPort: string;
+  targetExists: boolean | null;
+  isOrphaned: boolean;
+  isSystemRule: boolean;
+  canToggle: boolean;
+  risk: 'high' | 'review' | 'safe';
+  riskLabel: string;
+  riskReason: string;
+}
+
+export interface FirewallAppRulesSnapshot {
+  ok: true;
+  scannedAt: string;
+  isAdmin: boolean;
+  truncated?: boolean;
+  summary: {
+    totalRules: number;
+    userRules: number;
+    enabledUserRules: number;
+    publicUserRules: number;
+    orphanedUserRules: number;
+    systemRules: number;
+  };
+  rules: FirewallAppRuleItem[];
 }

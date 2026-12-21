@@ -29,6 +29,10 @@ interface SafetyViewProps {
 }
 
 const AUDIT_PAGE_SIZE = 50;
+const SECURITY_INDIVIDUAL_REVERT_ACTIONS = new Set([
+  'remove-defender-exclusion',
+  'toggle-firewall-rule',
+]);
 
 export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProps) {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
@@ -516,7 +520,10 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   }
 
   const bulkRevertibleCount = entries.filter(
-    (e) => e.reversible && e.status !== 'reverted' && e.action !== 'remove-defender-exclusion'
+    (e) =>
+      e.reversible &&
+      e.status !== 'reverted' &&
+      !SECURITY_INDIVIDUAL_REVERT_ACTIONS.has(e.action)
   ).length;
   const totalRevertibleCount = entries.filter(
     (e) => e.reversible && e.status !== 'reverted'
@@ -966,7 +973,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               {entries.slice(0, visibleCount).map((entry) => {
                 const canRevert = entry.reversible && entry.status !== 'reverted';
                 const needsAdminToRevert =
-                  entry.action === 'remove-defender-exclusion' && !isAdmin;
+                  SECURITY_INDIVIDUAL_REVERT_ACTIONS.has(entry.action) && !isAdmin;
                 const isBusy = revertingId === entry.id;
                 return (
                   <div
@@ -1000,7 +1007,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                           disabled={revertingId !== null || revertingAll || needsAdminToRevert}
                           title={
                             needsAdminToRevert
-                              ? 'Run DGC_RigPulse.exe as Administrator to restore an antivirus exclusion'
+                              ? entry.action === 'toggle-firewall-rule'
+                                ? 'Run DGC_RigPulse.exe as Administrator to restore a Windows Firewall rule'
+                                : 'Run DGC_RigPulse.exe as Administrator to restore an antivirus exclusion'
                               : 'Undo this change'
                           }
                           onClick={() => void handleRevert(entry)}

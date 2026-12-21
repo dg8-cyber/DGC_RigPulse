@@ -2,6 +2,7 @@
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ProgressPreference = 'SilentlyContinue'
+$script:SigCache = @{}
 
 function ConvertTo-SafeInt64($Value, [bool]$Nullable = $false) {
   $fallback = if ($Nullable) { $null } else { [int64]0 }
@@ -44,6 +45,7 @@ function ConvertTo-SafeInt64($Value, [bool]$Nullable = $false) {
 }
 
 function Collect-Telemetry([bool]$IncludeGpuFallback) {
+  $uncachedSigChecks = 0
   $procs = @(Get-Process -ErrorAction SilentlyContinue |
     Sort-Object WorkingSet64 -Descending |
     Select-Object -First 14 |
@@ -71,6 +73,33 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
           $startTimeIso = $stVal.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
         }
       } catch {}
+      $sigStatus = $null
+      $sigSubject = $null
+      try {
+        $procPath = $null
+        try { $procPath = $_.Path } catch {}
+        if ($procPath -and [string]::IsNullOrWhiteSpace($procPath) -eq $false) {
+          $sigKey = $procPath.ToLowerInvariant()
+          if ($script:SigCache.ContainsKey($sigKey)) {
+            $c = $script:SigCache[$sigKey]
+            $sigStatus = $c.status
+            $sigSubject = $c.subject
+          } elseif ($uncachedSigChecks -lt 3) {
+            $uncachedSigChecks += 1
+            $sig = Get-AuthenticodeSignature -LiteralPath $procPath -ErrorAction SilentlyContinue
+            if ($sig) {
+              $sigStatus = [string]$sig.Status
+              if ($sig.SignerCertificate -and $sig.SignerCertificate.Subject) {
+                $sigSubject = [string]$sig.SignerCertificate.Subject
+              }
+            }
+            if ($script:SigCache.Count -ge 200) {
+              $script:SigCache.Clear()
+            }
+            $script:SigCache[$sigKey] = @{ status = $sigStatus; subject = $sigSubject }
+          }
+        }
+      } catch {}
       [PSCustomObject]@{
         pid = $_.Id
         name = $_.ProcessName
@@ -79,6 +108,8 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
         threads = $threadCount
         priority = $prio
         startTime = $startTimeIso
+        signatureStatus = $sigStatus
+        signerSubject = $sigSubject
       }
     })
 

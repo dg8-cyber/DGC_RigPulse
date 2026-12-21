@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildCleanPowerShellEnv, checkIsAdmin, PS_EXE, runExe, runPowerShellJson } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
+import { normalizeAuthenticodeStatus } from './security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TELEMETRY_WORKER_SCRIPT = path.join(__dirname, 'telemetry-worker.ps1');
@@ -904,12 +905,23 @@ async function runSingleHeavyRefresh() {
         }
       }
       const rawProcs = Array.isArray(d.processes) ? d.processes : d.processes ? [d.processes] : [];
-      const processes = rawProcs.map((p) => ({
-        ...p,
-        isProtected:
-          isProtectedProcessId(p.pid) ||
-          PROTECTED_PROCESS_NAMES.has(String(p.name || '').toLowerCase()),
-      }));
+      const processes = rawProcs.map((p) => {
+        const sigInfo = normalizeAuthenticodeStatus(p.signatureStatus, p.signerSubject);
+        return {
+          pid: p.pid,
+          name: p.name,
+          memoryBytes: p.memoryBytes,
+          cpuSeconds: p.cpuSeconds,
+          threads: p.threads,
+          priority: p.priority,
+          startTime: p.startTime ?? null,
+          signatureStatus: sigInfo.signatureStatus,
+          signerName: sigInfo.signerName,
+          isProtected:
+            isProtectedProcessId(p.pid) ||
+            PROTECTED_PROCESS_NAMES.has(String(p.name || '').toLowerCase()),
+        };
+      });
       const rawVramTotalMb =
         primaryGpu?.vramBytes && primaryGpu.vramBytes > 0
           ? Math.round(primaryGpu.vramBytes / (1024 * 1024))

@@ -22,7 +22,11 @@ import {
   verifyAuditEntryIntegrity,
 } from './audit-store.mjs';
 import { setServiceStartupMode, toggleScheduledTask } from './background-audit.mjs';
-import { restoreDefenderExclusion } from './security.mjs';
+import {
+  normalizeAuthenticodeStatus,
+  restoreDefenderExclusion,
+  setFirewallAppRuleEnabled,
+} from './security.mjs';
 
 const GUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GUID_SEARCH_REGEX = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -840,6 +844,12 @@ export function enrichStartupItem(rawItem, env = process.env) {
     isShellHost: parsed.isShellHost,
   });
 
+  const sigInfo = normalizeAuthenticodeStatus(rawItem.signatureStatus, rawItem.signerSubject);
+  const signerName =
+    typeof rawItem.signerName === 'string' && rawItem.signerName.trim()
+      ? rawItem.signerName.trim()
+      : sigInfo.signerName;
+
   return {
     id: rawItem.id,
     scope: rawItem.scope,
@@ -853,6 +863,8 @@ export function enrichStartupItem(rawItem, env = process.env) {
     fileSizeBytes,
     publisher,
     fileDescription,
+    signatureStatus: sigInfo.signatureStatus,
+    signerName,
     impact,
     impactReason,
   };
@@ -877,6 +889,8 @@ export async function getStartupItems() {
       if ($expanded -match '^[A-Za-z]:[\\\\/]') { return $expanded }
       return $null
     }
+
+    $sigCache = @{}
 
     function Read-RunScope($scope, $runKey, $runPath, $approvedPath) {
       $items = @()
@@ -907,6 +921,8 @@ export async function getStartupItems() {
         $fileSizeBytes = $null
         $publisher = $null
         $fileDescription = $null
+        $signatureStatus = $null
+        $signerSubject = $null
         if ($exePath) {
           try {
             $existsNow = [System.IO.File]::Exists($exePath)
@@ -923,6 +939,23 @@ export async function getStartupItems() {
                     $fileDescription = [string]$fi.VersionInfo.FileDescription
                   }
                 }
+              }
+              $sigKey = $exePath.ToLowerInvariant()
+              if ($sigCache.ContainsKey($sigKey)) {
+                $cachedSig = $sigCache[$sigKey]
+                $signatureStatus = $cachedSig.status
+                $signerSubject = $cachedSig.subject
+              } else {
+                try {
+                  $sig = Get-AuthenticodeSignature -LiteralPath $exePath -ErrorAction Stop
+                  if ($sig) {
+                    $signatureStatus = [string]$sig.Status
+                    if ($sig.SignerCertificate -and $sig.SignerCertificate.Subject) {
+                      $signerSubject = [string]$sig.SignerCertificate.Subject
+                    }
+                  }
+                } catch {}
+                $sigCache[$sigKey] = @{ status = $signatureStatus; subject = $signerSubject }
               }
             }
           } catch { }
@@ -941,6 +974,8 @@ export async function getStartupItems() {
           fileSizeBytes = $fileSizeBytes
           publisher = $publisher
           fileDescription = $fileDescription
+          signatureStatus = $signatureStatus
+          signerSubject = $signerSubject
         }
       }
       return $items
@@ -953,7 +988,7 @@ export async function getStartupItems() {
     $all | ConvertTo-Json -Depth 3 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 12000 });
+  const res = await runPowerShellJson(script, { timeoutMs: 20000 });
   if (!res.ok) {
     return { ok: false, items: [], error: res.error };
   }
@@ -1917,6 +1952,15 @@ export async function revertAuditAction(auditId) {
     entry.before?.value
   ) {
     result = await restoreDefenderExclusion(entry.before);
+  } else if (
+    entry.action === 'toggle-firewall-rule' &&
+    entry.before?.name &&
+    typeof entry.before?.enabled === 'boolean'
+  ) {
+    result = await setFirewallAppRuleEnabled(
+      { name: entry.before.name, enabled: entry.before.enabled },
+      { skipAudit: true }
+    );
   } else {
     return { ok: false, error: 'No rollback handler for this action type.' };
   }
@@ -2288,13 +2332,18 @@ export async function applyOptimizerPreset(presetId, { hasBattery = false } = {}
   }
 }
 
+const BULK_REVERT_SKIPPED_SECURITY_ACTIONS = new Set([
+  'remove-defender-exclusion',
+  'toggle-firewall-rule',
+]);
+
 export function selectBulkRevertibleAuditEntries(entries) {
   const list = Array.isArray(entries) ? entries : [];
   const skippedSecurityEntries = list.filter(
-    (e) => e && e.reversible && e.status !== 'reverted' && e.action === 'remove-defender-exclusion'
+    (e) => e && e.reversible && e.status !== 'reverted' && BULK_REVERT_SKIPPED_SECURITY_ACTIONS.has(e.action)
   );
   const revertible = list.filter(
-    (e) => e && e.reversible && e.status !== 'reverted' && e.action !== 'remove-defender-exclusion'
+    (e) => e && e.reversible && e.status !== 'reverted' && !BULK_REVERT_SKIPPED_SECURITY_ACTIONS.has(e.action)
   );
   return { revertible, skippedSecurityEntries };
 }

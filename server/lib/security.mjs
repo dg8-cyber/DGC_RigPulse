@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
@@ -1806,4 +1807,1062 @@ export async function openSecuritySetting(settingId) {
       });
     }
   });
+}
+
+// ============================================================================
+// Security Phase 2: Authenticode Helpers, Defender Quick Scan & Threat History,
+// and Windows Firewall App Rules Audit (with strict OS protection + rollback)
+// ============================================================================
+
+/**
+ * Extracts the Common Name (CN) from an X.500 certificate subject string cleanly.
+ */
+export function parseAuthenticodeSignerName(subject) {
+  if (typeof subject !== 'string' || !subject.trim()) return null;
+  const s = subject.trim();
+  const len = s.length;
+  let i = 0;
+
+  while (i < len) {
+    while (i < len && (s[i] === ' ' || s[i] === ',' || s[i] === ';')) i += 1;
+    const keyStart = i;
+    while (i < len && s[i] !== '=' && s[i] !== ',' && s[i] !== ';') i += 1;
+    if (i >= len || s[i] !== '=') {
+      while (i < len && s[i] !== ',' && s[i] !== ';') i += 1;
+      continue;
+    }
+    const key = s.slice(keyStart, i).trim().toUpperCase();
+    i += 1; // skip '='
+    while (i < len && s[i] === ' ') i += 1;
+
+    let value = '';
+    if (i < len && s[i] === '"') {
+      i += 1;
+      while (i < len) {
+        if (s[i] === '"') {
+          if (i + 1 < len && s[i + 1] === '"') {
+            value += '"';
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        if (s[i] === '\\' && i + 1 < len) {
+          value += s[i + 1];
+          i += 2;
+          continue;
+        }
+        value += s[i];
+        i += 1;
+      }
+      while (i < len && s[i] !== ',' && s[i] !== ';') i += 1;
+    } else {
+      while (i < len && s[i] !== ',' && s[i] !== ';') {
+        if (s[i] === '\\' && i + 1 < len) {
+          value += s[i + 1];
+          i += 2;
+          continue;
+        }
+        value += s[i];
+        i += 1;
+      }
+      value = value.trim();
+    }
+
+    if ((key === 'CN' || key === 'OID.2.5.4.3' || key === '2.5.4.3') && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes Windows Get-AuthenticodeSignature status & signer subject into plain-English fields.
+ */
+export function normalizeAuthenticodeStatus(rawStatus, rawSubject = null) {
+  const clean = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
+  const signerName = parseAuthenticodeSignerName(rawSubject);
+
+  if (clean === 'valid') {
+    return { signatureStatus: 'verified', signerName };
+  }
+  if (clean === 'notsigned') {
+    return { signatureStatus: 'unsigned', signerName: null };
+  }
+  if (
+    clean === 'hashmismatch' ||
+    clean === 'nottrusted' ||
+    clean === 'incompatible' ||
+    clean === 'unknownerror' ||
+    clean === 'notsupportedfileformat'
+  ) {
+    return {
+      signatureStatus: clean === 'notsupportedfileformat' ? 'unknown' : 'invalid',
+      signerName,
+    };
+  }
+  return { signatureStatus: 'unknown', signerName };
+}
+
+function parsePsDateIso(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const msDateMatch = trimmed.match(/^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/i);
+    if (msDateMatch) {
+      const ms = Number(msDateMatch[1]);
+      if (!Number.isFinite(ms) || ms <= 0) return null;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return new Date(parsed).toISOString();
+    }
+  }
+  return null;
+}
+
+const THREAT_SEVERITY_MAP = {
+  1: { level: 'low', label: 'Low' },
+  2: { level: 'moderate', label: 'Moderate' },
+  4: { level: 'high', label: 'High' },
+  5: { level: 'severe', label: 'Severe' },
+};
+
+const THREAT_ACTION_MAP = {
+  1: { outcome: 'cleaned', label: 'Cleaned' },
+  2: { outcome: 'quarantined', label: 'Quarantined' },
+  3: { outcome: 'removed', label: 'Removed' },
+  6: { outcome: 'allowed', label: 'Allowed' },
+  8: { outcome: 'custom', label: 'User Action' },
+  9: { outcome: 'clean', label: 'No Action Needed' },
+  10: { outcome: 'blocked', label: 'Blocked' },
+};
+
+function cleanThreatResource(rawRes) {
+  if (typeof rawRes !== 'string') return null;
+  const trimmed = rawRes.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return null;
+  const prefixMatch = trimmed.match(/^([a-zA-Z]+):_(.+)$/);
+  const kind = prefixMatch ? prefixMatch[1].toLowerCase() : 'item';
+  const body = (prefixMatch ? prefixMatch[2] : trimmed).trim();
+  const compact = body.length > 180 ? `${body.slice(0, 177)}...` : body;
+  const kindLabel =
+    kind === 'file'
+      ? 'File'
+      : kind === 'cmdline'
+        ? 'Command'
+        : kind === 'process'
+          ? 'Process'
+          : kind === 'regkey' || kind === 'regvalue'
+            ? 'Registry'
+            : kind === 'containerfile'
+              ? 'Archive'
+              : 'Item';
+  return { kind: kindLabel, target: compact };
+}
+
+/**
+ * Normalizes Windows Defender scan status, virus definitions, and threat detection history.
+ */
+export function normalizeThreatHistory(raw = {}) {
+  const status = raw.status && typeof raw.status === 'object' ? raw.status : {};
+  const defenderAvailable = Boolean(raw.defenderAvailable);
+
+  const threatCatalog = new Map();
+  for (const t of toArray(raw.threats)) {
+    if (!t || t.threatId === null || t.threatId === undefined) continue;
+    threatCatalog.set(String(t.threatId), {
+      name: typeof t.threatName === 'string' && t.threatName.trim() ? t.threatName.trim() : null,
+      severityId: Number(t.severityId) || 0,
+      isActive: Boolean(t.isActive),
+    });
+  }
+
+  const seenIds = new Set();
+  const detections = [];
+
+  for (const d of toArray(raw.detections)) {
+    if (!d || typeof d !== 'object') continue;
+    const threatIdKey = d.threatId !== null && d.threatId !== undefined ? String(d.threatId) : '';
+    const catalog = threatCatalog.get(threatIdKey) || null;
+    const detectedAt = parsePsDateIso(d.initialDetectionTime);
+    const remediatedAt = parsePsDateIso(d.remediationTime) || parsePsDateIso(d.lastStatusChangeTime);
+    const id =
+      (typeof d.detectionId === 'string' && d.detectionId.trim()) ||
+      `${threatIdKey || 'threat'}:${detectedAt || detections.length}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const sevId = Number(d.severityId) || catalog?.severityId || 0;
+    const sevInfo = THREAT_SEVERITY_MAP[sevId] || { level: 'unknown', label: 'Info' };
+    const actionId = Number(d.cleaningActionId) || 0;
+    const actionInfo = THREAT_ACTION_MAP[actionId] || { outcome: 'handled', label: 'Handled' };
+    const actionSuccess = d.actionSuccess !== false;
+    const isActive = Boolean(catalog?.isActive) || (!actionSuccess && actionId !== 9 && actionId !== 6);
+
+    const resources = toArray(d.resources)
+      .map(cleanThreatResource)
+      .filter(Boolean)
+      .slice(0, 3);
+
+    const threatName =
+      (typeof d.threatName === 'string' && d.threatName.trim()) ||
+      catalog?.name ||
+      (threatIdKey ? `Threat #${threatIdKey}` : 'Detected Threat');
+
+    const processName =
+      typeof d.processName === 'string' &&
+      d.processName.trim() &&
+      d.processName.trim().toLowerCase() !== 'unknown'
+        ? d.processName.trim()
+        : null;
+
+    detections.push({
+      id,
+      threatName,
+      severity: sevInfo.level,
+      severityLabel: sevInfo.label,
+      actionLabel: isActive ? 'Needs Attention' : actionInfo.label,
+      actionSuccess,
+      isActive,
+      detectedAt,
+      remediatedAt,
+      processName,
+      resources,
+    });
+  }
+
+  detections.sort((a, b) => {
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    const aMs = a.detectedAt ? Date.parse(a.detectedAt) : 0;
+    const bMs = b.detectedAt ? Date.parse(b.detectedAt) : 0;
+    return bMs - aMs;
+  });
+
+  const activeCount = detections.filter((d) => d.isActive).length;
+  const blockedOrRemovedCount = detections.length - activeCount;
+
+  return {
+    ok: true,
+    scannedAt: new Date().toISOString(),
+    defenderAvailable,
+    status: {
+      antivirusEnabled: toBooleanOrNull(status.antivirusEnabled),
+      realTimeEnabled: toBooleanOrNull(status.realTimeProtectionEnabled),
+      signatureVersion:
+        typeof status.signatureVersion === 'string' && status.signatureVersion.trim()
+          ? status.signatureVersion.trim()
+          : null,
+      signatureAgeDays: sanitizeAgeDays(status.signatureAgeDays),
+      signatureLastUpdated: parsePsDateIso(status.signatureLastUpdated),
+      quickScanEndTime: parsePsDateIso(status.quickScanEndTime),
+      quickScanAgeDays: sanitizeAgeDays(status.quickScanAgeDays),
+      fullScanEndTime: parsePsDateIso(status.fullScanEndTime),
+      fullScanAgeDays: sanitizeAgeDays(status.fullScanAgeDays),
+    },
+    summary: {
+      totalDetections: detections.length,
+      activeCount,
+      blockedOrRemovedCount,
+    },
+    detections: detections.slice(0, 40),
+  };
+}
+
+/**
+ * Live Windows inspection: Windows Defender scan timestamps, virus definition status, and threat history.
+ */
+export async function getDefenderThreatHistory() {
+  const script = `
+    $ErrorActionPreference = 'SilentlyContinue'
+    $available = $false
+    $st = @{
+      antivirusEnabled = $null
+      realTimeProtectionEnabled = $null
+      signatureVersion = $null
+      signatureAgeDays = $null
+      signatureLastUpdated = $null
+      quickScanEndTime = $null
+      quickScanAgeDays = $null
+      fullScanEndTime = $null
+      fullScanAgeDays = $null
+    }
+    try {
+      $mp = Get-MpComputerStatus -ErrorAction Stop
+      if ($mp) {
+        $available = $true
+        $st.antivirusEnabled = $mp.AntivirusEnabled
+        $st.realTimeProtectionEnabled = $mp.RealTimeProtectionEnabled
+        $st.signatureVersion = [string]$mp.AntivirusSignatureVersion
+        $st.signatureAgeDays = $mp.AntivirusSignatureAge
+        $st.quickScanAgeDays = $mp.QuickScanAge
+        $st.fullScanAgeDays = $mp.FullScanAge
+        if ($mp.AntivirusSignatureLastUpdated) {
+          $st.signatureLastUpdated = ([datetime]$mp.AntivirusSignatureLastUpdated).ToUniversalTime().ToString('o')
+        }
+        if ($mp.QuickScanEndTime) {
+          $st.quickScanEndTime = ([datetime]$mp.QuickScanEndTime).ToUniversalTime().ToString('o')
+        }
+        if ($mp.FullScanEndTime) {
+          $st.fullScanEndTime = ([datetime]$mp.FullScanEndTime).ToUniversalTime().ToString('o')
+        }
+      }
+    } catch {}
+
+    $threats = @()
+    try {
+      foreach ($t in @(Get-MpThreat -ErrorAction Stop)) {
+        if ($null -ne $t.ThreatID) {
+          $threats += [PSCustomObject]@{
+            threatId = [string]$t.ThreatID
+            threatName = [string]$t.ThreatName
+            severityId = [int]$t.SeverityID
+            isActive = [bool]$t.IsActive
+          }
+        }
+      }
+    } catch {}
+
+    $dets = @()
+    try {
+      $rawDets = @(Get-MpThreatDetection -ErrorAction Stop | Sort-Object InitialDetectionTime -Descending | Select-Object -First 40)
+      foreach ($d in $rawDets) {
+        $resList = @()
+        foreach ($r in @($d.Resources | Select-Object -First 3)) {
+          if ($null -ne $r) {
+            $s = [string]$r
+            if ($s.Length -gt 240) { $s = $s.Substring(0, 240) }
+            $resList += $s
+          }
+        }
+        $dets += [PSCustomObject]@{
+          detectionId = if ($d.DetectionID) { [string]$d.DetectionID } else { $null }
+          threatId = if ($null -ne $d.ThreatID) { [string]$d.ThreatID } else { $null }
+          cleaningActionId = if ($null -ne $d.CleaningActionID) { [int]$d.CleaningActionID } else { 0 }
+          actionSuccess = [bool]$d.ActionSuccess
+          processName = if ($d.ProcessName) { [string]$d.ProcessName } else { $null }
+          initialDetectionTime = if ($d.InitialDetectionTime) { ([datetime]$d.InitialDetectionTime).ToUniversalTime().ToString('o') } else { $null }
+          remediationTime = if ($d.RemediationTime) { ([datetime]$d.RemediationTime).ToUniversalTime().ToString('o') } else { $null }
+          lastStatusChangeTime = if ($d.LastThreatStatusChangeTime) { ([datetime]$d.LastThreatStatusChangeTime).ToUniversalTime().ToString('o') } else { $null }
+          resources = $resList
+        }
+      }
+    } catch {}
+
+    [PSCustomObject]@{
+      defenderAvailable = $available
+      status = $st
+      threats = $threats
+      detections = $dets
+    } | ConvertTo-Json -Depth 5 -Compress
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Could not inspect Windows Defender threat history.',
+    };
+  }
+  return normalizeThreatHistory(res.data || {});
+}
+
+// ============================================================================
+// Native Windows Defender Quick Scan & Virus Definition Updates (Non-Blocking)
+// ============================================================================
+
+const ALLOWED_DEFENDER_ACTIONS = Object.freeze({
+  'quick-scan': {
+    label: 'Windows Defender Quick Scan',
+    args: ['-Scan', '-ScanType', '1'],
+    timeoutMs: 15 * 60 * 1000,
+  },
+  'update-definitions': {
+    label: 'Virus Definition Update',
+    args: ['-SignatureUpdate'],
+    timeoutMs: 2 * 60 * 1000,
+  },
+});
+
+let defenderActionState = {
+  running: false,
+  action: null,
+  label: null,
+  startedAt: null,
+  finishedAt: null,
+  outcome: 'idle',
+  summary: null,
+  exitCode: null,
+  outputLines: [],
+};
+
+function resolveMpCmdRunPath() {
+  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const candidate = path.join(progFiles, 'Windows Defender', 'MpCmdRun.exe');
+  try {
+    const stat = fs.lstatSync(candidate);
+    if (stat.isFile() && !stat.isSymbolicLink()) {
+      return candidate;
+    }
+  } catch {
+    // Missing or inaccessible
+  }
+  return null;
+}
+
+export function getDefenderActionStatus() {
+  return {
+    ok: true,
+    ...defenderActionState,
+    outputLines: [...defenderActionState.outputLines],
+  };
+}
+
+export function startDefenderAction(actionId) {
+  const cleanId = typeof actionId === 'string' ? actionId.trim().toLowerCase() : '';
+  const def = Object.prototype.hasOwnProperty.call(ALLOWED_DEFENDER_ACTIONS, cleanId)
+    ? ALLOWED_DEFENDER_ACTIONS[cleanId]
+    : null;
+
+  if (!def) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Invalid Defender action (allowed: quick-scan, update-definitions).',
+    };
+  }
+
+  if (defenderActionState.running) {
+    return {
+      ok: false,
+      status: 409,
+      error: `${defenderActionState.label || 'A Windows Defender task'} is already running.`,
+    };
+  }
+
+  const exePath = resolveMpCmdRunPath();
+  if (!exePath) {
+    return {
+      ok: false,
+      status: 404,
+      error:
+        'Windows Defender command tool (MpCmdRun.exe) was not found. Your PC may be protected by another antivirus.',
+    };
+  }
+
+  defenderActionState = {
+    running: true,
+    action: cleanId,
+    label: def.label,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    outcome: 'running',
+    summary:
+      cleanId === 'quick-scan'
+        ? 'Running Windows Defender Quick Scan in the background...'
+        : 'Checking Microsoft for the latest virus definitions...',
+    exitCode: null,
+    outputLines: [],
+  };
+
+  let settled = false;
+  let timedOut = false;
+  let partialLine = '';
+  let child = null;
+
+  const pushSanitizedLine = (rawLine) => {
+    const clean = rawLine.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').trim();
+    if (!clean) return;
+    defenderActionState.outputLines.push(clean.slice(0, 240));
+    if (defenderActionState.outputLines.length > 40) {
+      defenderActionState.outputLines.shift();
+    }
+  };
+
+  const flushPartialLine = () => {
+    if (!partialLine) return;
+    pushSanitizedLine(partialLine);
+    partialLine = '';
+  };
+
+  const appendOutput = (chunk) => {
+    const text = (partialLine + chunk.toString('utf8')).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const parts = text.split('\n');
+    partialLine = parts.pop() || '';
+    for (const line of parts) {
+      pushSanitizedLine(line);
+    }
+  };
+
+  const finalize = ({ outcome, summary, exitCode }) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    flushPartialLine();
+    defenderActionState = {
+      ...defenderActionState,
+      running: false,
+      finishedAt: new Date().toISOString(),
+      outcome,
+      summary,
+      exitCode,
+    };
+  };
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      if (child && !child.killed) {
+        child.kill();
+      }
+    } catch {
+      // ignore
+    }
+    finalize({
+      outcome: 'error',
+      summary: `${def.label} took too long and was stopped. You can run it directly in Windows Security.`,
+      exitCode: null,
+    });
+  }, def.timeoutMs);
+
+  try {
+    child = spawn(exePath, def.args, {
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout?.on('data', appendOutput);
+    child.stderr?.on('data', appendOutput);
+    child.once('error', (err) => {
+      finalize({
+        outcome: 'error',
+        summary: err instanceof Error ? err.message : `Could not start ${def.label}.`,
+        exitCode: null,
+      });
+    });
+    child.once('close', (code) => {
+      if (timedOut) return;
+      flushPartialLine();
+      if (code === 0) {
+        finalize({
+          outcome: 'clean',
+          summary:
+            cleanId === 'quick-scan'
+              ? 'Quick Scan finished — no threats found.'
+              : 'Virus definitions are up to date.',
+          exitCode: 0,
+        });
+      } else if (cleanId === 'quick-scan' && code === 2) {
+        finalize({
+          outcome: 'threats-found',
+          summary:
+            'Quick Scan found a threat and Windows Defender handled it. Review Threat History below or open Windows Security.',
+          exitCode: 2,
+        });
+      } else {
+        const lastLine =
+          defenderActionState.outputLines[defenderActionState.outputLines.length - 1] || '';
+        finalize({
+          outcome: 'error',
+          summary: lastLine
+            ? `${def.label} did not finish cleanly: ${lastLine}`
+            : `${def.label} exited with code ${code ?? 'unknown'}. Open Windows Security to check Defender status.`,
+          exitCode: typeof code === 'number' ? code : null,
+        });
+      }
+    });
+  } catch (err) {
+    finalize({
+      outcome: 'error',
+      summary: err instanceof Error ? err.message : `Failed to start ${def.label}.`,
+      exitCode: null,
+    });
+    return { ok: false, status: 500, error: defenderActionState.summary };
+  }
+
+  return {
+    ok: true,
+    ...defenderActionState,
+    outputLines: [...defenderActionState.outputLines],
+  };
+}
+
+// ============================================================================
+// Windows Firewall App Rules Audit & Safe Reversible Toggle
+// ============================================================================
+
+const PROTECTED_FIREWALL_NAME_PREFIXES = [
+  'corenet-',
+  'fps-',
+  'wmi-',
+  'winrm-',
+  'remotedesktop-',
+  'msiexec-',
+  'windowsdefender-',
+  'netlogon-',
+  'rpcss-',
+  'perflogs-',
+  'eventlog-',
+  'remotetask-',
+  'remotesvc-',
+  'complus-',
+  'wfdprint-',
+  'playto-',
+  'casttodevice-',
+  'mdns-',
+  'deliveryoptimization-',
+];
+
+/**
+ * Determines whether a Windows Firewall inbound rule belongs to core Windows OS services
+ * and must be strictly protected from modification.
+ */
+export function isProtectedFirewallRule({
+  program = '',
+  resolvedPath = '',
+  group = '',
+  name = '',
+} = {}) {
+  const progLower = String(program || '').trim().toLowerCase().replace(/\//g, '\\');
+  const pathLower = String(resolvedPath || '').trim().toLowerCase().replace(/\//g, '\\');
+  const groupLower = String(group || '').trim().toLowerCase();
+  const nameLower = String(name || '').trim().toLowerCase();
+
+  if (!progLower || progLower === 'any' || progLower === 'system') return true;
+
+  if (
+    groupLower.startsWith('@firewallapi.dll') ||
+    groupLower.startsWith('@%systemroot%\\system32\\') ||
+    groupLower.startsWith('@%windir%\\system32\\')
+  ) {
+    return true;
+  }
+
+  for (const prefix of PROTECTED_FIREWALL_NAME_PREFIXES) {
+    if (nameLower.startsWith(prefix)) return true;
+  }
+
+  const checkPaths = [progLower, pathLower].filter(Boolean);
+  for (const p of checkPaths) {
+    if (
+      p === 'system' ||
+      p.startsWith('%systemroot%\\system32\\') ||
+      p.startsWith('%systemroot%\\syswow64\\') ||
+      p.startsWith('%systemroot%\\systemapps\\') ||
+      p.startsWith('%systemroot%\\immersivecontrolpanel\\') ||
+      p === '%systemroot%\\explorer.exe' ||
+      p.startsWith('%windir%\\system32\\') ||
+      p.startsWith('%windir%\\syswow64\\') ||
+      /^[a-z]:\\windows\\(?:system32|syswow64|systemapps|immersivecontrolpanel)\\/i.test(p) ||
+      /^[a-z]:\\windows\\explorer\.exe$/i.test(p) ||
+      p.endsWith('\\svchost.exe') ||
+      p.endsWith('\\lsass.exe') ||
+      p.endsWith('\\services.exe') ||
+      p.endsWith('\\wininit.exe') ||
+      p.endsWith('\\spoolsv.exe')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function parseFirewallProfiles(rawProfile) {
+  const text = String(rawProfile || '').trim();
+  if (!text) return ['Any'];
+  if (/^any$/i.test(text)) return ['Domain', 'Private', 'Public'];
+  const tokens = text
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const valid = [];
+  for (const t of tokens) {
+    if (/^domain$/i.test(t) && !valid.includes('Domain')) valid.push('Domain');
+    else if (/^private$/i.test(t) && !valid.includes('Private')) valid.push('Private');
+    else if (/^public$/i.test(t) && !valid.includes('Public')) valid.push('Public');
+  }
+  return valid.length > 0 ? valid : ['Any'];
+}
+
+/**
+ * Normalizes Windows Firewall inbound allow app rules into plain-English risk items.
+ */
+export function normalizeFirewallAppRules(rawRules = [], { isAdmin = false } = {}) {
+  const rules = [];
+  const seenNames = new Set();
+
+  for (const r of toArray(rawRules)) {
+    if (!r || typeof r !== 'object') continue;
+    const name = typeof r.name === 'string' ? r.name.trim() : '';
+    const program = typeof r.program === 'string' ? r.program.trim() : '';
+    if (!name || !program || /^any$/i.test(program)) continue;
+    if (seenNames.has(name.toLowerCase())) continue;
+    seenNames.add(name.toLowerCase());
+
+    const resolvedPath =
+      typeof r.resolvedPath === 'string' && r.resolvedPath.trim() ? r.resolvedPath.trim() : null;
+    const displayName =
+      typeof r.displayName === 'string' && r.displayName.trim() ? r.displayName.trim() : name;
+    const group = typeof r.group === 'string' && r.group.trim() ? r.group.trim() : null;
+    const enabled = toBooleanOrNull(r.enabled) === true;
+    const profiles = parseFirewallProfiles(r.profile);
+    const allowsPublic = profiles.includes('Public') || profiles.includes('Any');
+    const targetExists = typeof r.targetExists === 'boolean' ? r.targetExists : null;
+    const isSystemRule = isProtectedFirewallRule({ program, resolvedPath, group, name });
+    const isOrphaned = Boolean(
+      !isSystemRule && resolvedPath && /^[a-z]:\\/i.test(resolvedPath) && targetExists === false
+    );
+
+    const protocol =
+      typeof r.protocol === 'string' && r.protocol.trim() ? r.protocol.trim().toUpperCase() : 'ANY';
+    const localPort =
+      typeof r.localPort === 'string' && r.localPort.trim() ? r.localPort.trim() : 'Any';
+    const publisher =
+      typeof r.publisher === 'string' && r.publisher.trim() ? r.publisher.trim() : null;
+    const fileDescription =
+      typeof r.fileDescription === 'string' && r.fileDescription.trim()
+        ? r.fileDescription.trim()
+        : null;
+
+    const baseName = resolvedPath ? path.win32.basename(resolvedPath) : path.win32.basename(program);
+    const friendly = FRIENDLY_APP_OVERRIDES[baseName.toLowerCase()] || null;
+    const appName = friendly || fileDescription || displayName || baseName;
+
+    let risk = 'safe';
+    let riskLabel = enabled ? 'Allowed' : 'Blocked';
+    let riskReason = enabled
+      ? 'Allowed to accept incoming connections on private networks.'
+      : 'Rule is turned off — incoming connections are blocked.';
+
+    if (isSystemRule) {
+      risk = 'safe';
+      riskLabel = 'Windows System';
+      riskReason = 'Built-in Windows networking rule — protected from changes.';
+    } else if (!enabled) {
+      risk = 'safe';
+      riskLabel = 'Blocked / Off';
+      riskReason = isOrphaned
+        ? 'App is no longer installed and this firewall rule is already off.'
+        : 'Rule is turned off — this app cannot accept unsolicited incoming traffic.';
+    } else if (isOrphaned) {
+      risk = 'high';
+      riskLabel = 'Missing App';
+      riskReason = 'This app was uninstalled or moved, but its open firewall rule is still active.';
+    } else if (allowsPublic) {
+      risk = 'high';
+      riskLabel = 'Open on Public Wi-Fi';
+      riskReason =
+        'Allows incoming connections even on Public Wi-Fi (coffee shops, hotels, untrusted networks).';
+    } else {
+      risk = 'review';
+      riskLabel = 'Private Network';
+      riskReason = 'Allowed to accept incoming connections on your home or private network.';
+    }
+
+    rules.push({
+      name,
+      displayName,
+      appName,
+      program,
+      resolvedPath,
+      publisher,
+      enabled,
+      profiles,
+      allowsPublic,
+      protocol,
+      localPort,
+      targetExists,
+      isOrphaned,
+      isSystemRule,
+      canToggle: !isSystemRule,
+      risk,
+      riskLabel,
+      riskReason,
+    });
+  }
+
+  // Sort user rules before system rules; High Risk & Enabled first
+  const riskOrder = { high: 0, review: 1, safe: 2 };
+  rules.sort((a, b) => {
+    if (a.isSystemRule !== b.isSystemRule) return a.isSystemRule ? 1 : -1;
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    const rDiff = (riskOrder[a.risk] ?? 9) - (riskOrder[b.risk] ?? 9);
+    if (rDiff !== 0) return rDiff;
+    return a.appName.localeCompare(b.appName) || a.displayName.localeCompare(b.displayName);
+  });
+
+  const userRules = rules.filter((r) => !r.isSystemRule);
+  const summary = {
+    totalRules: rules.length,
+    userRules: userRules.length,
+    enabledUserRules: userRules.filter((r) => r.enabled).length,
+    publicUserRules: userRules.filter((r) => r.enabled && r.allowsPublic).length,
+    orphanedUserRules: userRules.filter((r) => r.isOrphaned).length,
+    systemRules: rules.length - userRules.length,
+  };
+
+  return {
+    ok: true,
+    scannedAt: new Date().toISOString(),
+    isAdmin: Boolean(isAdmin),
+    truncated: rules.length > 350,
+    summary,
+    rules: rules.slice(0, 350),
+  };
+}
+
+/**
+ * Live Windows inspection: Inbound Allow Windows Firewall App Rules.
+ */
+export async function getFirewallAppRules() {
+  const isAdmin = await checkIsAdmin();
+  const script = `
+    $ErrorActionPreference = 'SilentlyContinue'
+    $rules = @(Get-NetFirewallRule -Direction Inbound -Action Allow -ErrorAction Stop)
+    $appMap = @{}
+    foreach ($af in @(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue)) {
+      if ($af -and $af.InstanceID -and $af.Program -and $af.Program -ne 'Any') {
+        $appMap[$af.InstanceID] = [string]$af.Program
+      }
+    }
+    $portMap = @{}
+    foreach ($pf in @(Get-NetFirewallPortFilter -ErrorAction SilentlyContinue)) {
+      if ($pf -and $pf.InstanceID) {
+        $portMap[$pf.InstanceID] = @{
+          protocol = if ($pf.Protocol) { [string]$pf.Protocol } else { 'Any' }
+          localPort = if ($pf.LocalPort) { (@($pf.LocalPort) -join ', ') } else { 'Any' }
+        }
+      }
+    }
+
+    $metaCache = @{}
+    $out = New-Object System.Collections.ArrayList
+    foreach ($r in $rules) {
+      $prog = $appMap[$r.Name]
+      if (-not $prog) { continue }
+      $expanded = [Environment]::ExpandEnvironmentVariables($prog).Trim()
+      $resolved = if ($expanded -match '^[A-Za-z]:\\\\') { $expanded } else { $null }
+
+      $meta = $null
+      if ($resolved) {
+        $key = $resolved.ToLowerInvariant()
+        if ($metaCache.ContainsKey($key)) {
+          $meta = $metaCache[$key]
+        } else {
+          $exists = [System.IO.File]::Exists($resolved)
+          $pub = $null
+          $desc = $null
+          if ($exists) {
+            try {
+              $vi = (Get-Item -LiteralPath $resolved -Force -ErrorAction Stop).VersionInfo
+              if ($vi.CompanyName -and $vi.CompanyName.Trim().Length -ge 2) { $pub = $vi.CompanyName.Trim() }
+              if ($vi.ProductName -and $vi.ProductName.Trim().Length -ge 2 -and $vi.ProductName -notmatch '^Microsoft® Windows® Operating System$') {
+                $desc = $vi.ProductName.Trim()
+              } elseif ($vi.FileDescription -and $vi.FileDescription.Trim().Length -ge 2) {
+                $desc = $vi.FileDescription.Trim()
+              }
+            } catch {}
+          }
+          $meta = @{ exists = $exists; publisher = $pub; fileDescription = $desc }
+          $metaCache[$key] = $meta
+        }
+      }
+
+      $pInfo = $portMap[$r.Name]
+      [void]$out.Add([PSCustomObject]@{
+        name = [string]$r.Name
+        displayName = if ($r.DisplayName) { [string]$r.DisplayName } else { [string]$r.Name }
+        group = if ($r.Group) { [string]$r.Group } else { $null }
+        enabled = ([string]$r.Enabled -eq 'True' -or [int]$r.Enabled -eq 1)
+        profile = [string]$r.Profile
+        program = $prog
+        resolvedPath = $resolved
+        targetExists = if ($meta) { [bool]$meta.exists } else { $null }
+        publisher = if ($meta) { $meta.publisher } else { $null }
+        fileDescription = if ($meta) { $meta.fileDescription } else { $null }
+        protocol = if ($pInfo) { $pInfo.protocol } else { 'Any' }
+        localPort = if ($pInfo) { $pInfo.localPort } else { 'Any' }
+      })
+    }
+
+    @($out) | ConvertTo-Json -Depth 4 -Compress
+  `;
+
+  const res = await runPowerShellJson(script, { timeoutMs: 18000 });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Could not inspect Windows Firewall app rules.',
+    };
+  }
+  return normalizeFirewallAppRules(res.data || [], { isAdmin });
+}
+
+const inFlightFirewallToggles = new Set();
+
+/**
+ * Safely enables or disables a non-system inbound Windows Firewall app rule (Admin-only, reversible).
+ */
+export async function setFirewallAppRuleEnabled({ name, enabled } = {}, { skipAudit = false } = {}) {
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  if (!cleanName || cleanName.length > 256 || /[\x00-\x1f]/.test(cleanName)) {
+    return { ok: false, status: 400, error: 'Invalid firewall rule name.' };
+  }
+  if (typeof enabled !== 'boolean') {
+    return { ok: false, status: 400, error: 'Invalid firewall rule state (enabled must be true or false).' };
+  }
+
+  let isAdmin = false;
+  try {
+    isAdmin = await checkIsAdminStrict();
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: err instanceof Error ? err.message : 'Unable to verify Administrator privileges.',
+    };
+  }
+  if (!isAdmin) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Administrator privileges are required to change Windows Firewall rules.',
+    };
+  }
+
+  const lockKey = cleanName.toLowerCase();
+  if (inFlightFirewallToggles.has(lockKey)) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'This Windows Firewall rule is already being updated.',
+    };
+  }
+  inFlightFirewallToggles.add(lockKey);
+
+  try {
+    const escaped = escapePsSingleQuoted(cleanName);
+    const inspectScript = `
+      $ErrorActionPreference = 'Stop'
+      $targetName = '${escaped}'
+      $escapedWildcard = [System.Management.Automation.WildcardPattern]::Escape($targetName)
+      $r = Get-NetFirewallRule -Name $escapedWildcard -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      if (-not $r) { throw 'Firewall rule not found.' }
+      $af = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue | Select-Object -First 1
+      $prog = if ($af -and $af.Program) { [string]$af.Program } else { '' }
+      $expanded = if ($prog) { [Environment]::ExpandEnvironmentVariables($prog).Trim() } else { '' }
+      [PSCustomObject]@{
+        name = [string]$r.Name
+        displayName = if ($r.DisplayName) { [string]$r.DisplayName } else { [string]$r.Name }
+        group = if ($r.Group) { [string]$r.Group } else { '' }
+        direction = [string]$r.Direction
+        action = [string]$r.Action
+        enabled = ([string]$r.Enabled -eq 'True' -or [int]$r.Enabled -eq 1)
+        program = $prog
+        resolvedPath = if ($expanded -match '^[A-Za-z]:\\\\') { $expanded } else { '' }
+      } | ConvertTo-Json -Compress
+    `;
+
+    const inspectRes = await runPowerShellJson(inspectScript, { timeoutMs: 12000 });
+    if (!inspectRes.ok || !inspectRes.data?.name) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'That Windows Firewall rule could not be found.',
+      };
+    }
+
+    const live = inspectRes.data;
+    if (String(live.direction).toLowerCase() !== 'inbound' || String(live.action).toLowerCase() !== 'allow') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Only inbound allow app rules can be toggled from Firewall Apps.',
+      };
+    }
+
+    if (
+      isProtectedFirewallRule({
+        program: live.program,
+        resolvedPath: live.resolvedPath,
+        group: live.group,
+        name: live.name,
+      })
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Core Windows system firewall rules are protected and cannot be modified by RigPulse.',
+      };
+    }
+
+    const prevEnabled = Boolean(live.enabled);
+    if (prevEnabled === enabled) {
+      return {
+        ok: true,
+        rule: { name: live.name, displayName: live.displayName, enabled },
+        unchanged: true,
+      };
+    }
+
+    const exactEscaped = escapePsSingleQuoted(live.name);
+    const cmdlet = enabled ? 'Enable-NetFirewallRule' : 'Disable-NetFirewallRule';
+    const toggleScript = `
+      $ErrorActionPreference = 'Stop'
+      $targetName = '${exactEscaped}'
+      $escapedWildcard = [System.Management.Automation.WildcardPattern]::Escape($targetName)
+      ${cmdlet} -Name $escapedWildcard
+      $after = Get-NetFirewallRule -Name $escapedWildcard | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      if (-not $after) { throw 'Firewall rule could not be verified after update.' }
+      [PSCustomObject]@{
+        ok = $true
+        enabled = ([string]$after.Enabled -eq 'True' -or [int]$after.Enabled -eq 1)
+      } | ConvertTo-Json -Compress
+    `;
+
+    const toggleRes = await runPowerShellJson(toggleScript, { timeoutMs: 12000 });
+    if (!toggleRes.ok) {
+      return {
+        ok: false,
+        status: 500,
+        error:
+          toggleRes.error ||
+          'Windows blocked changing this firewall rule (it may be managed by Group Policy).',
+      };
+    }
+
+    if (Boolean(toggleRes.data?.enabled) !== enabled) {
+      return {
+        ok: false,
+        status: 500,
+        error:
+          'Windows kept this firewall rule in its previous state. It may be enforced by organization policy.',
+      };
+    }
+
+    if (!skipAudit) {
+      await appendAuditEntry({
+        category: 'security',
+        action: 'toggle-firewall-rule',
+        target: live.name,
+        summary: `${enabled ? 'Enabled' : 'Disabled'} inbound firewall rule: ${live.displayName}`,
+        before: { name: live.name, displayName: live.displayName, enabled: prevEnabled },
+        after: { enabled },
+        reversible: true,
+        details: live.resolvedPath || live.program,
+      });
+    }
+
+    return {
+      ok: true,
+      rule: { name: live.name, displayName: live.displayName, enabled },
+    };
+  } finally {
+    inFlightFirewallToggles.delete(lockKey);
+  }
 }

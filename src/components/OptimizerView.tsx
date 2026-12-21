@@ -15,6 +15,8 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -37,7 +39,7 @@ import type {
 } from '../types/rigpulse';
 
 type OptimizerTab = 'tweaks' | 'startup' | 'tasks' | 'services';
-type StartupFilter = 'all' | 'enabled' | 'high' | 'orphaned' | 'disabled';
+type StartupFilter = 'all' | 'enabled' | 'high' | 'orphaned' | 'unsigned' | 'disabled';
 
 function describePowerPlan(name: string): string {
   const lower = name.toLowerCase();
@@ -684,13 +686,15 @@ export function OptimizerView({
     let disabled = 0;
     let high = 0;
     let orphaned = 0;
+    let unsigned = 0;
     for (const s of startup) {
       if (s.enabled) enabled += 1;
       else disabled += 1;
       if (s.impact === 'high') high += 1;
       if (s.impact === 'orphaned') orphaned += 1;
+      if (s.signatureStatus === 'unsigned' || s.signatureStatus === 'invalid') unsigned += 1;
     }
-    return { all: startup.length, enabled, disabled, high, orphaned };
+    return { all: startup.length, enabled, disabled, high, orphaned, unsigned };
   }, [startup]);
 
   const filteredStartup = useMemo(() => {
@@ -700,11 +704,19 @@ export function OptimizerView({
       if (startupFilter === 'disabled' && s.enabled) return false;
       if (startupFilter === 'high' && s.impact !== 'high') return false;
       if (startupFilter === 'orphaned' && s.impact !== 'orphaned') return false;
+      if (
+        startupFilter === 'unsigned' &&
+        s.signatureStatus !== 'unsigned' &&
+        s.signatureStatus !== 'invalid'
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         s.name.toLowerCase().includes(q) ||
         s.command.toLowerCase().includes(q) ||
         (s.publisher || '').toLowerCase().includes(q) ||
+        (s.signerName || '').toLowerCase().includes(q) ||
         (s.fileDescription || '').toLowerCase().includes(q)
       );
     });
@@ -1555,6 +1567,7 @@ export function OptimizerView({
                   { id: 'enabled', label: 'Enabled', count: startupCounts.enabled },
                   { id: 'high', label: 'High Impact', count: startupCounts.high },
                   { id: 'orphaned', label: 'Missing File', count: startupCounts.orphaned },
+                  { id: 'unsigned', label: 'Unsigned', count: startupCounts.unsigned },
                   { id: 'disabled', label: 'Disabled', count: startupCounts.disabled },
                 ] as const
               ).map((pill) => {
@@ -1578,8 +1591,8 @@ export function OptimizerView({
                         active
                           ? 'bg-white/20 text-inherit dark:bg-black/20'
                           : pill.id === 'orphaned' && pill.count > 0
-                            ? 'bg-coral-accent text-white'
-                            : pill.id === 'high' && pill.count > 0
+                            ? 'bg-coral-strong text-white'
+                            : (pill.id === 'high' || pill.id === 'unsigned') && pill.count > 0
                               ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                               : 'bg-elevated text-ink-muted'
                       )}
@@ -1591,7 +1604,7 @@ export function OptimizerView({
               })}
             </div>
             <span className="text-[11px] text-ink-muted">
-              Checks app file details and whether the program still exists.
+              Checks digital publisher signatures, file details, and whether each program still exists.
             </span>
           </div>
 
@@ -1607,7 +1620,7 @@ export function OptimizerView({
                 const impact = item.impact ?? 'low';
                 const impactBadgeClass =
                   impact === 'orphaned'
-                    ? 'bg-coral-accent text-white'
+                    ? 'bg-coral-strong text-white'
                     : impact === 'high'
                       ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                       : impact === 'medium'
@@ -1658,6 +1671,37 @@ export function OptimizerView({
                           {impact === 'orphaned' && <AlertTriangle size={11} />}
                           {impactLabel}
                         </span>
+                        {item.signatureStatus === 'verified' && (
+                          <span
+                            title={
+                              item.signerName
+                                ? `Verified digital signature by ${item.signerName}`
+                                : 'Verified Windows digital signature'
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-accent/30 bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-emerald-strong dark:text-emerald-accent"
+                          >
+                            <ShieldCheck size={11} />
+                            Verified
+                          </span>
+                        )}
+                        {item.signatureStatus === 'unsigned' && (
+                          <span
+                            title="No digital signature found — keep only if you recognize this startup app"
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-accent/35 bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-amber-strong dark:text-amber-accent"
+                          >
+                            <ShieldAlert size={11} />
+                            Unsigned
+                          </span>
+                        )}
+                        {item.signatureStatus === 'invalid' && (
+                          <span
+                            title="Digital signature failed Windows verification"
+                            className="inline-flex items-center gap-1 rounded-md bg-coral-strong px-2 py-0.5 text-[10.5px] font-bold text-white"
+                          >
+                            <ShieldAlert size={11} />
+                            Invalid Signature
+                          </span>
+                        )}
                         {item.fileSizeBytes !== null && item.fileSizeBytes !== undefined && (
                           <span className="font-mono text-[10.5px] text-ink-muted numeric-table">
                             {formatBytes(item.fileSizeBytes, 1)}

@@ -65,9 +65,15 @@ import {
   decodeAvProductState,
   filetimeToIso,
   formatPrivacyAppName,
+  isProtectedFirewallRule,
+  normalizeAuthenticodeStatus,
   normalizeDefenderExclusions,
+  normalizeFirewallAppRules,
   normalizePrivacyLog,
+  normalizeThreatHistory,
   openSecuritySetting,
+  parseAuthenticodeSignerName,
+  startDefenderAction,
 } from '../lib/security.mjs';
 import { parseWingetUpgradeOutput, buildOfficialVendorLinks } from '../lib/drivers.mjs';
 import {
@@ -3941,5 +3947,258 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     assert.ok(secMd.includes('C:\\Users\\<USER>\\Downloads'));
     assert.ok(!secMd.includes('Alice'));
     assert.ok(!secMd.includes('fe80::1'));
+  });
+
+  it('Security Phase 2: Authenticode parser, Defender Threat History, Firewall App Rules protection & API routes', async () => {
+    // 1. Authenticode X.500 CN parser & status normalizer
+    assert.equal(
+      parseAuthenticodeSignerName('CN="Google LLC", O="Google LLC", L=Mountain View, C=US'),
+      'Google LLC'
+    );
+    assert.equal(
+      parseAuthenticodeSignerName('O="Acme, Inc.", CN="Acme, Corp", C=US'),
+      'Acme, Corp'
+    );
+    assert.equal(
+      parseAuthenticodeSignerName('OID.2.5.4.3=Valve Corporation, C=US'),
+      'Valve Corporation'
+    );
+    assert.deepEqual(
+      normalizeAuthenticodeStatus('Valid', 'CN=Microsoft Corporation, O=Microsoft Corporation'),
+      { signatureStatus: 'verified', signerName: 'Microsoft Corporation' }
+    );
+    assert.deepEqual(normalizeAuthenticodeStatus('NotSigned', 'CN=Ignored'), {
+      signatureStatus: 'unsigned',
+      signerName: null,
+    });
+    assert.deepEqual(normalizeAuthenticodeStatus('HashMismatch', 'CN=Tampered Co'), {
+      signatureStatus: 'invalid',
+      signerName: 'Tampered Co',
+    });
+    assert.deepEqual(normalizeAuthenticodeStatus('NotSupportedFileFormat', null), {
+      signatureStatus: 'unknown',
+      signerName: null,
+    });
+
+    // Startup enrichment propagates Authenticode verification cleanly
+    const enrichedSigned = enrichStartupItem({
+      id: 'HKCU::Discord',
+      scope: 'HKCU',
+      name: 'Discord',
+      command: '"C:\\Users\\Alice\\AppData\\Local\\Discord\\Update.exe"',
+      enabled: true,
+      requiresAdmin: false,
+      targetExists: true,
+      signatureStatus: 'Valid',
+      signerSubject: 'CN="Discord Inc.", O="Discord Inc.", C=US',
+    });
+    assert.equal(enrichedSigned.signatureStatus, 'verified');
+    assert.equal(enrichedSigned.signerName, 'Discord Inc.');
+
+    // 2. Defender Threat History normalization
+    const threatSnap = normalizeThreatHistory({
+      defenderAvailable: true,
+      status: {
+        antivirusEnabled: true,
+        realTimeProtectionEnabled: true,
+        signatureVersion: '1.467.103.0',
+        signatureAgeDays: 0,
+        signatureLastUpdated: '/Date(1797817092000)/',
+        quickScanEndTime: '2026-12-20T12:00:00.000Z',
+        quickScanAgeDays: 1,
+        fullScanAgeDays: 4294967295,
+      },
+      threats: [
+        { threatId: '100', threatName: 'Trojan:Win32/Sample', severityId: 5, isActive: false },
+        { threatId: '200', threatName: 'PUA:Win32/ActiveTest', severityId: 2, isActive: true },
+      ],
+      detections: [
+        {
+          detectionId: '{det-1}',
+          threatId: '100',
+          cleaningActionId: 3,
+          actionSuccess: true,
+          initialDetectionTime: '2026-12-20T10:00:00.000Z',
+          remediationTime: '2026-12-20T10:00:05.000Z',
+          resources: ['file:_C:\\Users\\Alice\\Downloads\\bad.exe', 'CmdLine:_powershell -enc ' + 'A'.repeat(300)],
+        },
+        {
+          detectionId: '{det-2}',
+          threatId: '200',
+          cleaningActionId: 2,
+          actionSuccess: false,
+          initialDetectionTime: '2026-12-19T10:00:00.000Z',
+          resources: ['process:_C:\\Temp\\pua.exe'],
+        },
+      ],
+    });
+    assert.equal(threatSnap.defenderAvailable, true);
+    assert.equal(threatSnap.status.fullScanAgeDays, null);
+    assert.equal(threatSnap.summary.totalDetections, 2);
+    assert.equal(threatSnap.summary.activeCount, 1);
+    assert.equal(threatSnap.detections[0].isActive, true);
+    assert.equal(threatSnap.detections[0].actionLabel, 'Needs Attention');
+    assert.equal(threatSnap.detections[1].actionLabel, 'Removed');
+    assert.equal(threatSnap.detections[1].severity, 'severe');
+    assert.equal(threatSnap.detections[1].resources[0].kind, 'File');
+    assert.ok(threatSnap.detections[1].resources[1].target.length <= 180);
+
+    // 3. Windows Firewall App Rules protection & normalization
+    assert.equal(isProtectedFirewallRule({ program: 'System', name: 'AnyRule' }), true);
+    assert.equal(
+      isProtectedFirewallRule({
+        program: '%SystemRoot%\\system32\\svchost.exe',
+        resolvedPath: 'C:\\Windows\\System32\\svchost.exe',
+        name: 'Custom',
+      }),
+      true
+    );
+    assert.equal(
+      isProtectedFirewallRule({
+        program: 'C:\\Program Files\\Custom\\app.exe',
+        resolvedPath: 'C:\\Program Files\\Custom\\app.exe',
+        group: '@FirewallAPI.dll,-28502',
+        name: 'CoreGroupRule',
+      }),
+      true
+    );
+    assert.equal(
+      isProtectedFirewallRule({
+        program: 'C:\\Program Files\\Game\\game.exe',
+        resolvedPath: 'C:\\Program Files\\Game\\game.exe',
+        name: 'MyGame-In-TCP',
+      }),
+      false
+    );
+
+    const fwSnap = normalizeFirewallAppRules(
+      [
+        {
+          name: 'CoreNet-ICMP',
+          displayName: 'Core Networking',
+          group: '@FirewallAPI.dll,-25000',
+          enabled: true,
+          profile: 'Any',
+          program: 'System',
+        },
+        {
+          name: 'OldGame-In',
+          displayName: 'Old Game',
+          enabled: true,
+          profile: 'Private',
+          program: 'C:\\Games\\OldGame\\old.exe',
+          resolvedPath: 'C:\\Games\\OldGame\\old.exe',
+          targetExists: false,
+          protocol: 'TCP',
+          localPort: 'Any',
+        },
+        {
+          name: 'NodeDev-In',
+          displayName: 'Node.js Server',
+          enabled: true,
+          profile: 'Private, Public',
+          program: 'C:\\Program Files\\nodejs\\node.exe',
+          resolvedPath: 'C:\\Program Files\\nodejs\\node.exe',
+          targetExists: true,
+          publisher: 'OpenJS Foundation',
+          protocol: 'TCP',
+          localPort: '3000',
+        },
+        {
+          name: 'BlockedApp-In',
+          displayName: 'Blocked Helper',
+          enabled: false,
+          profile: 'Public',
+          program: 'C:\\Apps\\helper.exe',
+          resolvedPath: 'C:\\Apps\\helper.exe',
+          targetExists: true,
+        },
+      ],
+      { isAdmin: true }
+    );
+    assert.equal(fwSnap.summary.userRules, 3);
+    assert.equal(fwSnap.summary.systemRules, 1);
+    assert.equal(fwSnap.summary.publicUserRules, 1);
+    assert.equal(fwSnap.summary.orphanedUserRules, 1);
+    assert.equal(fwSnap.rules[0].isSystemRule, false);
+    assert.equal(fwSnap.rules[fwSnap.rules.length - 1].isSystemRule, true);
+    assert.equal(fwSnap.rules.find((r) => r.name === 'CoreNet-ICMP')?.canToggle, false);
+    assert.equal(fwSnap.rules.find((r) => r.name === 'OldGame-In')?.isOrphaned, true);
+    assert.equal(fwSnap.rules.find((r) => r.name === 'NodeDev-In')?.allowsPublic, true);
+
+    // 4. Bulk Revert All skips toggle-firewall-rule alongside remove-defender-exclusion
+    const bulkFiltered = selectBulkRevertibleAuditEntries([
+      { id: 'fw1', category: 'security', action: 'toggle-firewall-rule', reversible: true, status: 'applied' },
+      { id: 'ex1', category: 'security', action: 'remove-defender-exclusion', reversible: true, status: 'applied' },
+      { id: 'tw1', category: 'tweak', action: 'apply-tweak', reversible: true, status: 'applied' },
+    ]);
+    assert.equal(bulkFiltered.skippedSecurityEntries.length, 2);
+    assert.equal(bulkFiltered.revertible.length, 1);
+
+    // 5. Invalid Defender action strictly rejected
+    const badDefAction = startDefenderAction('full-format');
+    assert.equal(badDefAction.ok, false);
+    assert.equal(badDefAction.status, 400);
+
+    // 6. Authenticated HTTP routes & input validation for Security Phase 2
+    const { server, sessionToken } = createRigPulseServer({ strictAuth: true });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      const unauthThreats = await rawHttpRequest({ port, method: 'GET', reqPath: '/api/security/threats' });
+      assert.equal(unauthThreats.status, 401);
+
+      const unauthFw = await rawHttpRequest({ port, method: 'GET', reqPath: '/api/security/firewall-rules' });
+      assert.equal(unauthFw.status, 401);
+
+      const badActionHttp = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/security/defender/action',
+        headers: { 'X-RigPulse-Token': sessionToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'evil-cmd' }),
+      });
+      assert.equal(badActionHttp.status, 400);
+
+      const badFwToggle = await rawHttpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/security/firewall-rules/toggle',
+        headers: { 'X-RigPulse-Token': sessionToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: '', enabled: 'yes' }),
+      });
+      assert.equal(badFwToggle.status, 400);
+
+      const statusHttp = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/security/defender/scan-status',
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(statusHttp.status, 200);
+      assert.equal(JSON.parse(statusHttp.body).ok, true);
+
+      const threatsHttp = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/security/threats',
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(threatsHttp.status, 200);
+      assert.equal(JSON.parse(threatsHttp.body).ok, true);
+
+      const fwHttp = await rawHttpRequest({
+        port,
+        method: 'GET',
+        reqPath: '/api/security/firewall-rules',
+        headers: { 'X-RigPulse-Token': sessionToken },
+      });
+      assert.equal(fwHttp.status, 200);
+      const fwPayload = JSON.parse(fwHttp.body);
+      assert.equal(fwPayload.ok, true);
+      assert.ok(Array.isArray(fwPayload.rules));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

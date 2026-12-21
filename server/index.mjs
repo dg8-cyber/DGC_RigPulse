@@ -53,11 +53,16 @@ import {
   runNetworkProbe,
 } from './lib/diagnostics.mjs';
 import {
+  getDefenderActionStatus,
   getDefenderExclusions,
+  getDefenderThreatHistory,
+  getFirewallAppRules,
   getPrivacyAccessLog,
   getSecurityCheckup,
   openSecuritySetting,
   removeDefenderExclusion,
+  setFirewallAppRuleEnabled,
+  startDefenderAction,
 } from './lib/security.mjs';
 import {
   backupThirdPartyDrivers,
@@ -943,6 +948,36 @@ export function createRigPulseServer(options = {}) {
         if (method === 'POST' && pathname === '/api/security/open-setting') {
           const body = await readJsonBody(req);
           const result = await openSecuritySetting(body.settingId);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/security/threats') {
+          const result = await getDefenderThreatHistory();
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/security/defender/scan-status') {
+          const result = getDefenderActionStatus();
+          return sendJson(res, 200, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/security/defender/action') {
+          const body = await readJsonBody(req);
+          const result = startDefenderAction(body.action);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/security/firewall-rules') {
+          const result = await getFirewallAppRules();
+          return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/security/firewall-rules/toggle') {
+          const body = await readJsonBody(req);
+          const result = await setFirewallAppRuleEnabled({
+            name: body.name,
+            enabled: body.enabled,
+          });
           return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 

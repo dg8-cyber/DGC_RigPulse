@@ -13,6 +13,8 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
@@ -766,8 +768,40 @@ export function OverviewView({
                       (confirmKillTarget.startTime ?? null) === (proc.startTime ?? null);
                     return (
                       <tr key={proc.pid} className="transition-colors hover:bg-elevated/70">
-                        <td className="max-w-[180px] truncate py-2.5 pr-3 font-medium text-ink">
-                          {proc.name}
+                        <td className="max-w-[210px] py-2.5 pr-3 font-medium text-ink">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{proc.name}</span>
+                            {proc.signatureStatus === 'verified' && (
+                              <span
+                                title={
+                                  proc.signerName
+                                    ? `Verified publisher: ${proc.signerName}`
+                                    : 'Verified digital signature'
+                                }
+                                className="inline-flex shrink-0 text-emerald-strong dark:text-emerald-accent"
+                              >
+                                <ShieldCheck size={13} aria-label="Verified publisher" />
+                              </span>
+                            )}
+                            {proc.signatureStatus === 'unsigned' && (
+                              <span
+                                title="No digital signature found on this app"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-elevated px-1.5 py-0.5 text-[10px] font-semibold text-amber-strong border border-amber-accent/35 dark:text-amber-accent"
+                              >
+                                <ShieldAlert size={10} />
+                                Unsigned
+                              </span>
+                            )}
+                            {proc.signatureStatus === 'invalid' && (
+                              <span
+                                title="Digital signature failed Windows verification"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-coral-strong px-1.5 py-0.5 text-[10px] font-bold text-white"
+                              >
+                                <ShieldAlert size={10} />
+                                Invalid Sig
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-2 py-2.5 text-right font-mono text-ink-muted numeric-table">
                           {proc.pid}
