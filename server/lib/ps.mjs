@@ -190,6 +190,51 @@ function killProcessTree(pid, onDone) {
   finish();
 }
 
+/**
+ * Says in plain words why a program did not start or did not finish. Returns '' for a program that ran
+ * and failed, because then its own error text says more.
+ */
+export function explainNoAnswer(exe, { code, timedOut } = {}) {
+  const name = path.win32.basename(exe);
+  if (timedOut) return 'Windows took too long to answer. Please try again in a moment.';
+  if (typeof code !== 'string') return '';
+  if (code === 'ENOENT') return `RigPulse could not start ${name}, because it is missing on this PC.`;
+  if (code === 'EACCES' || code === 'EPERM') {
+    return `Windows did not let RigPulse start ${name}. Security software may be blocking it.`;
+  }
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return `${name} sent more text than RigPulse can read.`;
+  return `RigPulse could not start ${name} (${code}).`;
+}
+
+const XML_ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+
+/**
+ * Takes the message out of a PowerShell error. PowerShell sends errors as XML, in lines of up to 120
+ * characters, and adds the place in the script to each one. The last error is the one that stopped it.
+ */
+export function readPowerShellError(stderr) {
+  const text = String(stderr ?? '').trim();
+  const lines = [...text.matchAll(/<S S="Error">([^<]*)<\/S>/g)].map(([, line]) =>
+    line
+      .replace(/_x([0-9A-F]{4})_/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+      .replace(/&(lt|gt|quot|apos|amp);/g, (_, name) => XML_ENTITIES[name])
+      .trimEnd()
+  );
+  if (lines.length === 0) return text.startsWith('#< CLIXML') ? '' : text;
+
+  const [message] = lines
+    .join('\n')
+    .trim()
+    .split(/\n{2,}/)
+    .at(-1)
+    .split(/\n[^\n]*\n\+ |\n +\+ /); // The place in the script, or the kind of error if there is no place
+  return message
+    .replace(/\s+/g, ' ')
+    .replace(/^[A-Za-z]+-[A-Za-z]+ : /, '')
+    .replace(/^[^":]*"[^"]*"[^":]*"?\d+"?[^":]*:\s*"(.*)"$/, '$1') // Exception calling "Open" with "1" argument(s): "..."
+    .trim();
+}
+
 function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
   return new Promise((resolve) => {
     const child = spawn(
@@ -263,17 +308,19 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       graceTimer.unref?.();
     };
 
+    const tooMuchOutput = {
+      ok: false,
+      stdout: '',
+      stderr: explainNoAnswer(PS_EXE, { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }),
+      exitCode: 1,
+      code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+      timedOut: false,
+    };
+
     const failOnMaxBuffer = () => {
       if (bufferExceeded || timedOut) return;
       bufferExceeded = true;
-      terminateAndFinish({
-        ok: false,
-        stdout: '',
-        stderr: 'maxBuffer length exceeded',
-        exitCode: 1,
-        code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
-        timedOut: false,
-      });
+      terminateAndFinish(tooMuchOutput);
     };
 
     const timer = setTimeout(() => {
@@ -282,7 +329,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       terminateAndFinish({
         ok: false,
         stdout: stdout.trim(),
-        stderr: (stderr || 'PowerShell command timed out').trim(),
+        stderr: explainNoAnswer(PS_EXE, { timedOut }),
         exitCode: 1,
         timedOut: true,
       });
@@ -317,21 +364,15 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       finish({
         ok: false,
         stdout: stdout.trim(),
-        stderr: (err?.message || 'PowerShell execution failed').trim(),
+        stderr: explainNoAnswer(PS_EXE, err),
         exitCode: 1,
+        code: err.code,
         timedOut,
       });
     });
     child.on('close', (code) => {
       if (bufferExceeded) {
-        finish({
-          ok: false,
-          stdout: '',
-          stderr: 'maxBuffer length exceeded',
-          exitCode: 1,
-          code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
-          timedOut: false,
-        });
+        finish(tooMuchOutput);
         return;
       }
       const rawCode = typeof code === 'number' ? code : 1;
@@ -339,7 +380,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       finish({
         ok: exitCode === 0 && !timedOut && !bufferExceeded,
         stdout: stdout.trim(),
-        stderr: (timedOut ? stderr || 'PowerShell command timed out' : stderr).trim(),
+        stderr: explainNoAnswer(PS_EXE, { timedOut }) || readPowerShellError(stderr),
         exitCode,
         timedOut,
       });
@@ -520,15 +561,15 @@ export async function runPowerShell(script, options = {}) {
       exitCode: 0,
     };
   } catch (err) {
-    const rawStderr = (err?.stderr ?? '').toString().trim();
-    const errMsg = rawStderr || (err?.message ?? 'PowerShell execution failed').toString().trim();
+    const code = typeof err?.code === 'string' ? err.code : undefined;
+    const timedOut = Boolean(err?.timedOut || err?.killed);
     return {
       ok: false,
       stdout: (err?.stdout ?? '').toString().trim(),
-      stderr: errMsg,
+      stderr: explainNoAnswer(PS_EXE, { code, timedOut }) || readPowerShellError(err?.stderr),
       exitCode: typeof err?.code === 'number' ? err.code : 1,
-      code: typeof err?.code === 'string' ? err.code : undefined,
-      timedOut: Boolean(err?.timedOut || err?.killed),
+      code,
+      timedOut,
     };
   }
 }
@@ -548,14 +589,11 @@ function isEmptyJsonContainer(value) {
 
 export async function runPowerShellJson(script, options = {}) {
   const result = await runPowerShell(script, options);
-  if (result.timedOut) {
-    return { ok: false, data: null, error: result.stderr || 'PowerShell command timed out' };
-  }
   if (!result.ok) {
     return {
       ok: false,
       data: null,
-      error: result.stderr || `PowerShell command failed (exit ${result.exitCode})`,
+      error: result.stderr || `Windows PowerShell stopped with error code ${result.exitCode}.`,
     };
   }
   const cleanStdout = (result.stdout || '').replace(/^\uFEFF/, '').trim();
@@ -564,7 +602,7 @@ export async function runPowerShellJson(script, options = {}) {
   }
   try {
     return { ok: true, data: JSON.parse(cleanStdout), error: null };
-  } catch (parseErr) {
+  } catch {
     // Scan backwards from the end of output collecting bounded candidate slices (skipping obvious
     // log prefixes like [INFO]/[WARN]/[DEBUG]/[ERROR]) so trailing noise never evicts valid JSON
     // and memory/backtracking stay strictly bounded.
@@ -652,7 +690,7 @@ export async function runPowerShellJson(script, options = {}) {
     return {
       ok: false,
       data: null,
-      error: `Failed to parse PowerShell JSON: ${parseErr.message}`,
+      error: 'Windows gave an answer that RigPulse could not read.',
     };
   }
 }
@@ -684,17 +722,17 @@ export async function runExe(exe, args = [], options = {}) {
       exitCode: 0,
     };
   } catch (err) {
-    const rawStderr = decodeOutput(err?.stderr);
-    const errMsg =
-      rawStderr.trim() || err?.stopped ? rawStderr : (err?.message ?? `${exe} failed`).toString();
+    const code = typeof err?.code === 'string' ? err.code : undefined;
+    const stopped = Boolean(err?.stopped);
+    const timedOut = Boolean(err?.timedOut || (err?.killed && !stopped));
     return {
       ok: false,
       stdout: decodeOutput(err?.stdout),
-      stderr: errMsg,
+      stderr: (!stopped && explainNoAnswer(exe, { code, timedOut })) || decodeOutput(err?.stderr),
       exitCode: typeof err?.code === 'number' ? err.code : 1,
-      code: typeof err?.code === 'string' ? err.code : undefined,
-      timedOut: Boolean(err?.timedOut || (err?.killed && !err?.stopped)),
-      stopped: Boolean(err?.stopped),
+      code,
+      timedOut,
+      stopped,
     };
   }
 }
@@ -715,8 +753,8 @@ async function resolveIsAdminStrict() {
       return cachedAdmin;
     }
     // Do not poison cachedAdmin on transient PowerShell failures
-    const detail = res.stderr || (res.timedOut ? 'PowerShell timed out' : `unexpected output "${out}"`);
-    throw new Error(`Unable to determine Administrator elevation status: ${detail}`);
+    const detail = res.stderr || `Windows answered "${out}".`;
+    throw new Error(`RigPulse could not check whether it runs as administrator. ${detail}`);
   })();
   try {
     return await adminInFlight;

@@ -5,6 +5,7 @@ import {
   checkIsAdmin,
   checkIsAdminStrict,
   escapePsSingleQuoted,
+  explainNoAnswer,
   runPowerShellJson,
 } from './ps.mjs';
 import { getPersonalFeaturesBlock } from './account-context.mjs';
@@ -1834,7 +1835,7 @@ export async function openSecuritySetting(settingId) {
         finish({
           ok: false,
           status: 500,
-          error: err instanceof Error ? err.message : `Failed to open ${entry.label}.`,
+          error: explainNoAnswer(exe, err),
         });
       });
       child.once('spawn', () => {
@@ -1845,7 +1846,7 @@ export async function openSecuritySetting(settingId) {
       finish({
         ok: false,
         status: 500,
-        error: err instanceof Error ? err.message : `Failed to open ${entry.label}.`,
+        error: explainNoAnswer(exe, err) || `Could not open ${entry.label}.`,
       });
     }
   });
@@ -2532,7 +2533,7 @@ export function startDefenderAction(actionId) {
     child.once('error', (err) => {
       finalize({
         outcome: 'error',
-        summary: err instanceof Error ? err.message : `Could not start ${def.label}.`,
+        summary: explainNoAnswer(exePath, err),
         exitCode: null,
       });
     });
@@ -2566,7 +2567,7 @@ export function startDefenderAction(actionId) {
   } catch (err) {
     finalize({
       outcome: 'error',
-      summary: err instanceof Error ? err.message : `Failed to start ${def.label}.`,
+      summary: explainNoAnswer(exePath, err) || `Could not start ${def.label}.`,
       exitCode: null,
     });
     return { ok: false, status: 500, error: defenderActionState.summary };

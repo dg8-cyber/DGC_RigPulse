@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
-import { runPowerShellJson, windowsProgram } from './ps.mjs';
+import { explainNoAnswer, runPowerShellJson, windowsProgram } from './ps.mjs';
 import { getPersonalFeaturesBlock } from './account-context.mjs';
 import {
   resolveSafeLocalAppData,
@@ -726,7 +726,7 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
         resolve({
           ok: false,
           status: 500,
-          error: err instanceof Error ? err.message : 'Failed to launch File Explorer.',
+          error: explainNoAnswer('explorer.exe', err),
         });
       });
       child.unref();
@@ -735,7 +735,7 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
       resolve({
         ok: false,
         status: 500,
-        error: err instanceof Error ? err.message : 'Failed to launch File Explorer.',
+        error: explainNoAnswer('explorer.exe', err) || 'Could not open File Explorer.',
       });
     }
   });

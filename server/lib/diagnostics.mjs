@@ -4,6 +4,7 @@ import {
   checkIsAdmin,
   decodeWindowsOemBuffer,
   execFileWithTreeTimeout,
+  explainNoAnswer,
   getCachedWindowsOemCodePage,
   getWindowsOemCodePage,
   runExe,
@@ -460,8 +461,7 @@ async function runWindowsTool(exe, args, { signal }) {
       ok,
       stdout: decodeWindowsBuffer(err?.stdout, { oemCodePage }),
       stderr:
-        decodeWindowsBuffer(err?.stderr, { oemCodePage }) ||
-        (ok || stopped ? '' : String(err?.message || `${exe} failed`)),
+        decodeWindowsBuffer(err?.stderr, { oemCodePage }) || (stopped ? '' : explainNoAnswer(exe, err)),
       exitCode,
       stopped,
     };

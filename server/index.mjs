@@ -78,6 +78,7 @@ import {
 } from './lib/drivers.mjs';
 import { describeAccountContext, getAccountContext } from './lib/account-context.mjs';
 import { getDataDir, isChangeInProgress, readAuditEntries } from './lib/audit-store.mjs';
+import { logUnexpectedError } from './lib/error-log.mjs';
 import { generateSystemHealthReport } from './lib/report.mjs';
 import {
   checkForUpdates,
@@ -1176,7 +1177,11 @@ export function createRigPulseServer(options = {}) {
           sendJson(res, err.status, { ok: false, error: err.message });
         }
       } else {
-        sendJson(res, 500, { ok: false, error: 'Internal server error.' });
+        const logFile = logUnexpectedError(err, `${req.method} ${req.url?.split('?')[0]}`);
+        sendJson(res, 500, {
+          ok: false,
+          error: `Something went wrong inside RigPulse.${logFile ? ` The details are in ${logFile}.` : ''}`,
+        });
       }
     } finally {
       if (work?.ok) work.finish();
@@ -1202,6 +1207,8 @@ export function createRigPulseServer(options = {}) {
 // Direct CLI entrypoint
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  // Leaves a trace when RigPulse stops because of an error. It still stops.
+  process.on('uncaughtExceptionMonitor', (err) => logUnexpectedError(err, 'RigPulse stopped'));
   const { server } = createRigPulseServer();
   server.listen(PORT, HOST, () => {
     console.log(`[DGC_RigPulse] Local studio listening on http://${HOST}:${PORT}`);

@@ -1068,7 +1068,7 @@ describe('DGC_RigPulse local API security & routes', () => {
       maxBuffer: 100,
     });
     assert.equal(overflow.ok, false);
-    assert.match(overflow.stderr, /maxBuffer/i);
+    assert.equal(overflow.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
 
     // 2. runPowerShellJson fails closed on non-zero exit and rejects [42] warning suffixes
     const exitOne = await runPowerShellJson('Write-Output "ERROR [1]"; exit 1', { timeoutMs: 8000 });

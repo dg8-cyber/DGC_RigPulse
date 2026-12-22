@@ -125,7 +125,7 @@ export async function getSessionToken(): Promise<string> {
 
   const gen = tokenGeneration;
   const reqPromise = (async () => {
-    const res = await fetch('/api/session', { cache: 'no-store' });
+    const res = await request('/api/session', { cache: 'no-store' });
     const text = await res.text();
     const data = parseJsonSafe(text) as { ok?: boolean; token?: string; error?: string } | null;
     if (!res.ok || !data?.token) {
@@ -170,6 +170,19 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** When the connection is lost, the browser only says "Failed to fetch". Say what that means instead. */
+async function request(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, init);
+  } catch (err) {
+    if (init.signal?.aborted) throw err;
+    throw new ApiRequestError(
+      'RigPulse did not answer. If this keeps happening, close this window and open RigPulse again.',
+      0
+    );
+  }
+}
+
 async function fetchWithToken(
   path: string,
   init: RequestInit,
@@ -179,7 +192,7 @@ async function fetchWithToken(
   const headers = new Headers(init.headers);
   headers.set('X-RigPulse-Token', token);
 
-  const res = await fetch(path, {
+  const res = await request(path, {
     ...init,
     headers,
     cache: 'no-store',
