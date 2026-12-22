@@ -17,6 +17,7 @@ import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
 import type {
   AuditEntry,
+  AuditHistory,
   HealthReportExportResponse,
   RevertAllResult,
   RevertResult,
@@ -51,6 +52,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   } | null>(null);
   const [confirmRevertAll, setConfirmRevertAll] = useState(false);
   const [revertingAll, setRevertingAll] = useState(false);
+  const [undoAllProgress, setUndoAllProgress] = useState<AuditHistory['undoAllProgress']>(null);
   const [redactReport, setRedactReport] = useState(true);
   const [exportingFormat, setExportingFormat] = useState<'markdown' | 'json' | 'copy' | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
@@ -167,14 +169,12 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     setLoading(true);
     setAuditError(null);
     try {
-      const res = await apiGet<{ ok: true; entries: AuditEntry[]; dataDir?: string }>(
-        '/api/safety/audit',
-        effectiveSignal
-      );
+      const res = await apiGet<AuditHistory>('/api/safety/audit', effectiveSignal);
       if (effectiveSignal.aborted || !mountedRef.current || seq !== auditSeqRef.current) return;
       setEntries(res.entries);
+      setUndoAllProgress(res.undoAllProgress);
       setAuditError(null);
-      if (res.dataDir) setDataDir(res.dataDir);
+      setDataDir(res.dataDir);
     } catch (err) {
       if (effectiveSignal.aborted || !mountedRef.current || seq !== auditSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to load action history.';
@@ -220,6 +220,28 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       clearUpdatePolling();
     };
   }, [clearUpdatePolling, applyUpdaterSnapshot]);
+
+  // Undo All may have been started before this screen was opened. Either way, show how far it is.
+  const undoAllRunning = revertingAll || undoAllProgress !== null;
+  useEffect(() => {
+    if (!undoAllRunning) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      apiGet<AuditHistory>('/api/safety/audit', controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setEntries(res.entries);
+          setUndoAllProgress(res.undoAllProgress);
+        })
+        .catch(() => {
+          // The next check tries again.
+        });
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [undoAllRunning]);
 
   // Automatically resume progress polling if SafetyView mounts/updates while an install is active
   useEffect(() => {
@@ -414,7 +436,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   }
 
   async function handleRevert(entry: AuditEntry, force = false) {
-    if (revertingId !== null || revertingAll || revertingRef.current) return;
+    if (revertingId !== null || undoAllRunning || revertingRef.current) return;
     revertingRef.current = true;
     setConfirmRevertAll(false);
     setUndoPrompt(null);
@@ -453,7 +475,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   }
 
   async function handleRevertAll() {
-    if (revertingId !== null || revertingAll || revertingRef.current) return;
+    if (revertingId !== null || undoAllRunning || revertingRef.current) return;
     revertingRef.current = true;
     setRevertingAll(true);
     setConfirmRevertAll(false);
@@ -929,41 +951,51 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {bulkRevertibleCount > 0 &&
+            {undoAllRunning ? (
+              <span
+                role="status"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-accent/40 bg-amber-accent/10 px-2.5 py-1 text-xs font-semibold text-amber-strong numeric-table dark:text-amber-accent"
+              >
+                <RefreshCw size={12} className="animate-spin" />
+                {undoAllProgress && undoAllProgress.total > 0
+                  ? `Undoing ${Math.min(undoAllProgress.done + 1, undoAllProgress.total)} of ${undoAllProgress.total}...`
+                  : 'Undoing All...'}
+              </span>
+            ) : (
+              bulkRevertibleCount > 0 &&
               (!confirmRevertAll ? (
                 <button
                   type="button"
-                  disabled={revertingId !== null || revertingAll || loading}
+                  disabled={revertingId !== null || loading}
                   onClick={() => setConfirmRevertAll(true)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-amber-accent/40 bg-amber-accent/10 px-2.5 py-1 text-xs font-semibold text-amber-strong transition-colors hover:bg-amber-accent/20 disabled:opacity-45 dark:text-amber-accent"
                 >
                   <RotateCcw size={12} />
-                  {revertingAll ? 'Undoing All...' : `Undo All (${bulkRevertibleCount})`}
+                  Undo All ({bulkRevertibleCount})
                 </button>
               ) : (
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={revertingAll}
                     onClick={() => void handleRevertAll()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-coral-accent px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-lg bg-coral-accent px-2.5 py-1 text-xs font-semibold text-white"
                   >
                     <RotateCcw size={12} />
                     Confirm Undo All
                   </button>
                   <button
                     type="button"
-                    disabled={revertingAll}
                     onClick={() => setConfirmRevertAll(false)}
                     className="rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-secondary hover:text-ink"
                   >
                     Cancel
                   </button>
                 </div>
-              ))}
+              ))
+            )}
             <button
               type="button"
-              disabled={loading || revertingAll}
+              disabled={loading || undoAllRunning}
               onClick={() => void loadAudit()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-medium text-ink-secondary hover:text-ink disabled:opacity-50"
             >
@@ -1052,7 +1084,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={revertingId !== null || revertingAll}
+                            disabled={revertingId !== null || undoAllRunning}
                             onClick={() => void handleRevert(entry, true)}
                             className="inline-flex items-center gap-1 rounded-lg border border-amber-accent/40 bg-amber-accent/10 px-2.5 py-1 text-xs font-semibold text-amber-strong transition-colors hover:bg-amber-accent/20 disabled:opacity-45 dark:text-amber-accent"
                           >
@@ -1074,7 +1106,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                       ) : canRevert ? (
                         <button
                           type="button"
-                          disabled={revertingId !== null || revertingAll || needsAdminToRevert}
+                          disabled={revertingId !== null || undoAllRunning || needsAdminToRevert}
                           title={
                             needsAdminToRevert
                               ? entry.action === 'toggle-firewall-rule'

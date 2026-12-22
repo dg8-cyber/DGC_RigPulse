@@ -30,6 +30,9 @@ function resetWindows() {
     exclusions: ['C:\\Games'],
     ruleEnabled: true,
     changeCount: 0,
+    programCount: 0,
+    planted: null, // a file or folder that belongs to a standard user
+    onLock: null,
     beforeChange: null,
     failure: null, // 'clean': the change fails. 'after': it goes through but is reported as failed.
   });
@@ -46,6 +49,11 @@ async function makeChange(apply) {
 }
 
 win.runExe = async (exe, [command, guid, newGuid]) => {
+  win.programCount += 1;
+  if (exe.endsWith('icacls.exe')) {
+    await win.onLock?.(command);
+    return { ok: true, stdout: '', stderr: '' };
+  }
   assert.equal(exe, 'powercfg');
   if (command === '/list') {
     const lines = [...win.plans].map(
@@ -61,9 +69,15 @@ win.runExe = async (exe, [command, guid, newGuid]) => {
 };
 
 win.runPowerShell = async (script) => {
+  win.programCount += 1;
   const answer = (data) => ({ ok: true, data, stdout: '', stderr: '' });
   const has = (text) => script.includes(text);
 
+  if (has('Get-Acl')) {
+    const items = [...script.matchAll(/'([^']+)'/g)].map(([, item]) => item);
+    return { ok: true, stdout: items.map((i) => (i === win.planted ? 'S-1-5-21-1' : 'S-1-5-32-544')).join('\r\n') };
+  }
+  if (has('SetAccessControl')) return answer(null);
   if (has('Set-Service')) {
     const [, type] = script.match(/-StartupType '(\w+)'/);
     return makeChange(() => (win.serviceStart = type === 'Automatic' ? 'Auto' : type));
@@ -240,8 +254,21 @@ function failSaves(matches, code = 'ENOSPC') {
   };
 }
 
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+const realProgramData = process.env.ProgramData ?? '';
+/** Uses the real protected folder rules, which only apply on Windows and without the folder override. */
+async function useProgramData() {
+  const programData = await fs.mkdtemp(path.join(tmp, 'program-data-'));
+  Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
+  process.env.ProgramData = programData;
+  delete process.env.DGC_RIGPULSE_ADMIN_DIR;
+  return path.join(programData, 'DGC_RigPulse', 'secure');
+}
+
 async function startFresh() {
   fs.writeFile = realWriteFile;
+  Object.defineProperty(process, 'platform', realPlatform);
+  process.env.ProgramData = realProgramData;
   resetWindows();
   process.env.DGC_RIGPULSE_ADMIN_DIR = adminDir;
   await fs.rm(dataDir, { recursive: true, force: true });
@@ -254,6 +281,7 @@ describe('Undo', () => {
     fs.writeFile = realWriteFile;
   });
   after(async () => {
+    Object.defineProperty(process, 'platform', realPlatform);
     os.release = realRelease;
     await fs.rm(tmp, { recursive: true, force: true });
   });
@@ -342,6 +370,54 @@ describe('Undo', () => {
     assert.match((await applyTweak('game-mode')).error, /^Nothing was changed, .*Administrator status/);
     assert.equal(win.changeCount, 0);
     assert.deepEqual(await readAuditEntries(), []);
+  });
+
+  it('checks and locks its protected folder once, not again for every change', async () => {
+    const secureDir = await useProgramData();
+    const programsFor = async (run) => {
+      win.programCount = 0;
+      assert.equal((await run()).ok, true);
+      return win.programCount;
+    };
+    const locked = [];
+    win.onLock = (dir) => locked.push(dir);
+    const first = await programsFor(() => applyTweak('game-mode'));
+    assert.deepEqual(locked, [path.dirname(secureDir), secureDir]);
+    // What is left is reading the setting and writing it.
+    const undo = async () => revertAuditAction((await readAuditEntries())[0].id);
+    assert.equal(await programsFor(undo), 2);
+    assert.equal(await programsFor(() => applyTweak('game-mode')), 2);
+    assert.ok(first <= 8, `The first change started ${first} programs`);
+
+    // A folder that was replaced is not trusted because its predecessor was.
+    await fs.rename(secureDir, `${secureDir}-old`);
+    await fs.cp(`${secureDir}-old`, secureDir, { recursive: true });
+    win.planted = path.join(secureDir, 'audit-key.bin');
+    assert.match((await undo()).error, /Refusing untrusted item .*audit-key\.bin/);
+    assert.equal(locked.length, 2);
+    win.planted = null;
+    assert.equal((await undo()).ok, true);
+    assert.deepEqual(locked.slice(2), [secureDir]);
+
+    // Gone completely: made and locked again, instead of left open to everyone.
+    await fs.rm(path.dirname(secureDir), { recursive: true });
+    assert.equal((await applyTweak('game-mode')).ok, true);
+    assert.deepEqual(locked.slice(3), [path.dirname(secureDir), secureDir]);
+  });
+
+  it('refuses a signing key planted just before the folder is locked', async () => {
+    const secureDir = await useProgramData();
+    const keyPath = path.join(secureDir, 'audit-key.bin');
+    win.onLock = async (dir) => {
+      if (dir !== secureDir) return;
+      await fs.writeFile(keyPath, Buffer.alloc(32));
+      win.planted = keyPath;
+    };
+    const refused = /^Nothing was changed, .*Refusing untrusted item .*audit-key\.bin/;
+    assert.match((await applyTweak('game-mode')).error, refused);
+    win.onLock = null;
+    assert.match((await applyTweak('game-mode')).error, refused);
+    assert.equal(win.changeCount, 0);
   });
 
   it('undoes an older change without leaving a newer value behind', async () => {
@@ -543,6 +619,15 @@ describe('Undo', () => {
       assert.equal((await undo({ id, force: 'yes' })).status, 409);
       assert.equal((await undo({ id, force: true })).status, 200);
       assert.equal(win.activePlan, BALANCED);
+
+      // Undo All says how far it is, also to a screen that is opened halfway.
+      await setPowerPlan(HIGH);
+      await applyTweak('game-mode');
+      const progress = [];
+      win.beforeChange = async () => progress.push((await call('audit')).body.undoAllProgress);
+      assert.equal((await call('revert-all', { method: 'POST' })).body.revertedCount, 2);
+      assert.deepEqual(progress, [{ done: 0, total: 2 }, { done: 1, total: 2 }]);
+      assert.equal((await call('audit')).body.undoAllProgress, null);
     } finally {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));

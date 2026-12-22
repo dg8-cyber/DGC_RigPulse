@@ -41,7 +41,7 @@ const inFlightReverts = new Set();
 const inFlightTweaks = new Set();
 const inFlightStartups = new Set();
 let presetApplyInFlight = false;
-let revertAllInFlight = false;
+let undoAllProgress = null; // { done, total } while Undo All runs
 
 export const OPTIMIZER_PRESETS = [
   {
@@ -2569,14 +2569,20 @@ export function selectBulkRevertibleAuditEntries(entries) {
   return { revertible, skippedSecurityEntries };
 }
 
+/** How far Undo All has got, or null when it isn't running. */
+export function getUndoAllProgress() {
+  return undoAllProgress && { ...undoAllProgress };
+}
+
 export async function revertAllAuditActions() {
-  if (revertAllInFlight) {
+  if (undoAllProgress) {
     return { ok: false, error: 'A batch rollback is already in progress.' };
   }
-  revertAllInFlight = true;
+  undoAllProgress = { done: 0, total: 0 };
   try {
     const entries = await readAuditEntries();
     const { revertible, skippedSecurityEntries } = selectBulkRevertibleAuditEntries(entries);
+    undoAllProgress.total = revertible.length;
     if (revertible.length === 0) {
       return {
         ok: true,
@@ -2607,6 +2613,7 @@ export async function revertAllAuditActions() {
           error: res.error || 'Rollback failed.',
         });
       }
+      undoAllProgress.done += 1;
     }
 
     const ok = revertedIds.length > 0 || failures.length === 0;
@@ -2622,6 +2629,6 @@ export async function revertAllAuditActions() {
       failures,
     };
   } finally {
-    revertAllInFlight = false;
+    undoAllProgress = null;
   }
 }

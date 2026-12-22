@@ -270,6 +270,14 @@ export interface RevertResult {
   alsoRevertedIds: string[];
 }
 
+export interface AuditHistory {
+  ok: true;
+  entries: AuditEntry[];
+  dataDir: string;
+  // null when Undo All isn't running.
+  undoAllProgress: { done: number; total: number } | null;
+}
+
 export interface RevertAllResult {
   ok: true;
   totalAttempted: number;

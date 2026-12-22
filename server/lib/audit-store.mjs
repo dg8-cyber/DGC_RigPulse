@@ -50,25 +50,36 @@ export async function assertNotReparsePoint(targetPath, { rejectHardlinks = fals
   }
 }
 
-async function verifyWindowsAdminOwner(targetPath) {
-  if (process.platform !== 'win32' || hasAdminDirOverride()) return true;
-  try {
-    await fs.lstat(targetPath);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return true;
-    throw err;
+/**
+ * Refuses files and folders that a standard user may have put in place before RigPulse locked them.
+ * One helper program checks the whole list. Items that don't exist yet are fine.
+ */
+async function assertOwnedByAdmins(paths) {
+  const existing = [];
+  for (const targetPath of paths) {
+    try {
+      await fs.lstat(targetPath);
+      existing.push(targetPath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
   }
-  const safePath = escapePsSingleQuoted(targetPath);
+  if (existing.length === 0) return;
+  const list = existing.map((p) => `'${escapePsSingleQuoted(p)}'`).join(', ');
   const res = await runPowerShell(
-    `$acl = Get-Acl -LiteralPath '${safePath}'; ` +
-      `$sid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; ` +
-      `Write-Output $sid`,
+    `foreach ($p in @(${list})) { ` +
+      `(Get-Acl -LiteralPath $p -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }`,
     { timeoutMs: 8_000 }
   );
   if (!res.ok) {
-    throw new Error(`Unable to verify owner SID of ${targetPath}: ${res.stderr || 'Get-Acl failed'}`);
+    throw new Error(`Unable to verify owner SID of ${existing.join(', ')}: ${res.stderr || 'Get-Acl failed'}`);
   }
-  return TRUSTED_ADMIN_SIDS.has(res.stdout.trim());
+  // A missing or unexpected line leaves an item without a trusted owner, so that is refused too.
+  const owners = res.stdout.split(/\r?\n/).map((line) => line.trim());
+  const untrusted = existing.find((_, idx) => !TRUSTED_ADMIN_SIDS.has(owners[idx]));
+  if (untrusted) {
+    throw new Error(`Refusing untrusted item not owned by Administrators/SYSTEM at ${untrusted}.`);
+  }
 }
 
 async function lockWindowsAdminDirectory(dirPath) {
@@ -106,72 +117,84 @@ async function lockWindowsAdminDirectory(dirPath) {
 }
 
 /**
+ * The folders that this run has already checked and locked, with their identity at that moment.
+ * Only administrators can change a locked folder, so the slow part (a new helper program for every
+ * step) runs once per folder instead of several times per change. A folder that was replaced since
+ * has another identity, and is checked and locked again.
+ */
+const lockedDirs = new Map();
+
+async function readDirIdentity(dir) {
+  try {
+    const st = await fs.lstat(dir, { bigint: true });
+    return st.isDirectory() ? `${st.dev}:${st.ino}:${st.birthtimeNs}` : null;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+async function isStillLocked(dir) {
+  const identity = await readDirIdentity(dir);
+  return identity !== null && lockedDirs.get(dir) === identity;
+}
+
+/**
  * Ensures an Administrator-only ACL directory exists under %ProgramData%\DGC_RigPulse\secure
  * (or DGC_RIGPULSE_ADMIN_DIR override in tests), rejecting reparse points and failing closed on ACL errors.
+ * Afterwards the signing key and the list of undone changes in it can be trusted too.
  */
 export async function ensureProtectedAdminDir(subdir = '') {
   const root = resolveProtectedAdminRoot();
   const parent = path.dirname(root);
   const enforceAcl = process.platform === 'win32' && !hasAdminDirOverride();
 
-  let full = null;
-  const subdirChain = [];
+  const dirs = [parent, root];
   if (subdir) {
-    full = path.resolve(root, subdir);
+    const full = path.resolve(root, subdir);
     const rel = path.relative(root, full);
     const relSegments = rel.split(/[\\/]/).filter(Boolean);
     if (!rel || rel === '.' || relSegments.includes('..') || path.isAbsolute(rel)) {
       throw new Error(`Invalid protected admin subdirectory: ${subdir}`);
     }
-    let current = root;
     for (const seg of relSegments) {
-      current = path.join(current, seg);
-      subdirChain.push(current);
+      dirs.push(path.join(dirs.at(-1), seg));
     }
   }
+
+  const securityFiles = [path.join(root, 'audit-key.bin'), path.join(root, 'reverted-ids.json')];
+  const assertNoLinks = async () => {
+    for (const dir of dirs) await assertNotReparsePoint(dir);
+    for (const file of securityFiles) await assertNotReparsePoint(file, { rejectHardlinks: true });
+  };
 
   // Verify reparse safety and existing owner on parent, root, every cumulative subdir segment,
   // and core security files BEFORE mutating any ACLs or creating directories so pre-planted
   // non-admin items and intermediate junctions are rejected.
-  const dirsToVerify = [parent, root, ...subdirChain];
-  for (const dir of dirsToVerify) {
-    await assertNotReparsePoint(dir);
-    if (enforceAcl && !(await verifyWindowsAdminOwner(dir))) {
-      throw new Error(
-        `Refusing untrusted protected directory not owned by Administrators/SYSTEM at ${dir}.`
-      );
+  await assertNoLinks();
+  const toLock = [];
+  if (enforceAcl) {
+    for (const dir of dirs) {
+      if (!(await isStillLocked(dir))) toLock.push(dir);
     }
   }
-  for (const secFile of [path.join(root, 'audit-key.bin'), path.join(root, 'reverted-ids.json')]) {
-    await assertNotReparsePoint(secFile, { rejectHardlinks: true });
-    if (enforceAcl && !(await verifyWindowsAdminOwner(secFile))) {
-      throw new Error(
-        `Refusing untrusted security file not owned by Administrators/SYSTEM at ${secFile}.`
-      );
-    }
-  }
+  const locksRoot = toLock.includes(root);
+  await assertOwnedByAdmins(locksRoot ? [...toLock, ...securityFiles] : toLock);
 
-  await fs.mkdir(parent, { recursive: true });
-  await assertNotReparsePoint(parent);
-  if (enforceAcl) {
-    await lockWindowsAdminDirectory(parent);
-  }
-
-  await fs.mkdir(root, { recursive: true });
-  await assertNotReparsePoint(root);
-  if (enforceAcl) {
-    await lockWindowsAdminDirectory(root);
-  }
-
-  if (!full) return root;
-  for (const dir of subdirChain) {
+  for (const dir of dirs) {
     await fs.mkdir(dir, { recursive: true });
     await assertNotReparsePoint(dir);
-    if (enforceAcl) {
-      await lockWindowsAdminDirectory(dir);
-    }
+    if (toLock.includes(dir)) await lockWindowsAdminDirectory(dir);
   }
-  return full;
+
+  if (locksRoot) {
+    // Check the files once more now that only administrators can add any, so that one planted
+    // between the first check and the lock is refused as well.
+    await assertNoLinks();
+    await assertOwnedByAdmins(securityFiles);
+  }
+  for (const dir of toLock) lockedDirs.set(dir, await readDirIdentity(dir));
+  return dirs.at(-1);
 }
 
 let cachedAuditHmacKey = null;
@@ -227,61 +250,41 @@ async function getAuditHmacKey() {
     cachedAuditHmacKey = null;
   }
 
-  // Verify pre-existing key owner BEFORE taking ownership via icacls so a standard user
-  // cannot pre-plant a known key in %ProgramData% prior to first elevated launch.
-  await assertNotReparsePoint(keyPath, { rejectHardlinks: true });
-  if (!(await verifyWindowsAdminOwner(keyPath))) {
-    throw new Error(
-      `Refusing untrusted audit-key.bin not owned by Administrators/SYSTEM at ${keyPath}.`
-    );
-  }
-
-  const secureDir = await ensureProtectedAdminDir();
-  const lockedKeyPath = path.join(secureDir, 'audit-key.bin');
-  // Re-verify reparse/hardlink safety and owner AFTER directory locking to close the pre-lock TOCTOU window
-  await assertNotReparsePoint(lockedKeyPath, { rejectHardlinks: true });
-  if (!(await verifyWindowsAdminOwner(lockedKeyPath))) {
-    throw new Error(
-      `Refusing untrusted audit-key.bin not owned by Administrators/SYSTEM at ${lockedKeyPath}.`
-    );
-  }
+  // Refuses a key that a standard user planted before the first elevated launch.
+  await ensureProtectedAdminDir();
   try {
-    const existing = await fs.readFile(lockedKeyPath);
+    const existing = await fs.readFile(keyPath);
     if (existing.length >= 32) {
       const key = existing.subarray(0, 32);
-      await cacheAuditHmacKey(lockedKeyPath, key);
+      await cacheAuditHmacKey(keyPath, key);
       return key;
     }
     // Cut short, for example by a full disk during the first save. A short key is never used, so
     // replace it. Otherwise no change could be signed, and so none could be made, ever again.
-    await fs.unlink(lockedKeyPath);
+    await fs.unlink(keyPath);
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
   const key = crypto.randomBytes(32);
   try {
-    await fs.writeFile(lockedKeyPath, key, { flag: 'wx', mode: 0o600, flush: true });
-    await cacheAuditHmacKey(lockedKeyPath, key);
+    await fs.writeFile(keyPath, key, { flag: 'wx', mode: 0o600, flush: true });
+    await cacheAuditHmacKey(keyPath, key);
     return key;
   } catch (err) {
     if (err?.code === 'EEXIST') {
-      await assertNotReparsePoint(lockedKeyPath, { rejectHardlinks: true });
-      if (!(await verifyWindowsAdminOwner(lockedKeyPath))) {
-        throw new Error(
-          `Refusing untrusted audit-key.bin not owned by Administrators/SYSTEM at ${lockedKeyPath}.`
-        );
-      }
-      const existing = await fs.readFile(lockedKeyPath);
+      // Another administrator process saved a key at the same moment, so use that one.
+      await assertNotReparsePoint(keyPath, { rejectHardlinks: true });
+      const existing = await fs.readFile(keyPath);
       if (existing.length < 32) {
         throw new Error(
-          `Corrupted or truncated audit-key.bin (${existing.length} bytes) at ${lockedKeyPath}; refusing weak HMAC key.`
+          `Corrupted or truncated audit-key.bin (${existing.length} bytes) at ${keyPath}; refusing weak HMAC key.`
         );
       }
       const existingKey = existing.subarray(0, 32);
-      await cacheAuditHmacKey(lockedKeyPath, existingKey);
+      await cacheAuditHmacKey(keyPath, existingKey);
       return existingKey;
     }
-    await fs.unlink(lockedKeyPath).catch(() => {});
+    await fs.unlink(keyPath).catch(() => {});
     throw err;
   }
 }
@@ -308,23 +311,8 @@ export function computeAuditRecordHmac(record, keyBuffer, { version = 2 } = {}) 
 }
 
 async function readProtectedRevertedIdsWithDir() {
-  const enforceAcl = process.platform === 'win32' && !hasAdminDirOverride();
-  const root = resolveProtectedAdminRoot();
-  const prePath = path.join(root, 'reverted-ids.json');
-  await assertNotReparsePoint(prePath, { rejectHardlinks: true });
-  if (enforceAcl && !(await verifyWindowsAdminOwner(prePath))) {
-    throw new Error(
-      `Refusing untrusted reverted-ids.json not owned by Administrators/SYSTEM at ${prePath}.`
-    );
-  }
   const secureDir = await ensureProtectedAdminDir();
   const filePath = path.join(secureDir, 'reverted-ids.json');
-  await assertNotReparsePoint(filePath, { rejectHardlinks: true });
-  if (enforceAcl && !(await verifyWindowsAdminOwner(filePath))) {
-    throw new Error(
-      `Refusing untrusted reverted-ids.json not owned by Administrators/SYSTEM at ${filePath}.`
-    );
-  }
   try {
     const raw = await fs.readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw);
@@ -365,10 +353,8 @@ export async function renameWithRetry(src, dest) {
 export function recordProtectedRevertedId(id) {
   if (!id || typeof id !== 'string') return Promise.resolve();
   const next = revertedWriteQueue.then(async () => {
-    // Verify pre-existing reverted-ids.json owner & reparse safety BEFORE locking directories
     const { secureDir, ids: existing } = await readProtectedRevertedIdsWithDir();
     const filePath = path.join(secureDir, 'reverted-ids.json');
-    await assertNotReparsePoint(filePath, { rejectHardlinks: true });
     existing.add(id);
     const list = Array.from(existing);
     const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;

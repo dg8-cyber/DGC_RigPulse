@@ -1,6 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -152,6 +153,46 @@ describe('Undo on a real Windows machine', { skip: !onGitHubWindows }, () => {
       }
     });
   }
+
+  it('locks its folder once per launch, for administrators only', async (t) => {
+    const { DGC_RIGPULSE_ADMIN_DIR, ProgramData } = process.env;
+    const started = [];
+    const onStart = ({ process: program }) => started.push(program);
+    const names = () => started.map((program) => path.basename(program.spawnfile)).join(', ');
+    const readAccess = (target) =>
+      ps(
+        `$acl = Get-Acl -LiteralPath '${target}'; @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]).IdentityReference.Value | Sort-Object) -join ' '`
+      );
+    const onlyAdmins = 'S-1-5-18 S-1-5-32-544';
+    delete process.env.DGC_RIGPULSE_ADMIN_DIR;
+    process.env.ProgramData = path.join(tmp, 'program-data');
+    subscribe('child_process', onStart);
+    try {
+      const made = await app.applyTweak('game-mode');
+      assert.equal(made.ok, true, made.error);
+      t.diagnostic(`First change: ${names()}`);
+      const secureDir = app.resolveProtectedAdminRoot();
+      const keyPath = path.join(secureDir, 'audit-key.bin');
+      for (const target of [path.dirname(secureDir), secureDir, keyPath]) {
+        assert.equal(await readAccess(target), onlyAdmins, target);
+      }
+
+      started.length = 0;
+      const undone = await app.revertAuditAction((await app.readAuditEntries())[0].id);
+      assert.equal(undone.ok, true, undone.error);
+      assert.equal(started.length, 2, names()); // reads the setting, and writes it
+
+      // The next launch checks what it finds there before trusting it.
+      const nextLaunch = await import('../lib/audit-store.mjs?next-launch');
+      assert.equal(await nextLaunch.ensureProtectedAdminDir(), secureDir);
+      await ps(`icacls.exe '${keyPath}' /setowner '*S-1-5-32-545' | Out-Null`);
+      const planted = await import('../lib/audit-store.mjs?planted-key');
+      await assert.rejects(planted.ensureProtectedAdminDir(), /Refusing untrusted item .*audit-key\.bin/);
+    } finally {
+      unsubscribe('child_process', onStart);
+      Object.assign(process.env, { DGC_RIGPULSE_ADMIN_DIR, ProgramData });
+    }
+  });
 
   it('returns to the original power plan when the oldest change is undone first', async () => {
     const powercfg = (...args) => app.runExe('powercfg', args);

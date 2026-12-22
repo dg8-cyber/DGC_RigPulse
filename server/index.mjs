@@ -29,6 +29,7 @@ import {
   getPowerPlans,
   getStartupItems,
   getTweaksStatus,
+  getUndoAllProgress,
   importCustomProfile,
   revertAllAuditActions,
   revertAuditAction,
@@ -1028,7 +1029,12 @@ export function createRigPulseServer(options = {}) {
         if (method === 'GET' && pathname === '/api/safety/audit') {
           // A change that is still being made is listed once its result is known.
           const entries = (await readAuditEntries()).filter((e) => !isChangeInProgress(e?.id));
-          return sendJson(res, 200, { ok: true, entries, dataDir: getDataDir() });
+          return sendJson(res, 200, {
+            ok: true,
+            entries,
+            dataDir: getDataDir(),
+            undoAllProgress: getUndoAllProgress(),
+          });
         }
 
         if (method === 'POST' && pathname === '/api/safety/restore-point') {
