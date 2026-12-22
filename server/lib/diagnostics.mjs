@@ -1411,7 +1411,8 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
     } | ConvertTo-Json -Depth 5 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 15_000 });
+  // Normally takes about a second, but a busy PC can need more than 15.
+  const res = await runPowerShellJson(script, { timeoutMs: 30_000 });
   if (!res.ok || !res.data) {
     return {
       ok: false,
