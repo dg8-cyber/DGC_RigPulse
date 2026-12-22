@@ -689,19 +689,21 @@ export function createRigPulseServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/health') {
-        // The launcher waits for this answer, so give it at once. The administrator check starts
-        // PowerShell, which can take many seconds on a slow PC. Until it is done, isAdmin is null.
-        void checkIsAdmin();
-        return sendJson(res, 200, {
-          ok: true,
-          service: 'dgc_rigpulse',
-          version: getAppVersion(),
-          rootDir: PROJECT_ROOT,
-          pid: process.pid,
-          port: getActivePort(),
-          isAdmin: getKnownAdminStatus(),
-          busy: hasUnfinishedWork(),
-        });
+        const health = { ok: true, service: 'dgc_rigpulse', version: getAppVersion() };
+        // Any program on this PC can ask this. Only the launcher, which has the token, gets the rest.
+        if (isValidSessionToken(req.headers['x-rigpulse-token'])) {
+          // The launcher waits for this answer, so give it at once. The administrator check starts
+          // PowerShell, which can take many seconds on a slow PC. Until it is done, isAdmin is null.
+          void checkIsAdmin();
+          Object.assign(health, {
+            rootDir: PROJECT_ROOT,
+            pid: process.pid,
+            port: getActivePort(),
+            isAdmin: getKnownAdminStatus(),
+            busy: hasUnfinishedWork(),
+          });
+        }
+        return sendJson(res, 200, health);
       }
 
       // SSE Telemetry Stream (token via query param since EventSource cannot set headers)
@@ -1014,7 +1016,7 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'POST' && pathname === '/api/security/defender/action') {
           const body = await readJsonBody(req);
-          const result = startDefenderAction(body.action);
+          const result = await startDefenderAction(body.action);
           return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 

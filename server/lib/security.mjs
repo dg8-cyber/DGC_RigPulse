@@ -2318,16 +2318,27 @@ let defenderActionState = {
   outputLines: [],
 };
 
-function resolveMpCmdRunPath() {
-  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
-  const candidate = path.join(progFiles, 'Windows Defender', 'MpCmdRun.exe');
-  try {
-    const stat = fs.lstatSync(candidate);
-    if (stat.isFile() && !stat.isSymbolicLink()) {
-      return candidate;
+/**
+ * Finds the command tool of the Windows Defender version that is in use. Windows updates Defender in a
+ * folder of its own, and the copy in Program Files stays as old as Windows itself. The folder comes from
+ * the registry, where only administrators can change it. It is not searched for, because RigPulse may
+ * run as administrator and would start whatever another program had put there.
+ */
+async function resolveMpCmdRunPath() {
+  const inUse = await runPowerShellJson(
+    `[PSCustomObject]@{
+      folder = (Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows Defender').InstallLocation
+    } | ConvertTo-Json -Compress`
+  );
+  const builtIn = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Windows Defender');
+  for (const folder of [inUse.data?.folder, builtIn]) {
+    if (typeof folder !== 'string' || !path.isAbsolute(folder)) continue;
+    const candidate = path.join(folder, 'MpCmdRun.exe');
+    try {
+      if (fs.lstatSync(candidate).isFile()) return candidate;
+    } catch {
+      // Missing or not readable, so try the next folder
     }
-  } catch {
-    // Missing or inaccessible
   }
   return null;
 }
@@ -2413,7 +2424,7 @@ async function countDetectionsSince(startedAtIso) {
   return Number.isInteger(count) ? count : null;
 }
 
-export function startDefenderAction(actionId) {
+export async function startDefenderAction(actionId) {
   const cleanId = typeof actionId === 'string' ? actionId.trim().toLowerCase() : '';
   const def = Object.prototype.hasOwnProperty.call(ALLOWED_DEFENDER_ACTIONS, cleanId)
     ? ALLOWED_DEFENDER_ACTIONS[cleanId]
@@ -2427,6 +2438,8 @@ export function startDefenderAction(actionId) {
     };
   }
 
+  const exePath = await resolveMpCmdRunPath();
+
   if (defenderActionState.running) {
     return {
       ok: false,
@@ -2435,7 +2448,6 @@ export function startDefenderAction(actionId) {
     };
   }
 
-  const exePath = resolveMpCmdRunPath();
   if (!exePath) {
     return {
       ok: false,

@@ -30,8 +30,9 @@ const slowProgram = `
 
 const started = []; // [program, options] of everything the app has started
 globalThis.fakeWindows = {
+  defenderFolder: path.join(tmp, 'Platform', '4.18.2'),
   program(exe, args, options) {
-    started.push([path.basename(exe), options]);
+    started.push([exe, options]);
     return [process.execPath, ['-e', slowProgram, '--', ...args], options];
   },
   spawn: (...call) => spawn(...globalThis.fakeWindows.program(...call)),
@@ -57,10 +58,12 @@ registerHooks({
         export const execFileWithTreeTimeout = (...call) => real.execFileWithTreeTimeout(...program(...call));
         export const checkIsAdminStrict = async () => true;
         export const checkIsAdmin = async () => true;
-        // The only question that these tests lead to is where winget is
-        export const runPowerShellJson = async () => ({
+        // The only questions that these tests lead to are where Windows Defender and winget are
+        export const runPowerShellJson = async (script) => ({
           ok: true,
-          data: { appsFolder: 'C:/Apps', installed: true, folder: 'C:/Apps/winget', libraryFolders: [] },
+          data: script.includes('Windows Defender')
+            ? { folder: globalThis.fakeWindows.defenderFolder }
+            : { appsFolder: 'C:/Apps', installed: true, folder: 'C:/Apps/winget', libraryFolders: [] },
         });
       `,
     };
@@ -250,13 +253,21 @@ describe('Long jobs', { timeout: 120_000 }, () => {
     const { ProgramFiles } = process.env;
     t.after(() => (ProgramFiles ? (process.env.ProgramFiles = ProgramFiles) : delete process.env.ProgramFiles));
     process.env.ProgramFiles = tmp;
-    await fs.mkdir(path.join(tmp, 'Windows Defender'));
-    await fs.writeFile(path.join(tmp, 'Windows Defender', 'MpCmdRun.exe'), '');
+    const { defenderFolder } = globalThis.fakeWindows;
+    const [newest, oldest] = [defenderFolder, path.join(tmp, 'Windows Defender')].map((folder) =>
+      path.join(folder, 'MpCmdRun.exe')
+    );
+    for (const tool of [newest, oldest]) {
+      await fs.mkdir(path.dirname(tool), { recursive: true });
+      await fs.writeFile(tool, '');
+    }
 
-    assert.equal(startDefenderAction('quick-scan').ok, true);
+    started.length = 0;
+    assert.equal((await startDefenderAction('quick-scan')).ok, true);
+    assert.equal(started[0][0], newest, 'the version of Defender that is in use must do the scan');
     const [scan] = listJobs();
     assert.equal(scan.kind, 'defender');
-    assert.equal(startDefenderAction('update-definitions').status, 409);
+    assert.equal((await startDefenderAction('update-definitions')).status, 409);
     stopJob(scan.id);
     const stopped = await waitFor('the scan to end', () => {
       const status = getDefenderActionStatus();
@@ -267,7 +278,10 @@ describe('Long jobs', { timeout: 120_000 }, () => {
     assert.equal(hasUnfinishedWork(), false);
     await fs.rm(endFile);
 
-    startDefenderAction('update-definitions');
+    await fs.rm(newest);
+    started.length = 0;
+    await startDefenderAction('update-definitions');
+    assert.equal(started[0][0], oldest, 'without it, the copy that came with Windows is used');
     stopJob(listJobs()[0].id);
     await waitFor('the update to end', () => !getDefenderActionStatus().running);
     assert.equal(getDefenderActionStatus().outcome, 'stopped');
@@ -317,7 +331,7 @@ async function startServer() {
   return {
     child,
     port,
-    health: async () => (await fetch(`${base}/api/health`)).json(),
+    health: async () => (await fetch(`${base}/api/health`, { headers: { 'X-RigPulse-Token': TOKEN } })).json(),
     post: (route, body, token = TOKEN) =>
       fetch(base + route, {
         method: 'POST',

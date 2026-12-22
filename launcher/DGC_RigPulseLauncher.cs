@@ -115,14 +115,15 @@ namespace DGC_RigPulseLauncher
                             savedState.Port <= MaxPort &&
                             savedState.Pid > 0 &&
                             PathsEqual(savedState.RootDir, rootDir) &&
-                            IsValidHexToken(savedState.Token))
+                            IsValidHexToken(savedState.Token) &&
+                            IsVerifiedNodeProcess(savedState.Pid, nodeExe, savedState.Port, false))
                         {
-                            HealthInfo probe = ProbeHealth(savedState.Port);
+                            HealthInfo probe = ProbeHealth(savedState.Port, savedState.Token);
                             // A PC that is hard at work can be slow to answer. Don't start a second server because of that.
                             for (int i = 0; i < 5 && probe == null && IsVerifiedNodeProcess(savedState.Pid, nodeExe, savedState.Port, false); i++)
                             {
                                 Thread.Sleep(200);
-                                probe = ProbeHealth(savedState.Port);
+                                probe = ProbeHealth(savedState.Port, savedState.Token);
                             }
                             if (probe != null &&
                                 probe.IsRigPulse &&
@@ -286,7 +287,7 @@ namespace DGC_RigPulseLauncher
                             psi.EnvironmentVariables["RIGPULSE_BOOTSTRAP_NONCE"] = bootstrapNonce;
 
                             Process serverProc = Process.Start(psi);
-                            bool ready = WaitForServerReady(selectedPort, 30000, serverProc, rootDir);
+                            bool ready = WaitForServerReady(selectedPort, 30000, serverProc, rootDir, sessionToken);
                             if (!ready)
                             {
                                 if (serverProc != null)
@@ -794,7 +795,8 @@ namespace DGC_RigPulseLauncher
             }
         }
 
-        private static HealthInfo ProbeHealth(int port)
+        // The server only says where it runs, and as what, to someone who has its session token
+        private static HealthInfo ProbeHealth(int port, string sessionToken)
         {
             try
             {
@@ -813,6 +815,7 @@ namespace DGC_RigPulseLauncher
                 req.AllowAutoRedirect = false;
                 req.KeepAlive = false;
                 req.Proxy = null;
+                req.Headers["X-RigPulse-Token"] = sessionToken;
                 req.Timeout = 400;
                 req.ReadWriteTimeout = 400;
                 using (var resp = (HttpWebResponse)req.GetResponse())
@@ -846,12 +849,12 @@ namespace DGC_RigPulseLauncher
             }
         }
 
-        private static bool WaitForServerReady(int port, int timeoutMs, Process serverProc, string expectedRootDir)
+        private static bool WaitForServerReady(int port, int timeoutMs, Process serverProc, string expectedRootDir, string sessionToken)
         {
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < timeoutMs)
             {
-                HealthInfo h = ProbeHealth(port);
+                HealthInfo h = ProbeHealth(port, sessionToken);
                 if (h != null && h.IsRigPulse && !string.IsNullOrEmpty(h.RootDir) && PathsEqual(h.RootDir, expectedRootDir))
                 {
                     if (serverProc == null || h.Pid == serverProc.Id) return true;

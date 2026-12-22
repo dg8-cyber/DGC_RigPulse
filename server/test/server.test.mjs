@@ -434,11 +434,18 @@ describe('DGC_RigPulse local API security & routes', () => {
     assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
     const health = await healthRes.json();
     assert.equal(health.ok, true);
+    // Without the token, the answer says nothing about this PC
+    assert.deepEqual(Object.keys(health), ['ok', 'service', 'version']);
     assert.equal(health.service, 'dgc_rigpulse');
     assert.equal(typeof health.version, 'string');
-    assert.equal(typeof health.rootDir, 'string');
-    assert.ok(health.rootDir.length > 0);
-    assert.equal(health.port, boundPort);
+    const askWith = async (token) =>
+      (await fetch(`${baseUrl}/api/health`, { headers: { 'X-RigPulse-Token': token } })).json();
+    assert.deepEqual(await askWith('f'.repeat(64)), health);
+    const details = await askWith(sessionToken);
+    assert.ok(details.rootDir.length > 0);
+    assert.equal(details.pid, process.pid);
+    assert.equal(details.port, boundPort);
+    assert.ok('isAdmin' in details && 'busy' in details);
 
     const badClean = await fetch(`${baseUrl}/api/cleaner/clean`, {
       method: 'POST',
@@ -4238,7 +4245,7 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     assert.equal(bulkFiltered.revertible.length, 1);
 
     // 5. Invalid Defender action strictly rejected
-    const badDefAction = startDefenderAction('full-format');
+    const badDefAction = await startDefenderAction('full-format');
     assert.equal(badDefAction.ok, false);
     assert.equal(badDefAction.status, 400);
 
