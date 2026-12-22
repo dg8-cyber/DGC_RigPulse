@@ -9,6 +9,7 @@ import {
 } from './ps.mjs';
 import { getPersonalFeaturesBlock } from './account-context.mjs';
 import { makeRecordedChange } from './audit-store.mjs';
+import { startJob } from './jobs.mjs';
 
 const FILETIME_EPOCH_OFFSET = 116444736000000000n;
 const FILETIME_TICKS_PER_MS = 10000n;
@@ -2291,13 +2292,16 @@ export async function getDefenderThreatHistory() {
 const ALLOWED_DEFENDER_ACTIONS = Object.freeze({
   'quick-scan': {
     label: 'Windows Defender Quick Scan',
+    runningTitle: 'Scanning for viruses',
+    stopNote: 'Files that have not been checked yet stay unchecked. You can start a new scan at any time.',
     args: ['-Scan', '-ScanType', '1'],
-    timeoutMs: 15 * 60 * 1000,
+    cancelArgs: ['-Scan', '-Cancel'],
   },
   'update-definitions': {
     label: 'Virus Definition Update',
+    runningTitle: 'Updating the virus list',
+    stopNote: 'Windows Defender keeps using the virus list it already has.',
     args: ['-SignatureUpdate'],
-    timeoutMs: 2 * 60 * 1000,
   },
 });
 
@@ -2440,6 +2444,9 @@ export function startDefenderAction(actionId) {
     };
   }
 
+  const job = startJob({ kind: 'defender', title: def.runningTitle, stopNote: def.stopNote });
+  if (!job.ok) return job;
+
   defenderActionState = {
     running: true,
     action: cleanId,
@@ -2486,7 +2493,6 @@ export function startDefenderAction(actionId) {
   const finalize = ({ outcome, summary, exitCode }) => {
     if (settled) return;
     settled = true;
-    clearTimeout(timer);
     flushPartialLine();
     defenderActionState = {
       ...defenderActionState,
@@ -2496,22 +2502,24 @@ export function startDefenderAction(actionId) {
       summary,
       exitCode,
     };
+    job.finish();
   };
 
-  const timer = setTimeout(() => {
-    try {
-      if (child && !child.killed) {
-        child.kill();
-      }
-    } catch {
-      // ignore
+  const stopAction = () => {
+    if (child.exitCode !== null) return; // It has finished. Only its result is still being looked up.
+    defenderActionState.summary = `Stopping ${def.label}...`;
+    const endCommand = () => child.kill();
+    if (!def.cancelArgs) {
+      endCommand();
+      return;
     }
-    finalize({
-      outcome: 'error',
-      summary: `${def.label} took too long and was stopped. You can run it directly in Windows Security.`,
-      exitCode: null,
-    });
-  }, def.timeoutMs);
+    // Windows Defender itself does the scanning, so ask it to cancel. The scan command then ends by
+    // itself. It is only ended here if it has not reacted after a while.
+    const cancel = spawn(exePath, def.cancelArgs, { shell: false, windowsHide: true, stdio: 'ignore' });
+    cancel.once('error', endCommand);
+    cancel.once('close', () => setTimeout(endCommand, 10_000).unref());
+  };
+  job.signal.addEventListener('abort', stopAction, { once: true });
 
   try {
     child = spawn(exePath, def.args, {
@@ -2530,8 +2538,15 @@ export function startDefenderAction(actionId) {
     });
     child.once('close', async (code) => {
       if (settled) return;
-      clearTimeout(timer);
       flushPartialLine();
+      if (job.signal.aborted) {
+        finalize({
+          outcome: 'stopped',
+          summary: `${def.label} was stopped before it finished.`,
+          exitCode: typeof code === 'number' ? code : null,
+        });
+        return;
+      }
       let detectionsDuringScan = null;
       if (cleanId === 'quick-scan' && code === 0) {
         // Code 0 also covers threats that were found and removed, so check before saying "none found".

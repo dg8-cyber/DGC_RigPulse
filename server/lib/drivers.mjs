@@ -9,6 +9,7 @@ import {
   assertNotReparsePoint,
   ensureProtectedAdminDir,
 } from './audit-store.mjs';
+import { listJobs, startJob } from './jobs.mjs';
 import { runWinget } from './winget.mjs';
 
 const WINGET_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._+-]{1,119}$/;
@@ -249,7 +250,24 @@ export async function backupThirdPartyDrivers() {
       error: 'Exporting installed third-party drivers via pnputil requires Administrator privileges.',
     };
   }
+  if (listJobs().some((job) => job.kind === 'driver-backup')) {
+    return { ok: false, status: 409, error: 'A driver backup is already running.' };
+  }
 
+  const job = startJob({
+    kind: 'driver-backup',
+    title: 'Backing up drivers',
+    stopNote: 'The unfinished backup will be deleted. Your drivers stay as they are.',
+  });
+  if (!job.ok) return job;
+  try {
+    return await exportThirdPartyDrivers(job.signal);
+  } finally {
+    job.finish();
+  }
+}
+
+async function exportThirdPartyDrivers(signal) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const suffix = crypto.randomBytes(3).toString('hex');
   const backupRoot = await ensureProtectedAdminDir('driver-backups');
@@ -261,9 +279,9 @@ export async function backupThirdPartyDrivers() {
   const res = await runExe(
     windowsProgram('System32', 'pnputil.exe'),
     ['/export-driver', '*', backupDir],
-    { timeoutMs: 120000 }
+    { timeoutMs: null, signal }
   );
-  const exportOk = res.ok || (!res.timedOut && res.exitCode === 3010);
+  const exportOk = res.ok || (!res.stopped && res.exitCode === 3010);
   if (!exportOk) {
     const safeToRemove = await assertNotReparsePoint(backupDir).then(
       () => true,
@@ -274,8 +292,8 @@ export async function backupThirdPartyDrivers() {
     }
     return {
       ok: false,
-      error: res.timedOut
-        ? 'pnputil driver backup timed out.'
+      error: res.stopped
+        ? 'The driver backup was stopped before it finished.'
         : res.stderr || res.stdout || 'pnputil export failed.',
     };
   }
@@ -709,6 +727,30 @@ export function getActiveWingetJob() {
   return activeWingetJob ? { ...activeWingetJob } : null;
 }
 
+/**
+ * Winget handles one package at a time, so a second request is refused. There is no time limit: a big
+ * app can take an hour to download and install, and cutting an installer off can leave a broken app.
+ */
+function startWingetJob(action, packageId, { title, stopNote }) {
+  if (activeWingetJob) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Another Winget ${activeWingetJob.action} ("${activeWingetJob.packageId}") is already running.`,
+    };
+  }
+  const job = startJob({ kind: 'winget', title, stopNote });
+  if (!job.ok) return job;
+  activeWingetJob = { action, packageId, startedAt: new Date().toISOString() };
+  return {
+    ...job,
+    finish() {
+      activeWingetJob = null;
+      job.finish();
+    },
+  };
+}
+
 export async function scanWingetUpgrades() {
   const scopeArgs = await getWingetScopeArgs();
   const res = await runWinget(
@@ -750,7 +792,8 @@ export async function scanWingetUpgrades() {
   };
 }
 
-function explainWingetFailure(packageId, exitCode, rawOutput) {
+function explainWingetFailure(packageId, { exitCode, stopped }, rawOutput) {
+  if (stopped) return `Stopped before "${packageId}" was finished.`;
   const lower = String(rawOutput || '').toLowerCase();
   const unsignedCode = Number.isFinite(Number(exitCode)) ? Number(exitCode) >>> 0 : 0;
 
@@ -788,15 +831,11 @@ export async function runWingetUpgrade(packageId) {
   if (!WINGET_ID_REGEX.test(cleanId)) {
     return { ok: false, error: 'Invalid Winget package ID format.' };
   }
-  if (activeWingetJob) {
-    return {
-      ok: false,
-      status: 409,
-      error: `Another Winget ${activeWingetJob.action} ("${activeWingetJob.packageId}") is already running.`,
-    };
-  }
-
-  activeWingetJob = { action: 'upgrade', packageId: cleanId, startedAt: new Date().toISOString() };
+  const job = startWingetJob('upgrade', cleanId, {
+    title: `Updating ${cleanId}`,
+    stopNote: `"${cleanId}" may be left half updated. If it stops working, install it again.`,
+  });
+  if (!job.ok) return job;
   try {
     const res = await runWinget(
       [
@@ -812,11 +851,11 @@ export async function runWingetUpgrade(packageId) {
         '--accept-source-agreements',
         '--disable-interactivity',
       ],
-      { timeoutMs: 180000 }
+      { timeoutMs: null, signal: job.signal }
     );
 
     const output = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim();
-    const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
+    const error = res.ok ? null : explainWingetFailure(cleanId, res, output);
 
     await appendAuditEntry({
       category: 'drivers',
@@ -824,7 +863,7 @@ export async function runWingetUpgrade(packageId) {
       target: cleanId,
       summary: res.ok
         ? `Upgraded package "${cleanId}" via official Winget repository`
-        : `Attempted Winget upgrade for "${cleanId}" (exit ${res.exitCode})`,
+        : `Attempted Winget upgrade for "${cleanId}" (${res.stopped ? 'stopped before it finished' : `exit ${res.exitCode}`})`,
       status: res.ok ? 'applied' : 'failed',
       reversible: false,
       details: output.slice(-800),
@@ -838,7 +877,7 @@ export async function runWingetUpgrade(packageId) {
       output,
     };
   } finally {
-    activeWingetJob = null;
+    job.finish();
   }
 }
 
@@ -847,15 +886,11 @@ export async function runWingetInstall(packageId) {
   if (!WINGET_ID_REGEX.test(cleanId)) {
     return { ok: false, error: 'Invalid Winget package ID format.' };
   }
-  if (activeWingetJob) {
-    return {
-      ok: false,
-      status: 409,
-      error: `Another Winget ${activeWingetJob.action} ("${activeWingetJob.packageId}") is already running.`,
-    };
-  }
-
-  activeWingetJob = { action: 'install', packageId: cleanId, startedAt: new Date().toISOString() };
+  const job = startWingetJob('install', cleanId, {
+    title: `Installing ${cleanId}`,
+    stopNote: `"${cleanId}" may be left partly installed. If it does not work, install it again.`,
+  });
+  if (!job.ok) return job;
   try {
     const res = await runWinget(
       [
@@ -872,11 +907,11 @@ export async function runWingetInstall(packageId) {
         '--accept-source-agreements',
         '--disable-interactivity',
       ],
-      { timeoutMs: 240000 }
+      { timeoutMs: null, signal: job.signal }
     );
 
     const output = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim();
-    const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
+    const error = res.ok ? null : explainWingetFailure(cleanId, res, output);
 
     await appendAuditEntry({
       category: 'drivers',
@@ -884,7 +919,7 @@ export async function runWingetInstall(packageId) {
       target: cleanId,
       summary: res.ok
         ? `Installed latest "${cleanId}" via official Winget repository`
-        : `Attempted Winget install for "${cleanId}" (exit ${res.exitCode})`,
+        : `Attempted Winget install for "${cleanId}" (${res.stopped ? 'stopped before it finished' : `exit ${res.exitCode}`})`,
       status: res.ok ? 'applied' : 'failed',
       reversible: false,
       details: output.slice(-800),
@@ -898,7 +933,7 @@ export async function runWingetInstall(packageId) {
       output,
     };
   } finally {
-    activeWingetJob = null;
+    job.finish();
   }
 }
 
@@ -930,15 +965,11 @@ export async function runWingetUninstall(packageId) {
       error: `Refused: "${cleanId}" is a critical shared Windows runtime required by installed applications and cannot be uninstalled via DGC_RigPulse.`,
     };
   }
-  if (activeWingetJob) {
-    return {
-      ok: false,
-      status: 409,
-      error: `Another Winget ${activeWingetJob.action} ("${activeWingetJob.packageId}") is already running.`,
-    };
-  }
-
-  activeWingetJob = { action: 'uninstall', packageId: cleanId, startedAt: new Date().toISOString() };
+  const job = startWingetJob('uninstall', cleanId, {
+    title: `Uninstalling ${cleanId}`,
+    stopNote: `"${cleanId}" may be left partly removed. You can uninstall it again afterwards.`,
+  });
+  if (!job.ok) return job;
   try {
     const res = await runWinget(
       [
@@ -951,11 +982,11 @@ export async function runWingetUninstall(packageId) {
         '--accept-source-agreements',
         '--disable-interactivity',
       ],
-      { timeoutMs: 180000 }
+      { timeoutMs: null, signal: job.signal }
     );
 
     const output = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim();
-    const error = res.ok ? null : explainWingetFailure(cleanId, res.exitCode, output);
+    const error = res.ok ? null : explainWingetFailure(cleanId, res, output);
 
     await appendAuditEntry({
       category: 'drivers',
@@ -963,7 +994,7 @@ export async function runWingetUninstall(packageId) {
       target: cleanId,
       summary: res.ok
         ? `Uninstalled package "${cleanId}" via Winget`
-        : `Attempted Winget uninstall for "${cleanId}" (exit ${res.exitCode})`,
+        : `Attempted Winget uninstall for "${cleanId}" (${res.stopped ? 'stopped before it finished' : `exit ${res.exitCode}`})`,
       status: res.ok ? 'applied' : 'failed',
       reversible: false,
       details: output.slice(-800),
@@ -977,6 +1008,6 @@ export async function runWingetUninstall(packageId) {
       output,
     };
   } finally {
-    activeWingetJob = null;
+    job.finish();
   }
 }

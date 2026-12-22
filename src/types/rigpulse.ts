@@ -316,6 +316,16 @@ export interface RevertAllResult {
   failures: Array<{ id: string; summary: string; error: string }>;
 }
 
+export interface RunningJob {
+  id: string;
+  kind: string;
+  title: string;
+  startedAt: string;
+  /** What stopping leaves behind. Null when the job can't be stopped. */
+  stopNote: string | null;
+  stopping: boolean;
+}
+
 export interface IntegrityRunResult {
   actionId: string;
   title: string;
@@ -323,8 +333,15 @@ export interface IntegrityRunResult {
   ranAt: string;
   durationMs: number;
   exitCode: number;
-  timedOut: boolean;
-  health: 'healthy' | 'repairable' | 'repaired' | 'corrupted' | 'needs-reboot' | 'error' | 'unknown';
+  health:
+    | 'healthy'
+    | 'repairable'
+    | 'repaired'
+    | 'corrupted'
+    | 'needs-reboot'
+    | 'error'
+    | 'stopped'
+    | 'unknown';
   summary: string;
   output: string;
 }
@@ -816,6 +833,12 @@ export interface UpdaterInstallState {
   error: string | null;
 }
 
+export interface LastUpdateResult {
+  outcome: 'installed' | 'failed';
+  version: string;
+  message: string;
+}
+
 export interface UpdaterStatus {
   ok: true;
   currentVersion: string;
@@ -1015,7 +1038,7 @@ export interface DefenderActionStatus {
   label: string | null;
   startedAt: string | null;
   finishedAt: string | null;
-  outcome: 'idle' | 'running' | 'clean' | 'needs-attention' | 'error';
+  outcome: 'idle' | 'running' | 'clean' | 'needs-attention' | 'error' | 'stopped';
   summary: string | null;
   exitCode: number | null;
   outputLines: string[];

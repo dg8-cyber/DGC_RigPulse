@@ -11,6 +11,7 @@ import {
   windowsProgram,
 } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
+import { startJob } from './jobs.mjs';
 import { getWindowsOsInfo } from './optimizer.mjs';
 
 const IPV4_REGEX =
@@ -20,6 +21,7 @@ export const INTEGRITY_ACTIONS = [
   {
     id: 'dism-check',
     title: 'DISM Quick Health Check',
+    runningTitle: 'Checking Windows health',
     commandPreview: 'dism /Online /Cleanup-Image /CheckHealth',
     mode: 'read-only',
     estimatedTime: '2–5 sec',
@@ -28,11 +30,11 @@ export const INTEGRITY_ACTIONS = [
       'Instantly inspects Windows Component-Based Servicing (CBS) flags to see if corruption has already been recorded.',
     exe: 'dism.exe',
     args: ['/Online', '/Cleanup-Image', '/CheckHealth'],
-    timeoutMs: 45_000,
   },
   {
     id: 'dism-scan',
     title: 'DISM Deep Component Scan',
+    runningTitle: 'Checking Windows core files',
     commandPreview: 'dism /Online /Cleanup-Image /ScanHealth',
     mode: 'read-only',
     estimatedTime: '1–3 min',
@@ -41,11 +43,11 @@ export const INTEGRITY_ACTIONS = [
       'Performs a full read-only integrity verification of the Windows WinSxS component store without modifying system files.',
     exe: 'dism.exe',
     args: ['/Online', '/Cleanup-Image', '/ScanHealth'],
-    timeoutMs: 300_000,
   },
   {
     id: 'sfc-verify',
     title: 'SFC System File Verify (Read-Only)',
+    runningTitle: 'Checking Windows system files',
     commandPreview: 'sfc /verifyonly',
     mode: 'read-only',
     estimatedTime: '1–3 min',
@@ -54,11 +56,11 @@ export const INTEGRITY_ACTIONS = [
       'Scans all protected Windows 10/11 system files and reports any integrity violations without altering files on disk.',
     exe: 'sfc.exe',
     args: ['/verifyonly'],
-    timeoutMs: 300_000,
   },
   {
     id: 'dism-restore',
     title: 'DISM Restore Component Store',
+    runningTitle: 'Repairing the Windows image',
     commandPreview: 'dism /Online /Cleanup-Image /RestoreHealth',
     mode: 'repair',
     estimatedTime: '2–5 min',
@@ -67,11 +69,11 @@ export const INTEGRITY_ACTIONS = [
       'Downloads healthy replacement files via Windows Update to repair a damaged WinSxS component store. Run before SFC Scan & Repair.',
     exe: 'dism.exe',
     args: ['/Online', '/Cleanup-Image', '/RestoreHealth'],
-    timeoutMs: 900_000,
   },
   {
     id: 'sfc-scan',
     title: 'SFC Scan & Repair System Files',
+    runningTitle: 'Repairing Windows system files',
     commandPreview: 'sfc /scannow',
     mode: 'repair',
     estimatedTime: '2–4 min',
@@ -80,7 +82,6 @@ export const INTEGRITY_ACTIONS = [
       'Scans all protected Windows system files and automatically replaces corrupted versions using the local WinSxS component store.',
     exe: 'sfc.exe',
     args: ['/scannow'],
-    timeoutMs: 900_000,
   },
 ];
 
@@ -431,33 +432,38 @@ export function parseIntegrityResult(actionId, stdout, stderr, exitCode) {
   };
 }
 
-async function runWindowsTool(exe, args, { timeoutMs = 120_000 } = {}) {
+/**
+ * Runs DISM or SFC until it is done. A slow PC can need an hour, and cutting a repair off helps nobody,
+ * so there is no time limit. The user can end it through `signal`.
+ */
+async function runWindowsTool(exe, args, { signal }) {
   const oemCodePage = await getWindowsOemCodePage();
   try {
     const { stdout, stderr } = await execFileWithTreeTimeout(exe, args, {
-      timeoutMs,
+      timeoutMs: null,
       maxBuffer: 16 * 1024 * 1024,
       encoding: 'buffer',
+      signal,
     });
     return {
       ok: true,
       stdout: decodeWindowsBuffer(stdout, { oemCodePage }),
       stderr: decodeWindowsBuffer(stderr, { oemCodePage }),
       exitCode: 0,
-      timedOut: false,
+      stopped: false,
     };
   } catch (err) {
     const exitCode = typeof err?.code === 'number' ? err.code : 1;
-    const timedOut = Boolean(err?.timedOut || err?.killed);
-    const ok = !timedOut && (exitCode === 0 || exitCode === 3010);
+    const stopped = Boolean(err?.stopped);
+    const ok = !stopped && (exitCode === 0 || exitCode === 3010);
     return {
       ok,
       stdout: decodeWindowsBuffer(err?.stdout, { oemCodePage }),
       stderr:
         decodeWindowsBuffer(err?.stderr, { oemCodePage }) ||
-        (ok ? '' : String(err?.message || `${exe} failed`)),
+        (ok || stopped ? '' : String(err?.message || `${exe} failed`)),
       exitCode,
-      timedOut,
+      stopped,
     };
   }
 }
@@ -498,7 +504,7 @@ export async function checkPendingReboot({ timeoutMs = 8000 } = {}) {
 export async function getIntegrityOverview() {
   const [isAdmin, pendingReboot] = await Promise.all([checkIsAdmin(), checkPendingReboot()]);
   const osInfo = getWindowsOsInfo();
-  const actions = INTEGRITY_ACTIONS.map(({ exe: _exe, args: _args, timeoutMs: _t, ...meta }) => ({
+  const actions = INTEGRITY_ACTIONS.map(({ exe: _exe, args: _args, runningTitle: _r, ...meta }) => ({
     ...meta,
     lastResult: lastIntegrityResults.get(meta.id) ?? null,
   }));
@@ -539,13 +545,25 @@ export async function runIntegrityAction(actionId) {
     };
   }
 
+  let stopNote =
+    action.mode === 'repair'
+      ? 'The repair will be left unfinished. Run it again later to complete it.'
+      : 'You will not get a result. A check never changes your files, so nothing is left half done.';
+  if (action.exe === 'dism.exe') {
+    // DISM only passes the work on to Windows. After a stopped scan, the next one waited 3.5 minutes.
+    stopNote +=
+      ' Windows may go on with it in the background, so the next check or repair can take a few minutes longer.';
+  }
+  const job = startJob({ kind: 'integrity', title: action.runningTitle, stopNote });
+  if (!job.ok) return job;
+
   const startedAt = new Date().toISOString();
   const t0 = performance.now();
   activeIntegrityJob = { actionId: action.id, startedAt };
 
   try {
     const res = await runWindowsTool(windowsProgram('System32', action.exe), action.args, {
-      timeoutMs: action.timeoutMs,
+      signal: job.signal,
     });
     const durationMs = Math.round(performance.now() - t0);
     const parsed = parseIntegrityResult(action.id, res.stdout, res.stderr, res.exitCode);
@@ -557,11 +575,8 @@ export async function runIntegrityAction(actionId) {
       ranAt: new Date().toISOString(),
       durationMs,
       exitCode: res.exitCode,
-      timedOut: res.timedOut,
-      health: res.timedOut ? 'error' : parsed.health,
-      summary: res.timedOut
-        ? `${action.title} timed out after ${Math.round(action.timeoutMs / 1000)}s.`
-        : parsed.summary,
+      health: res.stopped ? 'stopped' : parsed.health,
+      summary: res.stopped ? 'Stopped before it finished.' : parsed.summary,
       output: parsed.output,
     };
 
@@ -577,7 +592,7 @@ export async function runIntegrityAction(actionId) {
         exitCode: record.exitCode,
         durationMs: record.durationMs,
       },
-      status: record.health === 'error' ? 'failed' : 'applied',
+      status: record.health === 'error' || res.stopped ? 'failed' : 'applied',
       reversible: false,
       details: record.output.slice(-600),
     });
@@ -585,6 +600,7 @@ export async function runIntegrityAction(actionId) {
     return { ok: true, result: record };
   } finally {
     activeIntegrityJob = null;
+    job.finish();
   }
 }
 

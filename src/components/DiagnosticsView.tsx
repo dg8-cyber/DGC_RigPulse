@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
-import { apiGet, apiPost } from '../lib/api';
+import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate } from '../lib/format';
 import type {
   ActiveSocketItem,
@@ -150,6 +150,8 @@ function healthLabel(health: IntegrityRunResult['health']): string {
       return 'Corruption Found';
     case 'error':
       return 'Error';
+    case 'stopped':
+      return 'Stopped';
     default:
       return 'Completed';
   }
@@ -188,7 +190,11 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
   const [runningNetActionId, setRunningNetActionId] = useState<string | null>(null);
   const [confirmNetActionId, setConfirmNetActionId] = useState<string | null>(null);
   const [copiedLog, setCopiedLog] = useState(false);
-  const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    kind: 'ok' | 'err' | 'neutral';
+    text: string;
+    fromLoading?: boolean;
+  } | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const copyEventTimerRef = useRef<number | null>(null);
   const copySocketTimerRef = useRef<number | null>(null);
@@ -264,9 +270,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         }
 
         if (errors.length > 0) {
-          setBanner({ kind: 'err', text: errors.join(' · ') });
+          setBanner({ kind: 'err', text: errors.join(' · '), fromLoading: true });
         } else {
-          setBanner((prev) => (prev?.kind === 'err' ? null : prev));
+          setBanner((prev) => (prev?.fromLoading ? null : prev));
         }
         return integritySynced;
       } finally {
@@ -371,6 +377,19 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     };
   }, [loadAll]);
 
+  const showIntegrityResult = useCallback((result: IntegrityRunResult) => {
+    setSelectedLog(result);
+    setBanner({
+      kind:
+        result.health === 'stopped'
+          ? 'neutral'
+          : ['error', 'corrupted'].includes(result.health)
+            ? 'err'
+            : 'ok',
+      text: `${INTEGRITY_COPY[result.actionId]?.title ?? result.title}: ${result.summary}`,
+    });
+  }, []);
+
   // Poll integrity status every 2.5s after each completed poll while a DISM/SFC job is running
   useEffect(() => {
     if (!runningIntegrityId) return;
@@ -401,13 +420,8 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         if (!nextRunning && !localIntegrityPostActiveRef.current) {
           keepPolling = false;
           setRunningIntegrityId(null);
-          const latest = intRes.actions
-            .map((a) => a.lastResult)
-            .filter((r): r is IntegrityRunResult => Boolean(r))
-            .sort((a, b) => Date.parse(b.ranAt) - Date.parse(a.ranAt))[0];
-          if (latest) {
-            setSelectedLog((prev) => prev ?? latest);
-          }
+          const finished = intRes.actions.find((a) => a.id === runningIntegrityId)?.lastResult;
+          if (finished) showIntegrityResult(finished);
         }
       } catch {
         // ignore transient poll errors while background tool runs
@@ -427,7 +441,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
       }
       pollController.abort();
     };
-  }, [runningIntegrityId]);
+  }, [runningIntegrityId, showIntegrityResult]);
 
   async function handleRunIntegrity(action: IntegrityActionItem) {
     if (runningIntegrityId !== null || localIntegrityPostActiveRef.current) return;
@@ -447,15 +461,16 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         { actionId: action.id }
       );
       if (!mountedRef.current) return;
-      setSelectedLog(res.result);
-      const friendlyTitle = getIntegrityCopy(action).title;
-      setBanner({
-        kind: res.result.health === 'error' || res.result.health === 'corrupted' ? 'err' : 'ok',
-        text: `${friendlyTitle}: ${res.result.summary}`,
-      });
+      showIntegrityResult(res.result);
       integritySynced = await loadAll(undefined, true);
     } catch (err) {
       if (!mountedRef.current) return;
+      if (!(err instanceof ApiRequestError)) {
+        // Only the connection was lost. The tool may still be running, so go by what the server says.
+        localIntegrityPostActiveRef.current = false;
+        integritySynced = await loadAll();
+        return;
+      }
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : `${getIntegrityCopy(action).title} failed.`,
@@ -728,7 +743,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
             'flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
             banner.kind === 'ok'
               ? 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
-              : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
+              : banner.kind === 'neutral'
+                ? 'border-border-strong bg-card text-ink'
+                : 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
           )}
         >
           <span>{banner.text}</span>
@@ -1174,7 +1191,8 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
 
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-xs text-ink-muted numeric-table">
-                    {formatDuration(selectedLog.durationMs)} · Exit {selectedLog.exitCode}
+                    {formatDuration(selectedLog.durationMs)}
+                    {selectedLog.health !== 'stopped' && ` · Exit ${selectedLog.exitCode}`}
                   </span>
                   <button
                     type="button"

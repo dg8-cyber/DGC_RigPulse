@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  Square,
   Trash2,
   UserCheck,
 } from 'lucide-react';
@@ -1162,7 +1163,9 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                     ? 'border-amber-accent/35 bg-elevated'
                     : scanStatus.outcome === 'clean'
                       ? 'border-emerald-accent/35 bg-elevated'
-                      : 'border-coral-accent/35 bg-elevated'
+                      : scanStatus.outcome === 'stopped'
+                        ? 'border-border bg-elevated'
+                        : 'border-coral-accent/35 bg-elevated'
                 )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1177,6 +1180,8 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                         size={15}
                         className="shrink-0 text-emerald-strong dark:text-emerald-accent"
                       />
+                    ) : scanStatus.outcome === 'stopped' ? (
+                      <Square size={13} className="shrink-0 text-ink-secondary" />
                     ) : (
                       <AlertTriangle size={15} className="shrink-0 text-coral-accent" />
                     )}

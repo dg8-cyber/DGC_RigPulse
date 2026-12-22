@@ -4,7 +4,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-import { checkIsAdmin } from './lib/ps.mjs';
+import { checkIsAdmin, getKnownAdminStatus } from './lib/ps.mjs';
+import { hasUnfinishedWork, listJobs, onJobsChange, startJob, stopJob } from './lib/jobs.mjs';
 import {
   buildLiveTelemetrySnapshot,
   endProcessSafely,
@@ -82,6 +83,7 @@ import {
   checkForUpdates,
   downloadAndInstallUpdate,
   getAppVersion,
+  getLastUpdateResult,
   getUpdaterStatus,
   updateUpdaterSettings,
 } from './lib/updater.mjs';
@@ -95,6 +97,15 @@ const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? raw
 const MAX_SSE_CLIENTS = 32;
 const MAX_SSE_BUFFERED_BYTES = 256 * 1024;
 const IMMUTABLE_ASSET_EXTS = new Set(['.js', '.css', '.woff2', '.woff']);
+
+// Changes that can take a while are shown as running jobs until their request has been answered.
+// Repairs, installs, backups, scans and updates register themselves.
+const LONG_CHANGES = {
+  '/api/cleaner/clean': { kind: 'clean', title: 'Cleaning up files' },
+  '/api/optimizer/presets/apply': { kind: 'preset', title: 'Applying a profile' },
+  '/api/safety/restore-point': { kind: 'restore-point', title: 'Creating a restore point' },
+  '/api/safety/revert-all': { kind: 'undo-all', title: 'Undoing your changes' },
+};
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -347,18 +358,28 @@ export function createRigPulseServer(options = {}) {
   const allowViteDevOrigin =
     process.env.RIGPULSE_PRODUCTION !== '1' &&
     (process.env.RIGPULSE_AUTO_EXIT !== '1' || process.env.RIGPULSE_DEV === '1');
+  // Grace period allows F5 refresh without shutting down the server
+  const windowClosedGraceMs = options.windowClosedGraceMs ?? 6000;
   let hadClient = false;
   let idleShutdownTimer = null;
+
+  function shutDown() {
+    server.close(() => process.exit(0));
+    server.closeIdleConnections?.();
+    setTimeout(() => process.exit(0), 500).unref();
+  }
 
   function scheduleIdleShutdown(delayMs) {
     if (!autoExit) return;
     if (idleShutdownTimer) clearTimeout(idleShutdownTimer);
     idleShutdownTimer = setTimeout(() => {
-      if (sseClients.size === 0) {
-        server.close(() => process.exit(0));
-        server.closeIdleConnections?.();
-        setTimeout(() => process.exit(0), 500).unref();
+      if (sseClients.size > 0) return;
+      if (hasUnfinishedWork()) {
+        // A repair, install or change must never be cut off half way, so look again a little later
+        scheduleIdleShutdown(windowClosedGraceMs);
+        return;
       }
+      shutDown();
     }, delayMs);
     idleShutdownTimer.unref();
   }
@@ -375,8 +396,7 @@ export function createRigPulseServer(options = {}) {
     sseClients.delete(client);
     backpressuredClients.delete(client);
     if (autoExit && hadClient && sseClients.size === 0) {
-      // Grace period allows F5 refresh without shutting down the server
-      scheduleIdleShutdown(6000);
+      scheduleIdleShutdown(windowClosedGraceMs);
     }
   }
 
@@ -419,9 +439,20 @@ export function createRigPulseServer(options = {}) {
     }
   }
 
+  function jobsFrame() {
+    return `event: jobs\ndata: ${JSON.stringify(listJobs())}\n\n`;
+  }
+
+  const stopSendingJobs = onJobsChange(() => {
+    const frame = jobsFrame();
+    for (const client of Array.from(sseClients)) {
+      writeSseFrame(client, frame);
+    }
+  });
+
   if (autoExit) {
-    // Give the desktop app window up to 30s to open and attach SSE on initial launch
-    scheduleIdleShutdown(30000);
+    // On a slow PC the window can take a while to open, so wait as long as its launch token is valid
+    scheduleIdleShutdown(BOOTSTRAP_NONCE_TTL_MS);
   }
 
   function ensureTelemetryLoops() {
@@ -581,6 +612,7 @@ export function createRigPulseServer(options = {}) {
   }
 
   const server = http.createServer(async (req, res) => {
+    let work = null;
     try {
       if (!isLocalHostHeader(req)) {
         return sendJson(res, 403, { ok: false, error: 'Invalid Host header rejected.' });
@@ -635,7 +667,7 @@ export function createRigPulseServer(options = {}) {
         const freshNonce = crypto.randomBytes(32).toString('hex');
         bootstrapNonces.set(freshNonce, now + BOOTSTRAP_NONCE_TTL_MS);
         if (autoExit && sseClients.size === 0) {
-          scheduleIdleShutdown(15000);
+          scheduleIdleShutdown(BOOTSTRAP_NONCE_TTL_MS);
         }
         return sendJson(res, 200, { ok: true, nonce: freshNonce });
       }
@@ -656,7 +688,9 @@ export function createRigPulseServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/health') {
-        const isAdmin = await checkIsAdmin();
+        // The launcher waits for this answer, so give it at once. The administrator check starts
+        // PowerShell, which can take many seconds on a slow PC. Until it is done, isAdmin is null.
+        void checkIsAdmin();
         return sendJson(res, 200, {
           ok: true,
           service: 'dgc_rigpulse',
@@ -664,7 +698,8 @@ export function createRigPulseServer(options = {}) {
           rootDir: PROJECT_ROOT,
           pid: process.pid,
           port: getActivePort(),
-          isAdmin,
+          isAdmin: getKnownAdminStatus(),
+          busy: hasUnfinishedWork(),
         });
       }
 
@@ -699,7 +734,7 @@ export function createRigPulseServer(options = {}) {
         // Send immediate snapshot
         try {
           const initial = buildLiveTelemetrySnapshot();
-          writeSseFrame(res, `event: telemetry\ndata: ${JSON.stringify(initial)}\n\n`);
+          writeSseFrame(res, `event: telemetry\ndata: ${JSON.stringify(initial)}\n\n${jobsFrame()}`);
         } catch {
           disconnectSseClient(res);
         }
@@ -709,6 +744,19 @@ export function createRigPulseServer(options = {}) {
       // All other /api/* routes require valid X-RigPulse-Token header
       if (pathname.startsWith('/api/')) {
         if (!requireAuth(req, res)) return;
+
+        // Every POST may change something, so the server stays open until it has been dealt with,
+        // even if the window closes in the meantime
+        if (method === 'POST') {
+          work = startJob(LONG_CHANGES[pathname]);
+          if (!work.ok) return sendJson(res, work.status, work);
+        }
+
+        if (method === 'POST' && pathname === '/api/jobs/stop') {
+          const body = await readJsonBody(req);
+          const result = stopJob(body.id);
+          return sendJson(res, result.ok ? 200 : result.status, result);
+        }
 
         // Profile & Telemetry
         if (method === 'GET' && pathname === '/api/profile') {
@@ -991,7 +1039,7 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'POST' && pathname === '/api/drivers/backup') {
           const result = await backupThirdPartyDrivers();
-          return sendJson(res, result.ok ? 200 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         if (method === 'GET' && pathname === '/api/drivers/windows-updates') {
@@ -1074,6 +1122,10 @@ export function createRigPulseServer(options = {}) {
           return sendJson(res, 200, status);
         }
 
+        if (method === 'GET' && pathname === '/api/updater/last-result') {
+          return sendJson(res, 200, { ok: true, result: await getLastUpdateResult() });
+        }
+
         if (method === 'POST' && pathname === '/api/updater/check') {
           const status = await checkForUpdates({ force: true });
           return sendJson(res, 200, status);
@@ -1091,12 +1143,16 @@ export function createRigPulseServer(options = {}) {
         if (method === 'POST' && pathname === '/api/updater/install') {
           const result = await downloadAndInstallUpdate({
             onShutdownRequested: () => {
-              server.close(() => process.exit(0));
-              server.closeIdleConnections?.();
-              setTimeout(() => process.exit(0), 500).unref();
+              // Let a change that is still being made finish. The update helper waits 20 seconds.
+              const giveUpAt = Date.now() + 15_000;
+              const waiting = setInterval(() => {
+                if (hasUnfinishedWork() && Date.now() < giveUpAt) return;
+                clearInterval(waiting);
+                shutDown();
+              }, 100);
             },
           });
-          return sendJson(res, result.ok ? 200 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         return sendJson(res, 404, { ok: false, error: `Unknown API route: ${pathname}` });
@@ -1122,6 +1178,8 @@ export function createRigPulseServer(options = {}) {
       } else {
         sendJson(res, 500, { ok: false, error: 'Internal server error.' });
       }
+    } finally {
+      if (work?.ok) work.finish();
     }
   });
 
@@ -1130,6 +1188,7 @@ export function createRigPulseServer(options = {}) {
 
   server.on('close', () => {
     cancelIdleShutdown();
+    stopSendingJobs();
     if (fastTimer) clearInterval(fastTimer);
     if (heavyTimer) clearInterval(heavyTimer);
     stopTelemetryWorker();
@@ -1147,4 +1206,5 @@ if (isMain) {
   server.listen(PORT, HOST, () => {
     console.log(`[DGC_RigPulse] Local studio listening on http://${HOST}:${PORT}`);
   });
+  void getLastUpdateResult(); // Adds an update that has just ended to the history
 }

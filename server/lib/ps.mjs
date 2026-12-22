@@ -350,16 +350,34 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
   });
 }
 
-export function execFileWithTreeTimeout(exe, args, { timeoutMs, maxBuffer, encoding = 'utf8', env } = {}) {
+// How long a finished program's output may stay open. Something it started, such as a newly installed
+// app, can hold on to it for hours.
+const OUTPUT_CLOSE_GRACE_MS = 2000;
+
+/**
+ * Runs a program and collects its output. `timeoutMs: null` lets it take as long as it needs, and
+ * aborting `signal` stops it together with everything it started. A stopped program is reported once it
+ * has really ended, with `stopped: true` on the error.
+ */
+export function execFileWithTreeTimeout(
+  exe,
+  args,
+  { timeoutMs, maxBuffer, encoding = 'utf8', env, signal } = {}
+) {
   const isBuffer = encoding === 'buffer';
   const emptyOut = () => (isBuffer ? Buffer.alloc(0) : '');
   return new Promise((resolve, reject) => {
     let timedOut = false;
+    let stopped = false;
     let settled = false;
+    let timer = null;
     let graceTimer = null;
+    let outputTimer = null;
 
-    const clearTimers = () => {
+    const cleanUp = () => {
       clearTimeout(timer);
+      clearTimeout(outputTimer);
+      signal?.removeEventListener('abort', stop);
       if (graceTimer) {
         clearTimeout(graceTimer);
         graceTimer = null;
@@ -388,13 +406,14 @@ export function execFileWithTreeTimeout(exe, args, { timeoutMs, maxBuffer, encod
         ...(env ? { env } : {}),
       },
       (err, stdout, stderr) => {
-        clearTimers();
+        cleanUp();
         if (settled) return;
         settled = true;
         if (err) {
           err.stdout = stdout ?? err.stdout ?? emptyOut();
           err.stderr = stderr ?? err.stderr ?? emptyOut();
           err.timedOut = timedOut;
+          err.stopped = stopped;
           reject(err);
         } else if (timedOut) {
           reject(makeTimeoutError(stdout ?? emptyOut(), stderr ?? emptyOut()));
@@ -404,9 +423,7 @@ export function execFileWithTreeTimeout(exe, args, { timeoutMs, maxBuffer, encod
       }
     );
 
-    const timer = setTimeout(() => {
-      if (settled) return;
-      timedOut = true;
+    const terminate = () => {
       try {
         child.stdin?.destroy();
       } catch {
@@ -419,21 +436,46 @@ export function execFileWithTreeTimeout(exe, args, { timeoutMs, maxBuffer, encod
           // ignore
         }
       });
+    };
+
+    const closeOutput = () => {
+      try {
+        child.stdout?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // ignore
+      }
+    };
+
+    // The program's own result counts, so don't wait for whatever else still holds its output open
+    child.once('exit', () => {
+      if (settled) return;
+      outputTimer = setTimeout(closeOutput, OUTPUT_CLOSE_GRACE_MS);
+    });
+
+    function stop() {
+      if (settled) return;
+      stopped = true;
+      terminate();
+    }
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
+
+    if (timeoutMs === null) return;
+    timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      terminate();
       if (!graceTimer && !settled) {
         graceTimer = setTimeout(() => {
           if (settled) return;
           settled = true;
-          clearTimers();
-          try {
-            child.stdout?.destroy();
-          } catch {
-            // ignore
-          }
-          try {
-            child.stderr?.destroy();
-          } catch {
-            // ignore
-          }
+          cleanUp();
+          closeOutput();
           child.unref?.();
           reject(makeTimeoutError());
         }, 700);
@@ -616,7 +658,13 @@ export async function runPowerShellJson(script, options = {}) {
 }
 
 export async function runExe(exe, args = [], options = {}) {
-  const { timeoutMs = 30000, maxBuffer = 10 * 1024 * 1024, encoding = 'utf8', env } = options;
+  const {
+    timeoutMs = 30000,
+    maxBuffer = 10 * 1024 * 1024,
+    encoding = 'utf8',
+    env,
+    signal,
+  } = options;
   const useOem = encoding === 'oem';
   const oemCodePage = useOem ? await getWindowsOemCodePage() : null;
   const decodeOutput = (val) =>
@@ -627,6 +675,7 @@ export async function runExe(exe, args = [], options = {}) {
       maxBuffer,
       encoding: useOem ? 'buffer' : 'utf8',
       env,
+      signal,
     });
     return {
       ok: true,
@@ -636,14 +685,16 @@ export async function runExe(exe, args = [], options = {}) {
     };
   } catch (err) {
     const rawStderr = decodeOutput(err?.stderr);
-    const errMsg = rawStderr.trim() ? rawStderr : (err?.message ?? `${exe} failed`).toString();
+    const errMsg =
+      rawStderr.trim() || err?.stopped ? rawStderr : (err?.message ?? `${exe} failed`).toString();
     return {
       ok: false,
       stdout: decodeOutput(err?.stdout),
       stderr: errMsg,
       exitCode: typeof err?.code === 'number' ? err.code : 1,
       code: typeof err?.code === 'string' ? err.code : undefined,
-      timedOut: Boolean(err?.timedOut || err?.killed),
+      timedOut: Boolean(err?.timedOut || (err?.killed && !err?.stopped)),
+      stopped: Boolean(err?.stopped),
     };
   }
 }
@@ -684,6 +735,11 @@ export async function checkIsAdmin() {
   } catch {
     return false;
   }
+}
+
+/** The administrator status without waiting for it: true, false, or null while it is still unknown. */
+export function getKnownAdminStatus() {
+  return cachedAdmin;
 }
 
 // PowerShell 5.1 treats ASCII ' and Unicode curly single quotes U+2018..U+201B

@@ -1,9 +1,7 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -11,9 +9,10 @@ import {
   assertNotReparsePoint,
   ensureProtectedAdminDir,
   getDataDir,
+  resolveProtectedAdminRoot,
 } from './audit-store.mjs';
+import { refuseNewWork, startJob } from './jobs.mjs';
 import {
-  buildCleanPowerShellEnv,
   checkIsAdminStrict,
   escapePsSingleQuoted,
   PS_EXE,
@@ -30,6 +29,14 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ASSET_BYTES = 150 * 1024 * 1024; // 150 MB safety cap
 const MAX_SUMS_BYTES = 1024 * 1024; // 1 MB safety cap for SHA256SUMS.txt
+const HELPER_START_TIMEOUT_MS = 60 * 1000;
+
+// These sit next to the downloaded update and carry its outcome over the restart: what was about to be
+// installed, what went wrong (only if something did), and a file that the update helper holds open
+// for as long as it is working.
+const PENDING_UPDATE_FILE = 'pending-update.json';
+const UPDATE_PROBLEM_FILE = 'update-problem.json';
+const UPDATE_LOCK_FILE = 'update-running.lock';
 
 const ALLOWED_CDN_DOWNLOAD_HOSTS = new Set([
   'objects.githubusercontent.com',
@@ -1151,7 +1158,11 @@ async function getProcessStartTicks(pid) {
   }
 }
 
-async function spawnWindowsUpdateHelper({
+/**
+ * The script that installs the update once this server has closed. Whatever happens, it then opens the
+ * app again, and it leaves a note for the app if the update was not installed.
+ */
+export function buildUpdateHelperScript({
   mode,
   artifactPath,
   expectedHash,
@@ -1159,21 +1170,17 @@ async function spawnWindowsUpdateHelper({
   appDir,
   serverPid,
   serverExecPath = process.execPath,
+  serverStartTicks = '',
   authenticodePolicy = null,
+  releasesUrl = `https://github.com/${getUpdateRepo()}/releases`,
 }) {
-  const scriptDir = stagingRoot || os.tmpdir();
-  await fs.mkdir(scriptDir, { recursive: true });
-  const scriptPath = path.join(
-    scriptDir,
-    `dgc-rigpulse-update-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.ps1`
-  );
   const safeArtifact = escapePsSingleQuoted(artifactPath);
   const safeAppDir = escapePsSingleQuoted(appDir);
-  const safeStagingRoot = escapePsSingleQuoted(scriptDir);
+  const safeStagingRoot = escapePsSingleQuoted(stagingRoot);
   const safeExpectedHash = escapePsSingleQuoted(String(expectedHash || '').toLowerCase());
   const safeServerExecPath = escapePsSingleQuoted(String(serverExecPath || ''));
-  const serverStartTicks = await getProcessStartTicks(Number(serverPid));
   const safeServerStartTicks = escapePsSingleQuoted(serverStartTicks);
+  const safeReleasesUrl = escapePsSingleQuoted(releasesUrl);
   const requireSigned = Boolean(authenticodePolicy?.requireSigned);
   const expectedThumbprint = escapePsSingleQuoted(String(authenticodePolicy?.expectedThumbprint || ''));
   const allowedSignerList = Array.from(authenticodePolicy?.allowedSigners || getAllowedAuthenticodeSigners())
@@ -1272,7 +1279,7 @@ function Test-IsTargetServerProcess($proc, [bool]$requireStartTicks) {
   }
 }
 
-for ($i = 0; $i -lt 25; $i++) {
+for ($i = 0; $i -lt 50; $i++) {
   $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
   if (-not (Test-IsTargetServerProcess $p $false)) { break }
   Start-Sleep -Milliseconds 400
@@ -1284,15 +1291,53 @@ if (Test-IsTargetServerProcess $lingering $true) {
 }
 `;
 
-  let scriptBody;
-  if (mode === 'installed') {
-    scriptBody = `
+  const startSnippet = `
 $ErrorActionPreference = 'Stop'
 $targetPid = ${Number(serverPid)}
-$installer = '${safeArtifact}'
 $expectedHash = '${safeExpectedHash}'
 $appDir = '${safeAppDir}'
+$stagingRoot = '${safeStagingRoot}'
 $launcher = Join-Path $appDir 'DGC_RigPulse.exe'
+# The app closes once this file exists, and can tell from the open file that this is still running
+$lockPath = Join-Path $stagingRoot '${UPDATE_LOCK_FILE}'
+$lock = [IO.File]::Open($lockPath, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+$step = 'check'
+$exitCode = $null
+function Save-UpdateProblem([string]$detail) {
+  try {
+    $json = [PSCustomObject]@{ step = $step; exitCode = $exitCode; detail = $detail } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $stagingRoot '${UPDATE_PROBLEM_FILE}'), $json)
+  } catch {
+    # The app still says that the update was not installed, only without the reason
+  }
+}
+`;
+
+  const reopenSnippet = `
+$lock.Dispose()
+Remove-Item -LiteralPath $lockPath, $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+$reopened = $false
+try {
+  $missing = @('DGC_RigPulse.exe', 'dist\\index.html', 'server\\index.mjs', 'runtime\\node.exe') |
+    Where-Object { -not (Test-Path -LiteralPath (Join-Path $appDir $_)) }
+  if (-not $missing) {
+    # Start-Process can't work in a folder that has square brackets in its name
+    $start = New-Object Diagnostics.ProcessStartInfo $launcher
+    $start.WorkingDirectory = $appDir
+    [void][Diagnostics.Process]::Start($start)
+    $reopened = $true
+  }
+} catch {}
+if (-not $reopened) {
+  $text = "DGC_RigPulse could not be opened again after its update. Try to open it yourself. If that does not work, download it again from:\`n\`n" + '${safeReleasesUrl}'
+  [void](New-Object -ComObject WScript.Shell).Popup($text, 0, 'DGC_RigPulse', 4096 + 48)
+}
+`;
+
+  if (mode === 'installed') {
+    return `
+${startSnippet}
+$installer = '${safeArtifact}'
 ${pidWaitSnippet}
 ${authenticodePsHelper}
 try {
@@ -1317,7 +1362,8 @@ try {
 
   $startParams = @{
     FilePath = $installer
-    ArgumentList = @('/SP-', '/SILENT', '/NORESTART', '/CLOSEAPPLICATIONS')
+    # Without its Cancel button, because the installer would not put the replaced files back
+    ArgumentList = @('/SP-', '/SILENT', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS')
     PassThru = $true
     Wait = $true
   }
@@ -1325,32 +1371,31 @@ try {
     $startParams['Verb'] = 'RunAs'
   }
 
+  $step = 'start'
   $proc = Start-Process @startParams
-  if ($proc.ExitCode -eq 0) {
-    if (Test-Path -LiteralPath $launcher) {
-      Start-Process -FilePath $launcher -WorkingDirectory $appDir
-    }
+  $step = 'install'
+  $exitCode = $proc.ExitCode
+  if ($exitCode -ne 0) {
+    throw "The installer ended with exit code $exitCode."
   }
+} catch {
+  Save-UpdateProblem $_.Exception.Message
 } finally {
   if (Test-Path -LiteralPath $installer) {
     Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
   }
-  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 }
+${reopenSnippet}
 `;
-  } else {
-    // Portable mode: replace app payload atomically while strictly preserving portable.txt and .\data
-    scriptBody = `
-$ErrorActionPreference = 'Stop'
-$targetPid = ${Number(serverPid)}
+  }
+
+  // Portable mode: replace app payload atomically while strictly preserving portable.txt and .\data
+  return `
+${startSnippet}
 $zipFile = '${safeArtifact}'
-$expectedHash = '${safeExpectedHash}'
-$appDir = '${safeAppDir}'
-$stagingRoot = '${safeStagingRoot}'
 $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
 $stageDir = Join-Path $stagingRoot ('dgc-rigpulse-stage-' + [Guid]::NewGuid().ToString('N'))
 $backupDir = Join-Path $appDir ('.update-backup-' + $stamp + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
-$launcher = Join-Path $appDir 'DGC_RigPulse.exe'
 ${pidWaitSnippet}
 ${authenticodePsHelper}
 $movedItems = @()
@@ -1378,6 +1423,7 @@ try {
     if (-not $expectedHash -or $actualHash -ne $expectedHash) {
       throw "Portable update archive SHA-256 verification failed right before extraction."
     }
+    $step = 'unpack'
     $zipStream.Position = 0
     $archive = New-Object System.IO.Compression.ZipArchive($zipStream, [System.IO.Compression.ZipArchiveMode]::Read, $false)
     foreach ($entry in $archive.Entries) {
@@ -1430,6 +1476,7 @@ try {
     if ($null -ne $zipStream) { $zipStream.Dispose() }
   }
 
+  $step = 'check'
   foreach ($reqRel in @('dist\\index.html', 'server\\index.mjs', 'runtime\\node.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $stageDir $reqRel))) {
       throw "Invalid portable update archive: missing $reqRel"
@@ -1448,6 +1495,7 @@ try {
     throw "Bundled runtime\\node.exe Authenticode verification failed: $($nodeSig.Status)"
   }
 
+  $step = 'copy'
   New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
   foreach ($dirName in @('dist', 'server', 'runtime')) {
@@ -1487,6 +1535,7 @@ try {
 
   $updateSucceeded = $true
 } catch {
+  $detail = $_.Exception.Message
   foreach ($newItem in $createdItems) {
     $dstNew = Join-Path $appDir $newItem
     if (Test-Path -LiteralPath $dstNew) {
@@ -1503,7 +1552,7 @@ try {
       Move-Item -LiteralPath $bakItem -Destination $dstItem -Force -ErrorAction SilentlyContinue
     }
   }
-  throw
+  Save-UpdateProblem $detail
 } finally {
   if (Test-Path -LiteralPath $stageDir) {
     Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1520,42 +1569,70 @@ try {
       Remove-Item -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue
     }
   }
-  if ($updateSucceeded -and (Test-Path -LiteralPath $launcher)) {
-    Start-Process -FilePath $launcher -WorkingDirectory $appDir
-  }
-  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 }
+${reopenSnippet}
 `;
+}
+
+async function spawnWindowsUpdateHelper(options) {
+  const { stagingRoot, serverPid } = options;
+  const scriptPath = path.join(
+    stagingRoot,
+    `dgc-rigpulse-update-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.ps1`
+  );
+  const serverStartTicks = await getProcessStartTicks(Number(serverPid));
+  const script = buildUpdateHelperScript({ ...options, serverStartTicks });
+  await fs.writeFile(scriptPath, '\uFEFF' + script, { encoding: 'utf8', flag: 'wx' });
+  try {
+    await startUpdateHelper(scriptPath, stagingRoot);
+  } catch (err) {
+    await fs.unlink(scriptPath).catch(() => {});
+    throw err;
   }
+}
 
-  await fs.writeFile(scriptPath, '\uFEFF' + scriptBody, { encoding: 'utf8', flag: 'wx' });
+/**
+ * Starts the update helper and resolves once it is really at work. Windows can refuse to run it, and
+ * then the app must not close, because nothing would open it again.
+ *
+ * A PowerShell in between starts it, so that it is still there after this server has closed: Node takes
+ * its own child processes along. The `detached` option of Node does not help, because PowerShell then
+ * ends at once without running anything (https://github.com/nodejs/node/issues/51018).
+ */
+async function startUpdateHelper(scriptPath, stagingRoot) {
+  const lockPath = path.join(stagingRoot, UPDATE_LOCK_FILE);
+  await fs.rm(lockPath, { force: true });
+  await fs.rm(path.join(stagingRoot, UPDATE_PROBLEM_FILE), { force: true });
 
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    const child = spawn(
-      PS_EXE,
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-      {
-        cwd: scriptDir,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        env: buildCleanPowerShellEnv(),
-      }
-    );
-    child.once('error', async (err) => {
-      if (settled) return;
-      settled = true;
-      await fs.unlink(scriptPath).catch(() => {});
-      reject(err);
-    });
-    child.once('spawn', () => {
-      if (settled) return;
-      settled = true;
-      child.unref();
-      resolve();
-    });
-  });
+  const helperArgs = `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${scriptPath}"`;
+  const started = await runPowerShell(
+    `
+    $ErrorActionPreference = 'Stop'
+    $helper = New-Object Diagnostics.ProcessStartInfo '${escapePsSingleQuoted(PS_EXE)}', '${escapePsSingleQuoted(helperArgs)}'
+    $helper.WorkingDirectory = '${escapePsSingleQuoted(stagingRoot)}'
+    $helper.WindowStyle = 'Hidden'
+    [Diagnostics.Process]::Start($helper).Id
+    `,
+    { timeoutMs: HELPER_START_TIMEOUT_MS }
+  );
+  const helperPid = Number.parseInt(started.stdout, 10);
+  const giveUpAt = Date.now() + HELPER_START_TIMEOUT_MS;
+  while (isProcessRunning(helperPid) && Date.now() < giveUpAt) {
+    if (fsSync.existsSync(lockPath)) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (isProcessRunning(helperPid)) process.kill(helperPid);
+  throw new Error(
+    'Windows did not start the update, so nothing was changed. A security setting on this PC may block it. You can download the update from GitHub Releases instead.'
+  );
+}
+
+function isProcessRunning(pid) {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
 }
 
 export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
@@ -1576,6 +1653,9 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     };
   }
 
+  const job = startJob({ kind: 'update', title: 'Updating DGC_RigPulse', exclusive: true });
+  if (!job.ok) return job;
+
   // Acquire synchronous lock before the first await so concurrent requests cannot race
   installInFlight = true;
   let targetVersion = null;
@@ -1593,6 +1673,8 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
   }
 
   try {
+    // Reads and clears the files of an earlier update, so they can't be mixed up with this one's
+    await getLastUpdateResult();
     const isElevated = await checkIsAdminStrict();
     if (installMode === 'installed' && !isElevated) {
       return {
@@ -1740,18 +1822,32 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       }
     }
 
-    // 4. Spawn detached Windows updater script before recording audit & requesting exit
+    // 4. Hand over to the detached update helper, which needs this server to close
     installState = {
       ...installState,
       phase: 'installing',
       progressPct: 100,
-      message:
-        installMode === 'installed'
-          ? `Verified! Launching DGC_RigPulse v${latest.latestVersion} installer...`
-          : `Verified! Applying portable update to v${latest.latestVersion} and restarting...`,
+      message: `Verified. DGC_RigPulse now closes to install version ${latest.latestVersion} and then opens again in a new window. You can close this one.`,
     };
 
+    const pendingPath = path.join(updatesDir, PENDING_UPDATE_FILE);
     try {
+      await assertNotReparsePoint(pendingPath);
+      await fs.writeFile(
+        pendingPath,
+        JSON.stringify({
+          appDir: PROJECT_ROOT,
+          mode: installMode,
+          from: latest.currentVersion,
+          to: latest.latestVersion,
+          asset: chosenAsset.name,
+          sha256: actualHash,
+          authenticodeStatus: authenticodeOutcome.status,
+          authenticodeSigner: authenticodeOutcome.signer,
+          note: authenticodeOutcome.note,
+        }),
+        { flush: true }
+      );
       await spawnWindowsUpdateHelper({
         mode: installMode,
         artifactPath,
@@ -1767,31 +1863,12 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       });
     } catch (spawnErr) {
       await fs.unlink(artifactPath).catch(() => {});
+      await fs.unlink(pendingPath).catch(() => {});
       throw spawnErr;
     }
 
-    // 5. Audit log only after helper spawn succeeds (best-effort so errors cannot block shutdown)
-    try {
-      await appendAuditEntry({
-        category: 'updater',
-        action: 'app_update',
-        target: chosenAsset.name,
-        summary: `Verified & launched DGC_RigPulse v${latest.latestVersion} update (${installMode})`,
-        before: { version: latest.currentVersion },
-        after: {
-          version: latest.latestVersion,
-          sha256: actualHash,
-          authenticodeStatus: authenticodeOutcome.status,
-          authenticodeSigner: authenticodeOutcome.signer,
-        },
-        reversible: false,
-        status: 'applied',
-        details: `SHA-256 verified against GitHub Releases SHA256SUMS.txt. ${authenticodeOutcome.note}`,
-      });
-    } catch {
-      // Do not skip shutdown after the detached update helper has already launched
-    }
-
+    // 5. The helper is waiting for this server to close. The next start records how the update went.
+    refuseNewWork();
     stopTelemetryWorker();
     if (typeof onShutdownRequested === 'function') {
       setTimeout(() => onShutdownRequested(), 1200).unref();
@@ -1821,5 +1898,99 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     return { ok: false, error: errMsg, installState };
   } finally {
     installInFlight = false;
+    job.finish();
   }
+}
+
+let lastUpdateResult = null;
+
+/**
+ * How the most recent update ended, or null when none was started since the last time this was asked.
+ * The first call after a start looks it up and adds it to the history.
+ */
+export function getLastUpdateResult() {
+  lastUpdateResult ??= readLastUpdateResult(PROJECT_ROOT, getAppVersion()).catch(() => null);
+  return lastUpdateResult;
+}
+
+async function readJsonIfPresent(filePath) {
+  await assertNotReparsePoint(filePath);
+  try {
+    return JSON.parse(await fs.readFile(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** The installer doesn't put replaced files back when it fails or is stopped while it is copying. */
+function hasMixedFiles(problem) {
+  return problem?.exitCode === 4 || problem?.exitCode === 5;
+}
+
+function describeUpdateProblem(problem) {
+  const { step, exitCode } = problem ?? {};
+  if (step === 'check') return 'The downloaded files could not be verified.';
+  if (step === 'unpack') return 'The downloaded files could not be unpacked. The drive may be full.';
+  if (step === 'copy') return 'The new files could not be put in place, so the old ones were put back.';
+  if (step === 'start') return 'Windows did not start the installer. Security software may have blocked it.';
+  // Exit codes of the installer: https://jrsoftware.org/ishelp/topic_setupexitcodes.htm
+  if (exitCode === 2) return 'The installer was cancelled.';
+  if (hasMixedFiles(problem)) return 'The installer stopped part way, so old and new files may be mixed.';
+  if (exitCode === 8) return 'Windows has to restart first. Restart your PC, then update again.';
+  if (step === 'install') return `The installer stopped with an error (code ${Number(exitCode)}).`;
+  return 'It was cut short, for example because the PC was switched off.';
+}
+
+export async function readLastUpdateResult(appDir, currentVersion) {
+  // An elevated update keeps its files in the protected folder, any other one in the data folder
+  for (const root of [resolveProtectedAdminRoot(), getDataDir()]) {
+    const dir = path.join(root, 'updates');
+    const pendingPath = path.join(dir, PENDING_UPDATE_FILE);
+    if (!fsSync.existsSync(pendingPath)) continue;
+    await assertNotReparsePoint(root);
+    await assertNotReparsePoint(dir);
+
+    const pending = await readJsonIfPresent(pendingPath);
+    if (!parseSemver(pending?.from) || !parseSemver(pending?.to)) continue;
+    // It may belong to another copy of the app on this PC
+    if (String(pending.appDir).toLowerCase() !== appDir.toLowerCase()) continue;
+    // While the update helper is still at work it holds this file open, so it can't be deleted
+    const helperIsDone = await fs.rm(path.join(dir, UPDATE_LOCK_FILE), { force: true }).then(
+      () => true,
+      () => false
+    );
+    if (!helperIsDone) continue;
+
+    const problemPath = path.join(dir, UPDATE_PROBLEM_FILE);
+    const problem = await readJsonIfPresent(problemPath);
+    const installed = !problem && compareSemver(currentVersion, pending.to) >= 0;
+    const message = installed
+      ? `DGC_RigPulse was updated from version ${pending.from} to version ${currentVersion}.`
+      : `The update to version ${pending.to} did not finish. ${describeUpdateProblem(problem)} ` +
+        (hasMixedFiles(problem)
+          ? `Download version ${pending.to} from GitHub Releases and install it again.`
+          : `You are using version ${currentVersion}.`);
+    await appendAuditEntry({
+      category: 'updater',
+      action: 'app_update',
+      target: pending.asset,
+      summary: message,
+      before: { version: pending.from },
+      after: {
+        version: currentVersion,
+        sha256: pending.sha256,
+        authenticodeStatus: pending.authenticodeStatus,
+        authenticodeSigner: pending.authenticodeSigner,
+      },
+      reversible: false,
+      status: installed ? 'applied' : 'failed',
+      details: installed
+        ? `SHA-256 verified against GitHub Releases SHA256SUMS.txt. ${pending.note}`
+        : problem?.detail,
+    }).catch(() => {});
+    await fs.rm(problemPath, { force: true }).catch(() => {});
+    await fs.rm(pendingPath, { force: true }).catch(() => {});
+    return { outcome: installed ? 'installed' : 'failed', version: pending.to, message };
+  }
+  return null;
 }

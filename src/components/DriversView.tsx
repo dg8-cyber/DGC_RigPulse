@@ -18,6 +18,7 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
+import { useJobs } from '../lib/useJobs';
 import type {
   DriverInventoryResult,
   WindowsUpdateDriver,
@@ -106,6 +107,8 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   const wingetPostRef = useRef(false);
   const openWinUpdateRef = useRef(false);
   const isWingetBusy = upgradingId !== null || remoteWingetJob !== null;
+  // Also true when the backup was started before this screen or window was opened
+  const isBackingUp = useJobs().some((job) => job.kind === 'driver-backup') || backingUp;
 
   const clearWingetStatusPoll = useCallback(() => {
     if (wingetStatusPollRef.current !== null) {
@@ -182,7 +185,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
   }, [loadInventory, syncWingetJobStatus, clearWingetStatusPoll]);
 
   async function handleBackupDrivers() {
-    if (backingUp || backupPostRef.current || !isAdmin) return;
+    if (isBackingUp || backupPostRef.current || !isAdmin) return;
     backupPostRef.current = true;
     setBackingUp(true);
     setBanner(null);
@@ -388,7 +391,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
           <div className="flex flex-wrap gap-2 lg:flex-nowrap">
             <button
               type="button"
-              disabled={backingUp || !isAdmin}
+              disabled={isBackingUp || !isAdmin}
               title={
                 isAdmin
                   ? 'Save a backup copy of your hardware drivers'
@@ -398,7 +401,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
               className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-45"
             >
               <Archive size={14} />
-              {backingUp ? 'Backing up...' : 'Backup Drivers'}
+              {isBackingUp ? 'Backing up...' : 'Backup Drivers'}
             </button>
             <button
               type="button"

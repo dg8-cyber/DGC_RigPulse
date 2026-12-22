@@ -2020,7 +2020,7 @@ export async function createRestorePoint(description = 'DGC_RigPulse Safety Chec
       warning = ($warnMessages | Out-String).Trim()
     } | ConvertTo-Json -Compress
     `,
-    { timeoutMs: 45000 }
+    { timeoutMs: 15 * 60 * 1000 } // It can take minutes on a slow drive
   );
 
   if (!res.ok || !res.data) {

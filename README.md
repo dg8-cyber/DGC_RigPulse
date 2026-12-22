@@ -92,7 +92,7 @@ npm.cmd run build:release
 Double-click **`DGC_RigPulse.exe`** inside the `DGC_RigPulse` folder:
 - Triggers UAC for the local backend daemon so HKLM tweaks, machine-wide startup items, `pnputil` driver backups, Windows Update cache cleanup, and System Restore Points are unlocked.
 - Opens a de-elevated, maximized app window (Chrome, Edge, or Brave `--app` mode) with a lightweight isolated profile and zero flashing console window.
-- Automatically shuts down the local backend and telemetry worker 6 seconds after you close the window.
+- Automatically shuts down the local backend and telemetry worker 6 seconds after you close the window. A repair, install, or other job that is still running is finished first.
 
 ### Run in Browser / Dev Mode
 

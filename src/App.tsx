@@ -1,8 +1,17 @@
 import { Component, type ReactNode, Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import { setAccount, usePersonalOffReason } from './lib/account';
 import { ApiRequestError, apiGet } from './lib/api';
+import { cn } from './lib/cn';
 import { startTelemetryStream } from './lib/useTelemetry';
-import type { AccountStatus, NavSection, SystemProfile, UpdaterStatus } from './types/rigpulse';
+import type {
+  AccountStatus,
+  LastUpdateResult,
+  NavSection,
+  SystemProfile,
+  UpdaterStatus,
+} from './types/rigpulse';
+import { RunningJobs } from './components/RunningJobs';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 
@@ -98,6 +107,7 @@ export function App() {
   const [fullscreen, setFullscreen] = useState(false);
   const [updater, setUpdater] = useState<UpdaterStatus | null>(null);
   const personalOff = usePersonalOffReason() !== null;
+  const [lastUpdate, setLastUpdate] = useState<LastUpdateResult | null>(null);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -167,6 +177,13 @@ export function App() {
             .catch(() => {
               // Offline or disabled — fail silently
             });
+          apiGet<{ ok: true; result: LastUpdateResult | null }>('/api/updater/last-result', signal)
+            .then((res) => {
+              if (!cancelled && !signal.aborted) setLastUpdate(res.result);
+            })
+            .catch(() => {
+              // The history says it as well
+            });
         })
         .catch((err) => {
           if (cancelled || signal.aborted) return;
@@ -219,6 +236,37 @@ export function App() {
             </div>
           )}
 
+          {lastUpdate && (
+            <div
+              role={lastUpdate.outcome === 'failed' ? 'alert' : 'status'}
+              className={cn(
+                'mb-5 flex items-start gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
+                lastUpdate.outcome === 'failed'
+                  ? 'border-coral-accent/30 bg-coral-accent/10 text-coral-accent'
+                  : 'border-emerald-accent/30 bg-emerald-accent/10 text-emerald-strong dark:text-emerald-accent'
+              )}
+            >
+              <span className="min-w-0 flex-1">{lastUpdate.message}</span>
+              {lastUpdate.outcome === 'failed' && section !== 'safety' && (
+                <button
+                  type="button"
+                  onClick={() => setSection('safety')}
+                  className="shrink-0 text-current underline underline-offset-2 transition-opacity hover:opacity-80"
+                >
+                  Try again
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss message"
+                onClick={() => setLastUpdate(null)}
+                className="shrink-0 rounded-md p-0.5 text-current opacity-70 transition-opacity hover:opacity-100"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          )}
+
           {section === 'overview' ? (
             <ViewErrorBoundary resetKey={section}>
               <OverviewView
@@ -245,6 +293,7 @@ export function App() {
               </Suspense>
             </ViewErrorBoundary>
           )}
+          <RunningJobs />
         </div>
       </main>
     </div>

@@ -118,6 +118,12 @@ namespace DGC_RigPulseLauncher
                             IsValidHexToken(savedState.Token))
                         {
                             HealthInfo probe = ProbeHealth(savedState.Port);
+                            // A PC that is hard at work can be slow to answer. Don't start a second server because of that.
+                            for (int i = 0; i < 5 && probe == null && IsVerifiedNodeProcess(savedState.Pid, nodeExe, savedState.Port, false); i++)
+                            {
+                                Thread.Sleep(200);
+                                probe = ProbeHealth(savedState.Port);
+                            }
                             if (probe != null &&
                                 probe.IsRigPulse &&
                                 probe.Pid == savedState.Pid &&
@@ -131,7 +137,8 @@ namespace DGC_RigPulseLauncher
                             }
                         }
 
-                        // 2. Replace running DGC_RigPulse server if non-admin, version-mismatched, missing token, or older than server/dist assets
+                        // 2. Replace running DGC_RigPulse server if non-admin, version-mismatched, missing token, or older than server/dist assets,
+                        //    unless it is busy: stopping it would cut off a repair or an install
                         if (health != null && health.IsRigPulse && health.Pid > 0)
                         {
                             DateTime newestAssetUtc = GetNewestAssetWriteTimeUtc(rootDir);
@@ -142,7 +149,7 @@ namespace DGC_RigPulseLauncher
                             bool staleServer = versionMismatch || IsProcessOlderThanUtc(health.Pid, newestAssetUtc);
                             bool missingToken = string.IsNullOrEmpty(sessionToken);
 
-                            if (!health.IsAdmin || staleServer || missingToken)
+                            if (!health.IsBusy && (!health.IsAdmin || staleServer || missingToken))
                             {
                                 TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, false);
                                 Thread.Sleep(400);
@@ -157,6 +164,16 @@ namespace DGC_RigPulseLauncher
                             {
                                 // Mint a fresh single-use bootstrap nonce from the running server so the live bearer token never appears on browser CommandLine
                                 bootstrapNonce = RequestBootstrapNonce(selectedPort, sessionToken);
+                                if (string.IsNullOrEmpty(bootstrapNonce) && health.IsBusy)
+                                {
+                                    MessageBox.Show(
+                                        "DGC_RigPulse is still finishing a job in the background. Please try again in a moment.",
+                                        "DGC_RigPulse",
+                                        MessageBoxButtons.OK,
+                                        MessageBoxIcon.Information
+                                    );
+                                    return;
+                                }
                                 if (string.IsNullOrEmpty(bootstrapNonce))
                                 {
                                     TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, launcherElevated);
@@ -261,7 +278,7 @@ namespace DGC_RigPulseLauncher
                                 psi.EnvironmentVariables["WINDIR"] = windowsDir;
                             }
                             psi.EnvironmentVariables["RIGPULSE_PORT"] = selectedPort.ToString();
-                            // Server auto-exits 6s after the last DGC_RigPulse window closes
+                            // Server auto-exits 6s after the last DGC_RigPulse window closes, or once its last job is done
                             psi.EnvironmentVariables["RIGPULSE_AUTO_EXIT"] = "1";
                             psi.EnvironmentVariables["RIGPULSE_PRODUCTION"] = "1";
                             psi.EnvironmentVariables["RIGPULSE_STRICT_AUTH"] = "1";
@@ -269,7 +286,7 @@ namespace DGC_RigPulseLauncher
                             psi.EnvironmentVariables["RIGPULSE_BOOTSTRAP_NONCE"] = bootstrapNonce;
 
                             Process serverProc = Process.Start(psi);
-                            bool ready = WaitForServerReady(selectedPort, 8000, serverProc, rootDir);
+                            bool ready = WaitForServerReady(selectedPort, 30000, serverProc, rootDir);
                             if (!ready)
                             {
                                 if (serverProc != null)
@@ -290,7 +307,7 @@ namespace DGC_RigPulseLauncher
                                 }
 
                                 MessageBox.Show(
-                                    "DGC_RigPulse backend did not respond on http://127.0.0.1:" + selectedPort + " within 8 seconds.",
+                                    "DGC_RigPulse could not start. Your PC may be busy, so wait a minute and try again.\nIf it keeps happening, restart your PC.",
                                     "DGC_RigPulse",
                                     MessageBoxButtons.OK,
                                     MessageBoxIcon.Error
@@ -691,6 +708,7 @@ namespace DGC_RigPulseLauncher
         {
             public bool IsRigPulse;
             public bool IsAdmin;
+            public bool IsBusy;
             public int Pid;
             public string Version;
             public string RootDir;
@@ -806,13 +824,16 @@ namespace DGC_RigPulseLauncher
                     int pid = 0;
                     Match m = Regex.Match(body, "\"pid\"\\s*:\\s*(\\d+)");
                     if (m.Success) int.TryParse(m.Groups[1].Value, out pid);
-                    bool isAdmin = Regex.IsMatch(body, "\"isAdmin\"\\s*:\\s*true");
+                    // The server answers before it knows whether it is elevated, so ask Windows
+                    bool isAdmin = IsProcessElevated(pid);
+                    bool isBusy = Regex.IsMatch(body, "\"busy\"\\s*:\\s*true");
                     string version = ExtractJsonString(body, "version");
                     string rootDir = ExtractJsonString(body, "rootDir");
                     return new HealthInfo
                     {
                         IsRigPulse = true,
                         IsAdmin = isAdmin,
+                        IsBusy = isBusy,
                         Pid = pid,
                         Version = version,
                         RootDir = rootDir

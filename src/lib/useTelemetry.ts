@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { ApiRequestError, apiGet, getSessionToken, resetSessionToken } from './api';
-import type { TelemetrySnapshot } from '../types/rigpulse';
+import { setRunningJobs } from './useJobs';
+import type { RunningJob, TelemetrySnapshot } from '../types/rigpulse';
 
 const HISTORY_LIMIT = 28;
 const INITIAL_RETRY_MS = 1500;
@@ -215,9 +216,19 @@ async function openStream(generation: number) {
       }
     });
 
+    es.addEventListener('jobs', (evt) => {
+      if (generation !== connectGeneration || refCount <= 0) return;
+      try {
+        setRunningJobs(JSON.parse((evt as MessageEvent).data) as RunningJob[]);
+      } catch {
+        // ignore malformed event
+      }
+    });
+
     es.onerror = () => {
       if (generation !== connectGeneration || refCount <= 0) return;
       setState({ connected: false });
+      setRunningJobs([]); // The server sends the list again after reconnecting
       if (es.readyState === EventSource.CLOSED) {
         es.close();
         if (activeSource === es) activeSource = null;
