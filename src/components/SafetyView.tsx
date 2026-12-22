@@ -12,6 +12,7 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
+import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
@@ -23,6 +24,7 @@ import type {
   RevertResult,
   UpdaterStatus,
 } from '../types/rigpulse';
+import { PersonalOffNote } from './AccountNotice';
 
 interface SafetyViewProps {
   isAdmin: boolean;
@@ -37,6 +39,7 @@ const SECURITY_INDIVIDUAL_REVERT_ACTIONS = new Set([
 ]);
 
 export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProps) {
+  const personalOffReason = usePersonalOffReason();
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [visibleCount, setVisibleCount] = useState(AUDIT_PAGE_SIZE);
   const [dataDir, setDataDir] = useState<string>('%LOCALAPPDATA%\\DGC_RigPulse');
@@ -631,9 +634,10 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
 
           {isAdmin ? (
             <p className="mt-3 text-xs leading-relaxed text-ink-secondary">
-              Running with Administrator permissions. All features are unlocked, including
-              system-wide optimizations, Windows file repairs, antivirus exclusion cleanup, driver
-              backups, and Restore Points.
+              Running with Administrator permissions.{' '}
+              {personalOffReason
+                ? `Features for the whole PC are unlocked. Features that belong to one person are turned off ${personalOffReason}.`
+                : 'All features are unlocked, including system-wide optimizations, Windows file repairs, antivirus exclusion cleanup, driver backups, and Restore Points.'}
             </p>
           ) : (
             <div className="mt-3 space-y-2 text-xs leading-relaxed text-ink-secondary">
@@ -935,6 +939,11 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
           </div>
         </div>
       </section>
+
+      <PersonalOffNote>
+        Undoing a personal setting below changes it for the Windows account that DGC_RigPulse is
+        running as.
+      </PersonalOffNote>
 
       {/* Audit & Rollback Log */}
       <section className="surface-card-crafted overflow-hidden rounded-[20px]">

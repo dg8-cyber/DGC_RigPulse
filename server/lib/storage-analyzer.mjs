@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
 import { runPowerShellJson } from './ps.mjs';
+import { getPersonalFeaturesBlock } from './account-context.mjs';
 import {
   resolveSafeLocalAppData,
   resolveSafeSystemRoot,
@@ -179,6 +180,8 @@ async function detectWslVhdxHogs(localAppData) {
 }
 
 export async function getStorageOverview() {
+  // These folders belong to the account this service runs as, so leave them out if that is someone else
+  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
   const homeDir = os.homedir();
   const localAppData = resolveSafeLocalAppData();
   const systemRoot = resolveSafeSystemRoot();
@@ -244,7 +247,7 @@ export async function getStorageOverview() {
     },
     { id: 'programdata', label: 'ProgramData', path: path.join(systemDriveRoot, 'ProgramData'), category: 'system' },
     { id: 'windows-old', label: 'Windows.old', path: path.join(systemDriveRoot, 'Windows.old'), category: 'system' },
-  ];
+  ].filter((s) => !personalBlocked || s.category !== 'user');
 
   const systemFileMeta = {
     'hiberfil.sys': {
@@ -272,7 +275,7 @@ export async function getStorageOverview() {
         return st && st.isDirectory() ? item : null;
       })
     ),
-    detectWslVhdxHogs(localAppData),
+    personalBlocked ? [] : detectWslVhdxHogs(localAppData),
   ]);
 
   const rawDrives =

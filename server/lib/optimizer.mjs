@@ -11,6 +11,11 @@ import {
   runPowerShellJson,
 } from './ps.mjs';
 import {
+  getPersonalFeaturesBlock,
+  getPersonalUndoBlock,
+  getServiceAccountSid,
+} from './account-context.mjs';
+import {
   appendAuditEntry,
   assertNotReparsePoint,
   describeSaveFailure,
@@ -459,6 +464,11 @@ export const CURATED_TWEAKS = [
   },
 ];
 
+/** Stored per person, so it belongs to whichever Windows account this service runs as. */
+function isPersonalTweak(tweak) {
+  return tweak.registryPath.startsWith('HKCU:');
+}
+
 export function parsePowerCfgList(stdout) {
   const plans = [];
   const lines = String(stdout || '').split(/\r?\n/);
@@ -876,6 +886,7 @@ export function enrichStartupItem(rawItem, env = process.env) {
 }
 
 export async function getStartupItems() {
+  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
   const script = `
     function Resolve-StartupPath([string]$cmd) {
       if ([string]::IsNullOrWhiteSpace($cmd)) { return $null }
@@ -987,7 +998,7 @@ export async function getStartupItems() {
     }
 
     $all = @()
-    $all += Read-RunScope 'HKCU' 'Run' 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'
+    ${personalBlocked ? '' : `$all += Read-RunScope 'HKCU' 'Run' 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'`}
     $all += Read-RunScope 'HKLM' 'Run' 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'
     $all += Read-RunScope 'HKLM' 'Run32' 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run' 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32'
     $all | ConvertTo-Json -Depth 3 -Compress
@@ -1121,6 +1132,12 @@ export async function toggleStartupItem(
         error: 'Machine-wide (HKLM) startup entries require running DGC_RigPulse as Administrator.',
       };
     }
+    let accountSid = null;
+    if (normalizedScope === 'HKCU' && !skipAudit) {
+      const blocked = await getPersonalFeaturesBlock();
+      if (blocked) return blocked;
+      accountSid = await getServiceAccountSid();
+    }
 
     const targetEnabled = Boolean(enabled);
 
@@ -1216,6 +1233,7 @@ export async function toggleStartupItem(
           enabled: before.enabled,
           hadApprovedValue: before.hadApprovedValue,
           previousBytes: before.previousBytes,
+          ...(accountSid ? { accountSid } : {}),
         },
         after: {
           scope: normalizedScope,
@@ -1302,8 +1320,10 @@ export function evaluateTweakRegistryState(tweak, primaryDetected, companionDete
 export async function getTweaksStatus() {
   const isAdmin = await checkIsAdmin();
   const osInfo = getWindowsOsInfo();
+  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
+  const visibleTweaks = CURATED_TWEAKS.filter((t) => !personalBlocked || !isPersonalTweak(t));
   const querySpecs = [];
-  for (const t of CURATED_TWEAKS) {
+  for (const t of visibleTweaks) {
     querySpecs.push({ id: t.id, path: t.registryPath, name: t.valueName });
     if (Array.isArray(t.companionValues)) {
       t.companionValues.forEach((c, idx) => {
@@ -1357,7 +1377,7 @@ export async function getTweaksStatus() {
   const rawList = res.data ? (Array.isArray(res.data) ? res.data : [res.data]) : [];
   const byId = new Map(rawList.map((r) => [r.id, r]));
 
-  const tweaks = CURATED_TWEAKS.map((t) => {
+  const tweaks = visibleTweaks.map((t) => {
     const evaluated = evaluateTweakRegistryState(t, byId.get(t.id), byId, { isAdmin });
     const compat = evaluateTweakCompatibility(t, osInfo.build);
     return {
@@ -1571,6 +1591,12 @@ export async function applyTweak(
       ok: false,
       error: `"${tweak.title}" modifies HKLM and requires running DGC_RigPulse as Administrator.`,
     };
+  }
+  let accountSid = null;
+  if (isPersonalTweak(tweak) && !skipAudit) {
+    const blocked = await getPersonalFeaturesBlock();
+    if (blocked) return blocked;
+    accountSid = await getServiceAccountSid();
   }
 
   // Resolve companion registry operations strictly against this tweak's allowlist
@@ -1823,6 +1849,7 @@ export async function applyTweak(
         value: beforeState.exists ? beforeState.value : null,
         kind: beforeState.exists ? (beforeState.kind || null) : null,
         ...(companionsBefore.length > 0 ? { companions: companionsBefore } : {}),
+        ...(accountSid ? { accountSid } : {}),
       },
       after: {
         tweakId: tweak.id,
@@ -1971,6 +1998,9 @@ export function findNewerChanges(entries, entry) {
   for (let i = entries.findIndex((e) => e?.id === entry.id) - 1; i >= 0; i -= 1) {
     const other = entries[i];
     if (!other?.reversible || other.status === 'reverted') continue;
+    // A personal setting on another Windows account is a different setting
+    const accounts = [entry, other].map((e) => e.before?.accountSid);
+    if (accounts.every(Boolean) && accounts[0] !== accounts[1]) continue;
     const otherKeys = getAuditSettingKeys(other);
     if (!otherKeys.some((k) => keys.has(k))) continue;
     otherKeys.forEach((k) => keys.add(k));
@@ -2025,6 +2055,8 @@ async function openAuditEntry(id) {
         'This rollback entry was created with Administrator privileges. Relaunch DGC_RigPulse as Administrator to revert it safely.',
     };
   }
+  const blocked = await getPersonalUndoBlock(entry.before?.accountSid);
+  if (blocked) return { ...blocked, unusable: blocked.code === 'different-account' };
   return { ok: true, entry, entries };
 }
 
@@ -2501,7 +2533,14 @@ export async function applyOptimizerPreset(presetId, { hasBattery = false } = {}
 
     for (const tweakId of preset.tweakIds) {
       const tweak = tweakMap.get(tweakId);
-      if (!tweak) continue;
+      if (!tweak) {
+        // getTweaksStatus leaves personal settings out while they are blocked
+        const hidden = CURATED_TWEAKS.find((t) => t.id === tweakId);
+        if (hidden) {
+          skipped.push({ id: hidden.id, title: hidden.title, reason: 'Belongs to one person, and DGC_RigPulse may be running as a different Windows account' });
+        }
+        continue;
+      }
       if (!tweak.supported) {
         skipped.push({ id: tweak.id, title: tweak.title, reason: tweak.unsupportedReason || 'Not supported on this OS build' });
         continue;

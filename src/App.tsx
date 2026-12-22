@@ -1,7 +1,8 @@
 import { Component, type ReactNode, Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { setAccount, usePersonalOffReason } from './lib/account';
 import { ApiRequestError, apiGet } from './lib/api';
 import { startTelemetryStream } from './lib/useTelemetry';
-import type { NavSection, SystemProfile, UpdaterStatus } from './types/rigpulse';
+import type { AccountStatus, NavSection, SystemProfile, UpdaterStatus } from './types/rigpulse';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 
@@ -96,6 +97,7 @@ export function App() {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [updater, setUpdater] = useState<UpdaterStatus | null>(null);
+  const personalOff = usePersonalOffReason() !== null;
 
   useEffect(() => {
     function syncFullscreen() {
@@ -149,10 +151,11 @@ export function App() {
       if (cancelled) return;
       activeController = new AbortController();
       const { signal } = activeController;
-      apiGet<{ ok: true; profile: SystemProfile }>('/api/profile', signal)
+      apiGet<{ ok: true; profile: SystemProfile; account: AccountStatus }>('/api/profile', signal)
         .then((res) => {
           if (cancelled || signal.aborted) return;
           setProfile(res.profile);
+          setAccount(res.account);
           setConnectionError(null);
           // Also fetch updater status once backend is confirmed reachable
           apiGet<UpdaterStatus>('/api/updater/status', signal)
@@ -225,7 +228,8 @@ export function App() {
               />
             </ViewErrorBoundary>
           ) : (
-            <ViewErrorBoundary resetKey={section}>
+            // The key reloads the screen when personal features turn on or off
+            <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
               <Suspense fallback={<ViewLoadingFallback />}>
                 {section === 'hardware' && <HardwareView />}
                 {section === 'cleaner' && <CleanerView isAdmin={isAdmin} />}

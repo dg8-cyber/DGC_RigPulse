@@ -883,9 +883,17 @@ namespace DGC_RigPulseLauncher
             }
         }
 
+        // One record per Windows account and sign-in session. The server changes the settings of the account it
+        // runs as, so someone else who opens DGC_RigPulse gets their own server instead of joining this one.
         private static string GetProtectedRuntimeFilePath(string rootDir, bool elevated)
         {
-            string hash = ComputeShortSha256(NormalizeDirPath(rootDir).ToLowerInvariant());
+            string owner;
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+            using (Process self = Process.GetCurrentProcess())
+            {
+                owner = id.User.Value + "|" + self.SessionId;
+            }
+            string hash = ComputeShortSha256(NormalizeDirPath(rootDir).ToLowerInvariant() + "|" + owner);
             string baseDir = elevated
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DGC_RigPulse", "secure")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DGC_RigPulse", "runtime");

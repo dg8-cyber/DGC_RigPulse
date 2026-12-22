@@ -205,7 +205,12 @@ const { removeDefenderExclusion, setFirewallAppRuleEnabled } = await import('../
 const { computeAuditRecordHmac, readAuditEntries, verifyAuditEntryIntegrity } = await import(
   '../lib/audit-store.mjs'
 );
+const { setAccountContextForTests } = await import('../lib/account-context.mjs');
 const { createRigPulseServer } = await import('../index.mjs');
+
+// Changed by the person who is signed in. account-context.test.mjs covers the other case.
+const PERSON = { sid: 'S-1-5-21-1-2-3-1001', name: 'PC\\Sam' };
+setAccountContextForTests({ status: 'same', serviceAccount: PERSON, signedInAccount: PERSON });
 
 const KINDS = [
   { kind: 'power plan', make: () => setPowerPlan(HIGH), read: () => win.activePlan },

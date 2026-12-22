@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { checkIsAdminStrict, runExe, runPowerShellJson } from './ps.mjs';
+import { getPersonalFeaturesBlock } from './account-context.mjs';
 import {
   appendAuditEntry,
   assertNotReparsePoint,
@@ -629,6 +630,14 @@ export function parseWingetUpgradeOutput(stdout) {
   return items;
 }
 
+/**
+ * Apps can be installed for one person or for everyone on the PC. While personal features are blocked,
+ * that one person would be the wrong one, so winget only gets to see apps installed for everyone.
+ */
+async function getWingetScopeArgs() {
+  return (await getPersonalFeaturesBlock()) ? ['--scope', 'machine'] : [];
+}
+
 let activeWingetJob = null;
 
 export function getActiveWingetJob() {
@@ -636,9 +645,10 @@ export function getActiveWingetJob() {
 }
 
 export async function scanWingetUpgrades() {
+  const scopeArgs = await getWingetScopeArgs();
   const res = await runExe(
     'winget',
-    ['upgrade', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity'],
+    ['upgrade', '--source', 'winget', ...scopeArgs, '--accept-source-agreements', '--disable-interactivity'],
     { timeoutMs: 45000 }
   );
 
@@ -650,6 +660,14 @@ export async function scanWingetUpgrades() {
       errText.includes('is not recognized as an internal or external command') ||
       errText.includes('the system cannot find the file specified'))
   ) {
+    if (scopeArgs.length > 0) {
+      return {
+        ok: false,
+        status: 403,
+        error:
+          "App updates can't be checked here. Windows sets up its app installer (winget) separately for each account, and it is missing for the account DGC_RigPulse is running as.",
+      };
+    }
     return {
       ok: true,
       wingetAvailable: false,
@@ -744,6 +762,7 @@ export async function runWingetUpgrade(packageId) {
         '--exact',
         '--source',
         'winget',
+        ...(await getWingetScopeArgs()),
         '--silent',
         '--accept-package-agreements',
         '--accept-source-agreements',
@@ -803,6 +822,7 @@ export async function runWingetInstall(packageId) {
         '--exact',
         '--source',
         'winget',
+        ...(await getWingetScopeArgs()),
         '--force',
         '--silent',
         '--accept-package-agreements',
@@ -884,6 +904,7 @@ export async function runWingetUninstall(packageId) {
         '--id',
         cleanId,
         '--exact',
+        ...(await getWingetScopeArgs()),
         '--silent',
         '--accept-source-agreements',
         '--disable-interactivity',

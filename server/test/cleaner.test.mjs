@@ -93,6 +93,9 @@ describe('Cleaner', { skip }, () => {
       DGC_RIGPULSE_ADMIN_DIR: path.join(tmp, 'admin'),
     });
     Object.assign(app, await import('../lib/cleaner.mjs'));
+    // Cleaning the files of the wrong person has its own tests, in account-context.test.mjs.
+    const { setAccountContextForTests } = await import('../lib/account-context.mjs');
+    setAccountContextForTests({ status: 'same' });
     Object.assign(process.env, realEnv);
 
     const pathsOf = (id) => app.CLEANER_TARGETS.find((target) => target.id === id).paths;

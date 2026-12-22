@@ -28,6 +28,7 @@ import {
 } from '../lib/format';
 import { useTelemetry } from '../lib/useTelemetry';
 import type { NavSection, SystemProfile } from '../types/rigpulse';
+import { AccountNotice } from './AccountNotice';
 import { RadialGauge, Sparkline } from './Sparkline';
 
 interface OverviewViewProps {
@@ -261,6 +262,8 @@ export function OverviewView({
           </button>
         </div>
       )}
+
+      <AccountNotice />
 
       {/* Asymmetric Hero Charcoal Anchor */}
       <section className="surface-anchor-crafted rounded-[22px] p-6">

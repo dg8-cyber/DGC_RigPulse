@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate } from '../lib/format';
@@ -22,9 +23,18 @@ import type {
   StorageAnalysisResult,
   StorageOverview,
 } from '../types/rigpulse';
+import { PersonalOffNote } from './AccountNotice';
 
 type CleanerTab = 'caches' | 'storage';
 type CategoryFilter = 'all' | 'system' | 'gpu' | 'browser' | 'dev';
+
+const CATEGORY_FILTERS: Array<{ id: CategoryFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'system', label: 'Windows System' },
+  { id: 'gpu', label: 'Graphics Cache' },
+  { id: 'browser', label: 'Browsers' },
+  { id: 'dev', label: 'Developer Tools' },
+];
 
 interface TargetCleanOutcome {
   id: string;
@@ -97,6 +107,7 @@ function freeSpaceBarColor(freePct: number): string {
 }
 
 export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
+  const personalOffReason = usePersonalOffReason();
   const [activeTab, setActiveTab] = useState<CleanerTab>('caches');
 
   // Cache cleaner state
@@ -490,6 +501,12 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
         </button>
       </div>
 
+      <PersonalOffNote>
+        {activeTab === 'caches'
+          ? `Personal temporary files, browser and app caches, and the Recycle Bin are not shown ${personalOffReason}.`
+          : `Shortcuts to personal folders are not shown ${personalOffReason}. You can still open any folder from its drive.`}
+      </PersonalOffNote>
+
       {activeTab === 'caches' ? (
         <>
           {lastOutcome &&
@@ -571,15 +588,8 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
           {/* Filter pills + Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'system', label: 'Windows System' },
-                  { id: 'gpu', label: 'Graphics Cache' },
-                  { id: 'browser', label: 'Browsers' },
-                  { id: 'dev', label: 'Developer Tools' },
-                ] as const
-              ).map((tab) => (
+              {/* While personal features are off, everything that is left is in one category */}
+              {(personalOffReason ? [] : CATEGORY_FILTERS).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"

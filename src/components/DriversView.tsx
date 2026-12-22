@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
@@ -22,6 +23,7 @@ import type {
   WindowsUpdateDriver,
   WingetUpgradeItem,
 } from '../types/rigpulse';
+import { PersonalOffNote } from './AccountNotice';
 
 type DriversSubTab = 'inventory' | 'wua' | 'winget';
 
@@ -49,6 +51,7 @@ function getWingetRowKey(pkg: WingetUpgradeItem, idx: number): string {
 }
 
 export function DriversView({ isAdmin }: { isAdmin: boolean }) {
+  const personalOffReason = usePersonalOffReason();
   const [subTab, setSubTab] = useState<DriversSubTab>('inventory');
   const [invState, setInvState] = useState<
     | { status: 'loading' }
@@ -840,6 +843,13 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       )}
 
       {subTab === 'winget' && (
+        <PersonalOffNote>
+          Only apps installed for everyone on this PC are checked here. Apps installed for one
+          person are left out {personalOffReason}.
+        </PersonalOffNote>
+      )}
+
+      {subTab === 'winget' && (
         <section className="surface-card-crafted rounded-[20px] p-6">
           {wingetState.status === 'idle' ? (
             <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
@@ -901,7 +911,9 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             <div className="flex flex-col items-center gap-2.5 py-10 text-center">
               <CheckCircle2 size={28} className="text-emerald-strong dark:text-emerald-accent" />
               <div className="font-display text-base font-bold text-ink">
-                All Apps Are Up to Date
+                {personalOffReason
+                  ? 'Apps Installed for Everyone Are Up to Date'
+                  : 'All Apps Are Up to Date'}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5 text-[11px] text-ink-muted">
                 <span>Checked {formatRelativeDate(wingetState.scannedAt)}</span>

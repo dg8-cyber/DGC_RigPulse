@@ -23,6 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate } from '../lib/format';
@@ -37,6 +38,7 @@ import type {
   ThirdPartyServiceItem,
   WindowsOsInfo,
 } from '../types/rigpulse';
+import { PersonalOffNote } from './AccountNotice';
 
 type OptimizerTab = 'tweaks' | 'startup' | 'tasks' | 'services';
 type StartupFilter = 'all' | 'enabled' | 'high' | 'orphaned' | 'unsigned' | 'disabled';
@@ -57,6 +59,7 @@ export function OptimizerView({
   isAdmin: boolean;
   hasBattery?: boolean;
 }) {
+  const personalOffReason = usePersonalOffReason();
   const [tab, setTab] = useState<OptimizerTab>('tweaks');
   const [plans, setPlans] = useState<PowerPlan[]>([]);
   const [hasUltimate, setHasUltimate] = useState(false);
@@ -808,6 +811,11 @@ export function OptimizerView({
           Refresh State
         </button>
       </section>
+
+      <PersonalOffNote>
+        Settings and startup apps that belong to one person are not shown here, and profiles leave
+        them out, {personalOffReason}.
+      </PersonalOffNote>
 
       {banner && (
         <div

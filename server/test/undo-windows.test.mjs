@@ -237,3 +237,53 @@ describe('Undo on a real Windows machine', { skip: !onGitHubWindows }, () => {
     assert.deepEqual(await guids(), original);
   });
 });
+
+// Someone who is not an administrator opens RigPulse with the password of another account.
+describe('A second account on a real Windows machine', { skip: !onGitHubWindows }, () => {
+  const OTHER = 'RigPulseOther';
+  const DIR = `C:\\${OTHER}`;
+  let ps;
+
+  before(async () => {
+    ps = await import('../lib/ps.mjs');
+    await fs.mkdir(DIR);
+  });
+  after(async () => {
+    if (!ps) return;
+    await ps.runPowerShell(`Remove-LocalUser -Name '${OTHER}'`);
+    await fs.rm(DIR, { recursive: true, force: true });
+  });
+
+  it('is noticed, and nothing personal is changed for it', async () => {
+    const lib = (name) => JSON.stringify(new URL(`../lib/${name}.mjs`, import.meta.url).href);
+    const answerFile = path.join(DIR, 'answer.json');
+    await fs.writeFile(
+      path.join(DIR, 'open-app.mjs'),
+      `import fs from 'node:fs';
+      process.env.DGC_RIGPULSE_DATA_DIR = import.meta.dirname;
+      const { getAccountContext } = await import(${lib('account-context')});
+      const { applyTweak } = await import(${lib('optimizer')});
+      const answer = { account: await getAccountContext(), tweak: await applyTweak('game-mode') };
+      fs.writeFileSync(${JSON.stringify(answerFile)}, JSON.stringify(answer));`
+    );
+    const started = await ps.runPowerShell(
+      `$ErrorActionPreference = 'Stop'
+      icacls.exe '${DIR}' /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+      $password = ConvertTo-SecureString '${crypto.randomBytes(24).toString('base64')}' -AsPlainText -Force
+      New-LocalUser -Name '${OTHER}' -Password $password | Out-Null
+      $login = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\\${OTHER}", $password)
+      Start-Process '${process.execPath}' 'open-app.mjs' -WorkingDirectory '${DIR}' -Credential $login -WindowStyle Hidden -Wait
+      [Environment]::UserName`,
+      { timeoutMs: 60000 }
+    );
+    assert.equal(started.ok, true, started.stderr);
+
+    const { account, tweak } = JSON.parse(await fs.readFile(answerFile, 'utf8'));
+    assert.equal(account.status, 'different');
+    assert.equal(tweak.ok, false);
+    assert.equal(
+      tweak.error,
+      `This is turned off because DGC_RigPulse is running as "${OTHER}" while "${started.stdout}" is signed in to Windows.`
+    );
+  });
+});

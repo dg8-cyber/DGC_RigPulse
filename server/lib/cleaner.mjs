@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import { checkIsAdmin, runPowerShell, runPowerShellJson } from './ps.mjs';
+import { getPersonalFeaturesBlock } from './account-context.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 import { checkPendingReboot } from './diagnostics.mjs';
 
@@ -558,6 +559,11 @@ export const CLEANER_TARGETS = [
   },
 ];
 
+/** Only the Windows folder is shared. All other targets, the Recycle Bin too, belong to one account. */
+function isPersonalTarget(target) {
+  return CLEANER_TARGET_BASE_ROOTS.get(target.id) !== BASE_ROOT_ENTRIES.systemRoot;
+}
+
 async function runWithConcurrency(items, limit, worker) {
   if (items.length === 0) return;
   let index = 0;
@@ -798,8 +804,9 @@ async function resolveVerifiedBaseReal(baseEntry) {
 }
 
 export async function scanCleanerTargets() {
+  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
   const results = await Promise.all(
-    CLEANER_TARGETS.map(async (target) => {
+    CLEANER_TARGETS.filter((t) => !personalBlocked || !isPersonalTarget(t)).map(async (target) => {
       const { browserSpec, minAgeMs = 0, ...publicTarget } = target;
       if (target.isRecycleBin) {
         const stats = await measureRecycleBin();
@@ -1243,6 +1250,7 @@ export async function cleanSelectedTargets(targetIds) {
   try {
 
   const isAdmin = await checkIsAdmin();
+  const personalBlock = await getPersonalFeaturesBlock();
   const visitedPaths = new Set();
   const outcomes = [];
   let totalBytesFreed = 0;
@@ -1251,10 +1259,14 @@ export async function cleanSelectedTargets(targetIds) {
   let totalAccessDenied = 0;
 
   for (const target of selected) {
-    const blockedReason =
-      target.requiresAdmin && !isAdmin
-        ? 'Requires Administrator privileges.'
-        : await getBlockedReason(target);
+    let blockedReason;
+    if (personalBlock && isPersonalTarget(target)) {
+      blockedReason = personalBlock.error;
+    } else if (target.requiresAdmin && !isAdmin) {
+      blockedReason = 'Requires Administrator privileges.';
+    } else {
+      blockedReason = await getBlockedReason(target);
+    }
     if (blockedReason) {
       outcomes.push({
         id: target.id,

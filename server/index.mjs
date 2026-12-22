@@ -75,6 +75,7 @@ import {
   scanWindowsUpdateDrivers,
   scanWingetUpgrades,
 } from './lib/drivers.mjs';
+import { describeAccountContext, getAccountContext } from './lib/account-context.mjs';
 import { getDataDir, isChangeInProgress, readAuditEntries } from './lib/audit-store.mjs';
 import { generateSystemHealthReport } from './lib/report.mjs';
 import {
@@ -711,8 +712,8 @@ export function createRigPulseServer(options = {}) {
 
         // Profile & Telemetry
         if (method === 'GET' && pathname === '/api/profile') {
-          const profile = await getStaticProfile();
-          return sendJson(res, 200, { ok: true, profile });
+          const [profile, account] = await Promise.all([getStaticProfile(), getAccountContext()]);
+          return sendJson(res, 200, { ok: true, profile, account: describeAccountContext(account) });
         }
 
         if (method === 'GET' && pathname === '/api/hardware') {
@@ -814,7 +815,7 @@ export function createRigPulseServer(options = {}) {
         if (method === 'POST' && pathname === '/api/optimizer/startup/toggle') {
           const body = await readJsonBody(req);
           const result = await toggleStartupItem(body);
-          return sendJson(res, result.ok ? 200 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         if (method === 'GET' && pathname === '/api/optimizer/tweaks') {
@@ -825,7 +826,7 @@ export function createRigPulseServer(options = {}) {
         if (method === 'POST' && pathname === '/api/optimizer/tweaks') {
           const body = await readJsonBody(req);
           const result = await applyTweak(body.id, body.mode === 'default' ? 'default' : 'recommended');
-          return sendJson(res, result.ok ? 200 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.status || 400, result);
         }
 
         if (method === 'GET' && pathname === '/api/optimizer/presets') {
@@ -943,7 +944,7 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'GET' && pathname === '/api/security/privacy') {
           const result = await getPrivacyAccessLog();
-          return sendJson(res, result.ok ? 200 : 500, result);
+          return sendJson(res, result.ok ? 200 : result.status || 500, result);
         }
 
         if (method === 'POST' && pathname === '/api/security/open-setting') {

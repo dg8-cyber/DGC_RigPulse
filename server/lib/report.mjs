@@ -9,6 +9,7 @@ import {
 import { getIntegrityOverview, getNetworkDiagnostics } from './diagnostics.mjs';
 import { getDriverInventory } from './drivers.mjs';
 import { getDefenderExclusions, getSecurityCheckup } from './security.mjs';
+import { getPersonalFeaturesBlock } from './account-context.mjs';
 import { readAuditEntries } from './audit-store.mjs';
 import {
   HIDDEN_NAME,
@@ -97,6 +98,7 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
           : [],
         startupEnabledCount: Number(raw.optimizer.startupEnabledCount) || 0,
         startupTotalCount: Number(raw.optimizer.startupTotalCount) || 0,
+        personalSettingsIncluded: raw.optimizer.personalSettingsIncluded !== false,
       }
     : null;
 
@@ -300,6 +302,11 @@ export function formatHealthReportMarkdown(report) {
       lines.push(`- **Active Tweak IDs:** \`${o.optimizedTweakIds.join('`, `')}\``);
     }
     lines.push(`- **Startup Apps Enabled:** ${o.startupEnabledCount} / ${o.startupTotalCount}`);
+    if (o.personalSettingsIncluded === false) {
+      lines.push(
+        `- **Not Included:** Settings and startup apps that belong to one person, because DGC_RigPulse was not confirmed to be running as the person signed in to Windows`
+      );
+    }
     lines.push('');
   }
 
@@ -438,6 +445,7 @@ export async function generateSystemHealthReport({
     driversRes.status === 'fulfilled' && driversRes.value.ok ? driversRes.value : null;
   const auditEntries = auditRes.status === 'fulfilled' ? auditRes.value : [];
 
+  const personalBlock = await getPersonalFeaturesBlock();
   const live = buildLiveTelemetrySnapshot();
   const activePlan = plans.find((p) => p.active);
   const supportedTweaks = (tweaksData?.tweaks || []).filter((t) => t.supported);
@@ -476,6 +484,7 @@ export async function generateSystemHealthReport({
       optimizedTweakIds: optimizedTweaks.map((t) => t.id),
       startupEnabledCount: startupItems.filter((i) => i.enabled).length,
       startupTotalCount: startupItems.length,
+      personalSettingsIncluded: !personalBlock,
     },
     security:
       securityCheckupData || securityExclusionsData

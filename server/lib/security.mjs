@@ -7,6 +7,7 @@ import {
   escapePsSingleQuoted,
   runPowerShellJson,
 } from './ps.mjs';
+import { getPersonalFeaturesBlock } from './account-context.mjs';
 import { makeRecordedChange } from './audit-store.mjs';
 
 const FILETIME_EPOCH_OFFSET = 116444736000000000n;
@@ -69,16 +70,19 @@ export const ALLOWED_SECURITY_SETTINGS = Object.freeze({
     label: 'Camera Privacy Settings',
     kind: 'uri',
     target: 'ms-settings:privacy-webcam',
+    personal: true,
   },
   'privacy-microphone': {
     label: 'Microphone Privacy Settings',
     kind: 'uri',
     target: 'ms-settings:privacy-microphone',
+    personal: true,
   },
   'privacy-location': {
     label: 'Location Privacy Settings',
     kind: 'uri',
     target: 'ms-settings:privacy-location',
+    personal: true,
   },
 });
 
@@ -1679,6 +1683,8 @@ export async function restoreDefenderExclusion({ type, value } = {}) {
  * Live Windows inspection: Camera, Microphone & Location Privacy Log.
  */
 export async function getPrivacyAccessLog() {
+  const blocked = await getPersonalFeaturesBlock();
+  if (blocked) return blocked;
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'
     $running = @(Get-Process | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
@@ -1778,6 +1784,10 @@ export async function openSecuritySetting(settingId) {
 
   if (!entry) {
     return { ok: false, status: 400, error: `Unknown Windows setting shortcut "${cleanId}".` };
+  }
+  if (entry.personal) {
+    const blocked = await getPersonalFeaturesBlock();
+    if (blocked) return blocked;
   }
 
   const sysRoot = process.env.SystemRoot || 'C:\\Windows';

@@ -22,6 +22,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
+import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
 import { formatRelativeDate } from '../lib/format';
@@ -41,6 +42,7 @@ import type {
   SecurityCheckStatus,
   SecurityCheckupSnapshot,
 } from '../types/rigpulse';
+import { PersonalOffNote } from './AccountNotice';
 
 type SecurityTab = 'checkup' | 'threats' | 'firewall' | 'exclusions' | 'privacy';
 type ExclusionFilter = 'all' | 'high' | DefenderExclusionType;
@@ -187,6 +189,7 @@ function ScoreRing({ scorePct }: { scorePct: number }) {
 }
 
 export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
+  const personalOffReason = usePersonalOffReason();
   const [tab, setTab] = useState<SecurityTab>('checkup');
 
   // Tab 1: Security Checkup (hydrated from session cache so tab switching feels instant)
@@ -369,6 +372,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   }, []);
 
   const loadPrivacy = useCallback(async () => {
+    if (personalOffReason) return;
     privacyAbortRef.current?.abort();
     const controller = new AbortController();
     privacyAbortRef.current = controller;
@@ -393,7 +397,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
         setPrivacyLoading(false);
       }
     }
-  }, []);
+  }, [personalOffReason]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -709,7 +713,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
           <button
             type="button"
             onClick={handleRefreshActive}
-            disabled={isActiveLoading}
+            disabled={isActiveLoading || (tab === 'privacy' && personalOffReason !== null)}
             className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-60"
           >
             <RefreshCw size={14} className={cn(isActiveLoading && 'animate-spin')} />
@@ -1969,6 +1973,10 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       {/* ==================== TAB 3: CAMERA, MIC & LOCATION PRIVACY LOG ==================== */}
       {tab === 'privacy' && (
         <div className="flex flex-col gap-5">
+          <PersonalOffNote>
+            Camera, microphone and location history belongs to one person, so it is not shown{' '}
+            {personalOffReason}.
+          </PersonalOffNote>
           {privacyLoading && !privacy ? (
             <div className="surface-card-crafted flex items-center justify-center gap-3 rounded-[20px] p-10 text-sm text-ink-muted">
               <RefreshCw size={16} className="animate-spin text-emerald-strong dark:text-emerald-accent" />

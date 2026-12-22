@@ -37,6 +37,15 @@ export interface SystemProfile {
   gpus: GpuStaticInfo[];
 }
 
+/** Compares the Windows account the service runs as with the one that is signed in. */
+export interface AccountStatus {
+  status: 'same' | 'different' | 'unknown';
+  personalFeaturesAvailable: boolean;
+  title: string | null;
+  lines: string[];
+  reason: string | null;
+}
+
 export type SignatureStatus = 'verified' | 'unsigned' | 'invalid' | 'unknown';
 
 export interface ProcessItem {
