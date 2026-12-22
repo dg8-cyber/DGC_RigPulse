@@ -70,6 +70,8 @@ scoop bucket add dgc-rigpulse https://github.com/dg8-cyber/DGC_RigPulse
 scoop install dgc-rigpulse/dgc-rigpulse
 ```
 
+This is the portable version, in your own user folder. What Option A says about portable copies applies here too.
+
 Validated Winget v1.9.0 manifests for `DGC.RigPulse` also live in [`packaging/winget/`](./packaging/winget/) — see [docs/DISTRIBUTION.md](./docs/DISTRIBUTION.md) for Scoop persistence and `microsoft/winget-pkgs` submission details.
 
 ### Option C — Build From Source

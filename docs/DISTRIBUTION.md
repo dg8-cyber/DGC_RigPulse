@@ -13,11 +13,13 @@ scoop bucket add dgc-rigpulse https://github.com/dg8-cyber/DGC_RigPulse
 scoop install dgc-rigpulse/dgc-rigpulse
 ```
 
-To update later:
+To update later, close RigPulse and run:
 
 ```powershell
 scoop update dgc-rigpulse
 ```
+
+**Download & Install** inside the app works too, but Scoop doesn't notice it. It shows the old version number until you run the command above.
 
 ---
 

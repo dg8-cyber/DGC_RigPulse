@@ -14,7 +14,9 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
-const LEGACY_DATA_DIR = path.join(PROJECT_ROOT, 'data');
+// Looked up once, because "scoop cleanup" takes the link of an older version away, even if that is still open
+const SCOOP_DATA_DIR = findScoopDataDir(PROJECT_ROOT);
+const LEGACY_DATA_DIR = SCOOP_DATA_DIR ?? path.join(PROJECT_ROOT, 'data');
 const ICACLS_EXE = windowsProgram('System32', 'icacls.exe');
 const TRUSTED_ADMIN_SIDS = new Set(['S-1-5-32-544', 'S-1-5-18']);
 const MAX_CORRUPT_BACKUPS = 5;
@@ -42,7 +44,38 @@ export function resolveProtectedAdminRoot() {
   return path.join(resolveDataDir(), 'secure');
 }
 
+/**
+ * Scoop keeps an app's data away from its program files, and puts a link in place of the data folder:
+ *
+ *   <scoop>\apps\<app>\<version>\data  ->  <scoop>\persist\<app>\data
+ *
+ * RigPulse runs as administrator and refuses links, because they could lead it to write anywhere. It
+ * accepts this one if it really leads to that folder, and then works with the folder and not with the link.
+ * The launcher has the same rule (FindPortableDataDir).
+ */
+export function findScoopDataDir(rootDir) {
+  try {
+    const realRoot = fsSync.realpathSync.native(rootDir);
+    const realDataDir = fsSync.realpathSync.native(path.join(rootDir, 'data'));
+    const [, scoop, app] = /^(.+)[\\/]apps[\\/]([^\\/]+)[\\/][^\\/]+$/i.exec(realRoot) ?? [];
+    if (!scoop) return null;
+    return path.relative(path.join(scoop, 'persist', app, 'data'), realDataDir) === '' ? realDataDir : null;
+  } catch {
+    return null; // Without a data folder there is no link either
+  }
+}
+
+/**
+ * The two folders above Scoop's data folder, if that is the one in question. Windows keeps the folders in
+ * place that the app runs from, but these could be swapped for links while it is open. So they are checked
+ * whenever the data folder is.
+ */
+export function foldersAboveScoopData(dir) {
+  return dir === SCOOP_DATA_DIR ? [path.dirname(path.dirname(dir)), path.dirname(dir)] : [];
+}
+
 export async function assertNotReparsePoint(targetPath, { rejectHardlinks = false } = {}) {
+  for (const folder of foldersAboveScoopData(targetPath)) await assertNotReparsePoint(folder);
   try {
     const st = await fs.lstat(targetPath);
     if (st.isSymbolicLink()) {

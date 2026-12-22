@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveDataDir } from './audit-store.mjs';
+import { foldersAboveScoopData, resolveDataDir } from './audit-store.mjs';
 import { getAppVersion } from './updater.mjs';
 
 const MAX_LOG_CHARS = 200_000;
@@ -20,8 +20,9 @@ export function logUnexpectedError(err, doing) {
   const dir = resolveDataDir();
   const file = path.join(dir, 'error-log.txt');
   try {
-    fs.mkdirSync(dir, { recursive: true });
     // RigPulse may run as administrator, so it must not be led to another place
+    if (foldersAboveScoopData(dir).some(isLink)) return null;
+    fs.mkdirSync(dir, { recursive: true });
     if (isLink(dir) || isLink(file)) return null;
     const earlier = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
     const details = err instanceof Error ? err.stack || err.message : String(err);

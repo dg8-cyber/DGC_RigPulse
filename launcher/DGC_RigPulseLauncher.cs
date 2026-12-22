@@ -35,7 +35,9 @@ namespace DGC_RigPulseLauncher
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            string rootDir = FindProjectRoot(AppDomain.CurrentDomain.BaseDirectory);
+            // Scoop's shortcut leads through a link to the newest version, but Node.js runs the server from the
+            // real folder. So find that one first, and use only that one.
+            string rootDir = FindProjectRoot(ResolveLinks(AppDomain.CurrentDomain.BaseDirectory));
             if (rootDir == null)
             {
                 MessageBox.Show(
@@ -561,6 +563,18 @@ namespace DGC_RigPulseLauncher
             return false;
         }
 
+        // Scoop keeps the data of <scoop>\apps\<app>\<version> in <scoop>\persist\<app>\data, and puts a link to it
+        // in place of the data folder. If the link leads exactly there, use the folder behind it. Any other link is
+        // refused later on. The server has the same rule (findScoopDataDir in audit-store.mjs).
+        private static string FindPortableDataDir(string rootDir)
+        {
+            string dataDir = Path.Combine(rootDir, "data");
+            Match scoop = Regex.Match(rootDir, @"^(.+)\\apps\\([^\\]+)\\[^\\]+$", RegexOptions.IgnoreCase);
+            if (!scoop.Success) return dataDir;
+            string scoopDataDir = scoop.Groups[1].Value + @"\persist\" + scoop.Groups[2].Value + @"\data";
+            return PathsEqual(ResolveLinks(dataDir), scoopDataDir) ? scoopDataDir : dataDir;
+        }
+
         private static string ResolveAppProfileDir(string rootDir, bool elevated)
         {
             string portableMarker = Path.Combine(rootDir, "portable.txt");
@@ -568,7 +582,7 @@ namespace DGC_RigPulseLauncher
                 !IsReparsePoint(portableMarker) &&
                 !(elevated && IsProtectedInstallDir(rootDir)))
             {
-                string dataDir = Path.Combine(rootDir, "data");
+                string dataDir = FindPortableDataDir(rootDir);
                 string portableDir = Path.Combine(dataDir, "app-profile");
                 // While elevated, avoid creating app-profile as Admin; probe existing data dir or rootDir instead
                 string probeDir = elevated
@@ -1161,6 +1175,34 @@ namespace DGC_RigPulseLauncher
                 current = next;
             }
             return false;
+        }
+
+        // Where a folder really is, if there is a link on the way to it
+        private static string ResolveLinks(string dirPath)
+        {
+            if (!HasReparsePointInExistingChain(dirPath)) return dirPath;
+            IntPtr handle = CreateFileW(
+                dirPath,
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                IntPtr.Zero);
+            if (handle == INVALID_HANDLE_VALUE) return dirPath;
+            try
+            {
+                var sb = new StringBuilder(1024);
+                uint length = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                if (length == 0 || length >= sb.Capacity) return dirPath;
+                string realPath = sb.ToString();
+                if (realPath.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + realPath.Substring(8);
+                return realPath.StartsWith(@"\\?\", StringComparison.Ordinal) ? realPath.Substring(4) : realPath;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
         }
 
         private static void AssertNoReparsePointInChain(string path)
@@ -1818,6 +1860,14 @@ namespace DGC_RigPulseLauncher
             uint dwCreationDisposition,
             uint dwFlagsAndAttributes,
             IntPtr hTemplateFile);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern uint GetFinalPathNameByHandleW(
+            IntPtr hFile,
+            StringBuilder lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags);
 
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("kernel32.dll", SetLastError = true)]
