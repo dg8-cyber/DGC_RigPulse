@@ -770,14 +770,21 @@ export function OptimizerView({
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('Imported JSON must be a RigPulse profile object.');
       }
-      const res = await apiPost<{ ok: true; profile: OptimizerPreset }>(
-        '/api/optimizer/presets/custom/import',
-        parsed as Record<string, unknown>
-      );
+      const res = await apiPost<{
+        ok: true;
+        profile: OptimizerPreset;
+        unknownTweakIds: string[];
+      }>('/api/optimizer/presets/custom/import', parsed as Record<string, unknown>);
       if (!mountedRef.current) return;
+      const unknown = res.unknownTweakIds.length;
+      const usable = res.profile.tweakIds.length - unknown;
       setBanner({
         kind: 'ok',
-        text: `Imported custom profile "${res.profile.title}" (${res.profile.tweakIds.length} verified tweaks).`,
+        text:
+          `Imported the profile "${res.profile.title}" with ${usable} tweak${usable === 1 ? '' : 's'}.` +
+          (unknown > 0
+            ? ` ${unknown} more ${unknown === 1 ? 'is' : 'are'} left out, because this version of RigPulse doesn't have ${unknown === 1 ? 'it' : 'them'}.`
+            : ''),
       });
       await loadAll();
     } catch (err) {
@@ -1266,6 +1273,13 @@ export function OptimizerView({
                     <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
                       {preset.description}
                     </p>
+                    {preset.unknownTweakCount > 0 && (
+                      <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">
+                        {preset.unknownTweakCount} of its tweaks{' '}
+                        {preset.unknownTweakCount === 1 ? "isn't" : "aren't"} in this version of
+                        RigPulse.
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between gap-2 border-t border-border pt-3">

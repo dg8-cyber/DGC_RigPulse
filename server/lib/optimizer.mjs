@@ -134,6 +134,7 @@ const LEFT_OUT = {
   windows: 'Not available in this version of Windows',
   battery: 'This PC has a battery',
   admin: 'Needs Administrator',
+  unknown: 'Not in this version of RigPulse',
 };
 
 /**
@@ -147,13 +148,13 @@ function planPreset(preset, tweaks, plans, hasBattery) {
   const skipped = [];
   for (const id of preset.tweakIds) {
     const known = CURATED_TWEAKS.find((t) => t.id === id);
-    if (!known) continue;
-    const { title, effect, rebootRequired } = known;
+    const { title, effect, rebootRequired } = known ?? { title: id };
     const leaveOut = (reason) => skipped.push({ id, title, reason });
 
     // getTweaksStatus leaves personal settings out while they are blocked
     const tweak = tweaks.find((t) => t.id === id);
-    if (!tweak) leaveOut(LEFT_OUT.account);
+    if (!known) leaveOut(LEFT_OUT.unknown);
+    else if (!tweak) leaveOut(LEFT_OUT.account);
     else if (!tweak.supported) leaveOut(LEFT_OUT.windows);
     else if (hasBattery && tweak.desktopOnly) leaveOut(LEFT_OUT.battery);
     else if (tweak.isOptimized) alreadyOptimized.push({ id, title });
@@ -197,6 +198,7 @@ export function evaluatePresetSummary(preset, tweaks, { hasBattery = false, plan
     pendingCount: changes.length,
     adminSkippedCount,
     batterySkippedCount: countLeftOut(LEFT_OUT.battery),
+    unknownTweakCount: countLeftOut(LEFT_OUT.unknown),
     requiresReboot: changes.some((c) => c.rebootRequired),
   };
 }
@@ -2338,7 +2340,9 @@ export async function revertAuditAction(auditId, { force = false } = {}) {
 }
 
 const MAX_CUSTOM_PROFILES = 20;
+const MAX_PROFILE_TWEAKS = 100;
 const CUSTOM_PROFILE_ID_RE = /^custom-[a-z0-9][a-z0-9-]{1,48}$/;
+const TWEAK_ID_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;
 const BUILTIN_PRESET_IDS = new Set(OPTIMIZER_PRESETS.map((p) => p.id));
 let customProfilesWriteQueue = Promise.resolve();
 
@@ -2354,7 +2358,14 @@ function sanitizeProfileText(value, maxLen) {
     .slice(0, maxLen);
 }
 
-export function validateCustomProfileInput(input, { allowExistingId = true } = {}) {
+/**
+ * `allowUnknownTweaks` is for profiles from another version of RigPulse, saved here or imported.
+ * Tweaks that this version doesn't have stay in the profile and are listed as left out.
+ */
+export function validateCustomProfileInput(
+  input,
+  { allowExistingId = true, allowUnknownTweaks = false } = {}
+) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { ok: false, error: 'Profile payload must be a JSON object.' };
   }
@@ -2368,14 +2379,17 @@ export function validateCustomProfileInput(input, { allowExistingId = true } = {
   );
 
   if (!Array.isArray(input.tweakIds) || input.tweakIds.length === 0) {
-    return { ok: false, error: 'Select at least one curated tweak for the custom profile.' };
+    return { ok: false, error: 'Select at least one tweak for the profile.' };
+  }
+  if (input.tweakIds.length > MAX_PROFILE_TWEAKS) {
+    return { ok: false, error: `A profile can have at most ${MAX_PROFILE_TWEAKS} tweaks.` };
   }
   const validTweakMap = new Map(CURATED_TWEAKS.map((t) => [t.id, t]));
   const dedupedTweakIds = [];
   const seen = new Set();
   for (const rawId of input.tweakIds) {
     const id = typeof rawId === 'string' ? rawId.trim() : '';
-    if (!id || !validTweakMap.has(id)) {
+    if (!validTweakMap.has(id) && !(allowUnknownTweaks && TWEAK_ID_RE.test(id))) {
       return { ok: false, error: `Unknown or unsupported tweak ID "${String(rawId)}".` };
     }
     if (!seen.has(id)) {
@@ -2441,7 +2455,7 @@ export async function readCustomProfiles({ strict = false } = {}) {
     const valid = [];
     const seenIds = new Set();
     for (const item of list) {
-      const check = validateCustomProfileInput(item, { allowExistingId: true });
+      const check = validateCustomProfileInput(item, { allowUnknownTweaks: true });
       if (!check.ok) continue;
       if (seenIds.has(check.profile.id)) continue;
       seenIds.add(check.profile.id);
@@ -2508,8 +2522,8 @@ function enqueueCustomProfileWrite(fn) {
   return next;
 }
 
-export async function saveCustomProfile(input) {
-  const check = validateCustomProfileInput(input, { allowExistingId: true });
+export async function saveCustomProfile(input, { allowUnknownTweaks = false } = {}) {
+  const check = validateCustomProfileInput(input, { allowUnknownTweaks });
   if (!check.ok) return check;
   return enqueueCustomProfileWrite(async () => {
     let existing;
@@ -2554,9 +2568,18 @@ export async function importCustomProfile(rawPayload) {
     rawPayload && typeof rawPayload === 'object' && rawPayload.profile && typeof rawPayload.profile === 'object'
       ? rawPayload.profile
       : rawPayload;
-  const check = validateCustomProfileInput(candidate, { allowExistingId: false });
+  const check = validateCustomProfileInput(candidate, {
+    allowExistingId: false,
+    allowUnknownTweaks: true,
+  });
   if (!check.ok) return check;
-  return saveCustomProfile(check.profile);
+  const { tweakIds } = check.profile;
+  const unknownTweakIds = tweakIds.filter((id) => !CURATED_TWEAKS.some((t) => t.id === id));
+  if (unknownTweakIds.length === tweakIds.length) {
+    return { ok: false, error: 'This version of RigPulse has none of the tweaks in this profile.' };
+  }
+  const result = await saveCustomProfile(check.profile, { allowUnknownTweaks: true });
+  return result.ok ? { ...result, unknownTweakIds } : result;
 }
 
 export async function deleteCustomProfile(profileId) {

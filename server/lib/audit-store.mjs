@@ -18,6 +18,8 @@ const LEGACY_DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const ICACLS_EXE = windowsProgram('System32', 'icacls.exe');
 const TRUSTED_ADMIN_SIDS = new Set(['S-1-5-32-544', 'S-1-5-18']);
 const MAX_CORRUPT_BACKUPS = 5;
+const MAX_RECENT_ENTRIES = 500;
+const MAX_ENTRIES = 2000;
 
 function getAdminDirOverride() {
   const raw = process.env.DGC_RIGPULSE_ADMIN_DIR;
@@ -590,6 +592,12 @@ async function writeAuditEntries(entries) {
   }
 }
 
+/** Keeps the newest entries, and older ones for as long as they can still be undone. */
+function trimAuditEntries(entries) {
+  const older = entries.slice(MAX_RECENT_ENTRIES).filter((e) => e?.reversible && e.status !== 'reverted');
+  return [...entries.slice(0, MAX_RECENT_ENTRIES), ...older].slice(0, MAX_ENTRIES);
+}
+
 export function appendAuditEntry(entry) {
   const record = {
     id: `aud_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
@@ -619,8 +627,7 @@ export function appendAuditEntry(entry) {
     }
     const entries = await readAuditEntries({ insideWriteQueue: true });
     entries.unshift(record);
-    // Keep up to 500 most recent entries
-    await writeAuditEntries(entries.slice(0, 500));
+    await writeAuditEntries(trimAuditEntries(entries));
     return record;
   });
   writeQueue = next.catch(() => {});

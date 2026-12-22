@@ -2961,6 +2961,27 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
         tweakIds: ['game-dvr'],
       });
       assert.equal(directImport.ok, true);
+
+      // A profile from another RigPulse version keeps its tweaks and says which ones are left out
+      const mixed = await importCustomProfile({
+        title: 'From Next Year',
+        tweakIds: ['game-dvr', 'tweak-of-next-year'],
+      });
+      assert.deepEqual(mixed.unknownTweakIds, ['tweak-of-next-year']);
+      await saveCustomProfile({ title: 'Saved Later', tweakIds: ['game-mode'] });
+      const kept = (await readCustomProfiles()).find((p) => p.id === mixed.profile.id);
+      assert.deepEqual(kept.tweakIds, ['game-dvr', 'tweak-of-next-year']);
+      const summary = evaluatePresetSummary(kept, [{ id: 'game-dvr', supported: true, canApply: true }]);
+      assert.deepEqual(summary.changes.map((c) => c.id), ['game-dvr']);
+      assert.deepEqual(summary.skipped, [
+        {
+          id: 'tweak-of-next-year',
+          title: 'tweak-of-next-year',
+          reason: 'Not in this version of RigPulse',
+        },
+      ]);
+      assert.equal(summary.unknownTweakCount, 1);
+      assert.equal((await saveCustomProfile({ title: 'Typo', tweakIds: ['game-mod'] })).ok, false);
     } finally {
       await new Promise((resolve) => srv.server.close(resolve));
       if (prevDataDir === undefined) delete process.env.DGC_RIGPULSE_DATA_DIR;

@@ -277,6 +277,8 @@ export interface OptimizerPreset {
   pendingCount: number;
   adminSkippedCount: number;
   batterySkippedCount: number;
+  /** Tweaks from another version of RigPulse */
+  unknownTweakCount: number;
   requiresReboot: boolean;
 }
 

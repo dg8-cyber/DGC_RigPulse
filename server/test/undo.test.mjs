@@ -203,9 +203,13 @@ const {
 } = await import('../lib/optimizer.mjs');
 const { setServiceStartupMode, toggleScheduledTask } = await import('../lib/background-audit.mjs');
 const { removeDefenderExclusion, setFirewallAppRuleEnabled } = await import('../lib/security.mjs');
-const { computeAuditRecordHmac, readAuditEntries, verifyAuditEntryIntegrity } = await import(
-  '../lib/audit-store.mjs'
-);
+const {
+  appendAuditEntry,
+  computeAuditRecordHmac,
+  markAuditReverted,
+  readAuditEntries,
+  verifyAuditEntryIntegrity,
+} = await import('../lib/audit-store.mjs');
 const { setAccountContextForTests } = await import('../lib/account-context.mjs');
 const { createRigPulseServer } = await import('../index.mjs');
 
@@ -471,6 +475,21 @@ describe('Undo', () => {
     assert.equal(all.failedCount + all.leftAloneCount, 0);
     assert.equal(win.activePlan, BALANCED);
     assert.deepEqual(win.registry, {});
+  });
+
+  it('never pushes a change that can still be undone out of the history', async () => {
+    await applyTweak('game-mode');
+    await setPowerPlan(HIGH);
+    const [plan, tweak] = await readAuditEntries();
+    await markAuditReverted(plan.id);
+    const cleanings = Array.from({ length: 600 }, (_, n) => ({ id: `cleaning-${n}`, reversible: false }));
+    await fs.writeFile(auditFile, JSON.stringify([...cleanings, ...(await readAuditEntries())]));
+
+    const newest = await appendAuditEntry({ action: 'clean-caches', reversible: false });
+    const kept = await readAuditEntries();
+    assert.equal(kept[0].id, newest.id);
+    assert.deepEqual(kept.slice(500).map((e) => e.id), [tweak.id]);
+    assert.equal((await revertAuditAction(tweak.id)).ok, true);
   });
 
   it('restores the Windows default, and undo brings back what the person had', async () => {
