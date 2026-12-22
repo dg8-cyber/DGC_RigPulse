@@ -357,7 +357,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         kind: 'ok',
         text:
           res.message ||
-          'Update verified via SHA-256 and launched. DGC_RigPulse will restart automatically.',
+          'The update was downloaded, checked, and started. DGC_RigPulse restarts by itself.',
       });
     } catch (err) {
       if (!mountedRef.current) return;
@@ -590,8 +590,8 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
           Safety &amp; Updates
         </h1>
         <p className="mt-1 text-sm text-ink-secondary">
-          Keep DGC_RigPulse updated with verified downloads, create Windows Restore Points, export a
-          PC health report, or undo past changes.
+          Keep DGC_RigPulse up to date, create Windows Restore Points, export a PC health report, or
+          undo past changes.
         </p>
       </section>
 
@@ -699,7 +699,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         </article>
       </section>
 
-      {/* App Version Control & Verified Auto-Updater */}
+      {/* App version and updates */}
       <section className="surface-card-crafted rounded-[20px] p-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
           <div className="min-w-0">
@@ -735,7 +735,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               {updater?.state === 'disabled'
                 ? 'Automatic update checks are turned off. Click "Check for Updates" anytime to check manually.'
                 : updater?.message ??
-                  'Checks official releases and verifies every download is genuine before installing. No personal data is ever sent.'}
+                  'Looks for new versions on the RigPulse page on GitHub. Before installing one, it makes sure that your download matches the file published there.'}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-ink-muted">
               <label className="inline-flex cursor-pointer items-center gap-2 select-none">
@@ -791,11 +791,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 <div className="mt-0.5 flex flex-wrap gap-3 font-mono text-[11px] text-ink-muted">
                   {updater.assetName && <span>Package: {updater.assetName}</span>}
                   {updater.assetSize > 0 && <span>Size: {formatBytes(updater.assetSize)}</span>}
-                  {updater.hasChecksums && (
-                    <span className="text-emerald-strong dark:text-emerald-accent">
-                      Integrity verified
-                    </span>
-                  )}
+                  {updater.hasChecksums && <span>Checked before it is installed</span>}
                 </div>
               </div>
 

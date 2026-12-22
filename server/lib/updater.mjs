@@ -813,7 +813,7 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
 
     if (!res.ok) {
       const freshSettings = await readUpdaterSettings();
-      const rateLimit = res.status === 403 ? ' (GitHub API rate limit reached; try again shortly)' : '';
+      const isRateLimited = res.status === 403 || res.status === 429;
       return {
         ok: true,
         currentVersion,
@@ -833,7 +833,9 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
         assetName: null,
         assetSize: 0,
         installState,
-        message: `Update check returned HTTP ${res.status}${rateLimit}.`,
+        message: isRateLimited
+          ? 'GitHub allows only a limited number of checks from one internet connection. Try again in an hour.'
+          : `GitHub answered with an error (${res.status}). Try again later.`,
       };
     }
 
@@ -967,7 +969,12 @@ function createInactivityAbort(timeoutMs) {
   const reset = () => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(
-      () => controller.abort(new Error(`Download timed out after ${Math.round(timeoutMs / 1000)}s of inactivity.`)),
+      () =>
+        controller.abort(
+          new Error(
+            `The download stopped for ${Math.round(timeoutMs / 1000)} seconds. Check your internet connection, then try again.`
+          )
+        ),
       timeoutMs
     );
   };
@@ -1024,7 +1031,7 @@ async function fetchWithTrustedRedirects(url, headers, timeoutMs, repo, abortCtr
       }
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
-        throw new Error(`Download failed with HTTP ${res.status}`);
+        throw new Error(`GitHub did not hand over the download (error ${res.status}). Try again later.`);
       }
       return res;
     }
@@ -1092,7 +1099,7 @@ async function downloadAndHashFile(url, destPath, expectedTotalBytes, userAgent,
       totalBytes: contentLength,
       bytesDownloaded: 0,
       progressPct: 0,
-      message: 'Downloading release package from GitHub...',
+      message: 'Downloading the update from GitHub...',
     };
 
     await fs.mkdir(path.dirname(destPath), { recursive: true });
@@ -1680,7 +1687,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       return {
         ok: false,
         error:
-          'Installed-mode auto-updates require Administrator privileges so update packages stay in an Admin-only staging folder. Relaunch DGC_RigPulse.exe as Administrator or download from GitHub Releases.',
+          'Updating needs administrator rights. Close RigPulse, open it again and choose Yes when Windows asks, or download the update from GitHub Releases.',
       };
     }
 
@@ -1689,7 +1696,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     if (!latest || latest.state === 'error' || latest.state === 'offline') {
       return {
         ok: false,
-        error: latest?.message || 'Could not verify latest release metadata from GitHub.',
+        error: latest?.message || 'RigPulse could not find out the newest version on GitHub. Try again later.',
       };
     }
     if (!latest.updateAvailable) {
@@ -1701,7 +1708,8 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     if (!chosenAsset || !checksumsAsset) {
       return {
         ok: false,
-        error: 'This release does not include a verifiable Windows package + SHA256SUMS.txt. Download manually from GitHub Releases.',
+        error:
+          'The new version has no file for this kind of installation, or no checksums to check it with. Look for it on GitHub Releases.',
       };
     }
 
@@ -1714,7 +1722,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       progressPct: 0,
       bytesDownloaded: 0,
       totalBytes: chosenAsset.size || 0,
-      message: 'Fetching SHA256SUMS.txt verification manifest...',
+      message: 'Getting the published checksums...',
       error: null,
     };
 
@@ -1737,7 +1745,9 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     const sumsMap = parseSha256Sums(sumsText);
     const expectedHash = sumsMap.get(chosenAsset.name.toLowerCase());
     if (!expectedHash) {
-      throw new Error(`SHA256SUMS.txt does not contain an entry for ${chosenAsset.name}. Refusing unverified install.`);
+      throw new Error(
+        `The published checksums don't include ${chosenAsset.name}, so RigPulse can't check it. Nothing was installed.`
+      );
     }
 
     // 2. Download target artifact & hash simultaneously into an Admin-only ACL directory when elevated
@@ -1764,7 +1774,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       ...installState,
       phase: 'verifying',
       progressPct: 100,
-      message: 'Verifying SHA-256 checksum & Authenticode signature...',
+      message: 'Checking the download...',
     };
 
     const match = crypto.timingSafeEqual(
@@ -1773,7 +1783,9 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     );
     if (!match) {
       await fs.unlink(artifactPath).catch(() => {});
-      throw new Error('SHA-256 checksum mismatch! Downloaded update was deleted for your safety.');
+      throw new Error(
+        'The download does not match its published checksum, so it is damaged or was changed. RigPulse deleted it and installed nothing.'
+      );
     }
 
     // 3b. Authenticode signature verification (prevents tampered certs & signed->unsigned downgrades)
@@ -1827,7 +1839,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       ...installState,
       phase: 'installing',
       progressPct: 100,
-      message: `Verified. DGC_RigPulse now closes to install version ${latest.latestVersion} and then opens again in a new window. You can close this one.`,
+      message: `Downloaded and checked. DGC_RigPulse now closes to install version ${latest.latestVersion} and then opens again in a new window. You can close this one.`,
     };
 
     const pendingPath = path.join(updatesDir, PENDING_UPDATE_FILE);
@@ -1883,7 +1895,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       message: installState.message,
     };
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Update installation failed.';
+    const errMsg = explainInstallError(err);
     if (startedDownload) {
       installState = {
         phase: 'error',
@@ -1900,6 +1912,12 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     installInFlight = false;
     job.finish();
   }
+}
+
+/** `fetch` only says "fetch failed" or "terminated" when a connection breaks, and keeps the reason as the cause. */
+function explainInstallError(err) {
+  if (err?.cause) return 'The download was cut off. Check your internet connection, then try again.';
+  return err instanceof Error ? err.message : 'Update installation failed.';
 }
 
 let lastUpdateResult = null;

@@ -14,7 +14,7 @@
   "type": "module",
   "description": "Transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, PC security center, and official driver health studio.",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.15.0"
   },
   "keywords": [
     "windows",

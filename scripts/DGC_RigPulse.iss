@@ -46,6 +46,9 @@ RestartApplications=no
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+ConfirmUninstall=Do you want to remove %1?%n%nTweaks and other changes that you made with it stay in place. To put them back first, choose No, open %1, and use Undo All in Safety & Updates.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 

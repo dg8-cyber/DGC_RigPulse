@@ -65,7 +65,7 @@ namespace DGC_RigPulseLauncher
             if (nodeExe == null)
             {
                 MessageBox.Show(
-                    "Node.js runtime (runtime\\node.exe or system node.exe) was not found.\nDownload the self-contained DGC_RigPulse release or install Node.js 20+ from https://nodejs.org.",
+                    "Node.js runtime (runtime\\node.exe or system node.exe) was not found.\nDownload the self-contained DGC_RigPulse release or install Node.js 22.15+ from https://nodejs.org.",
                     "DGC_RigPulse",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error

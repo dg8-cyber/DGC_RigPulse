@@ -29,6 +29,6 @@ npm.cmd run build:exe
 ## Guidelines
 
 1. **Zero snake oil:** Every tweak or cleaner target must deliver a real, verifiable benefit and never risk OS stability.
-2. **Reversible by default:** Any new system tweak must capture its exact prior state and integrate with `server/lib/audit-store.mjs` + `revertAuditAction()`.
+2. **Reversible by default:** Any new system tweak must capture its exact prior state and integrate with `server/lib/audit-store.mjs` + `revertAuditAction()`. The only exceptions are actions that can't be undone by nature, such as deleting files, ending an app, or installing one. Record these with `reversible: false` and add them to "What can't be undone" in [SECURITY.md](./SECURITY.md). If one deletes, closes, or removes something, ask for a second click first.
 3. **Strict allowlists:** Never pass user-supplied paths or raw shell strings into PowerShell or `execFile`. Use `runPowerShell` (`EncodedCommand`) and validate all inputs strictly.
 4. **Keep it clean:** Ensure `npm.cmd run typecheck`, `npm.cmd run build`, and `npm.cmd test` all pass before opening a pull request.

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -182,6 +183,63 @@ describe('The installer', { skip: !onWindows, timeout: 90_000 }, () => {
 const TOKEN = 'cd'.repeat(32);
 const VERSION = '99.0.0';
 const ZIP = `DGC_RigPulse-v${VERSION}-win-x64-portable.zip`;
+
+describe('A download that goes wrong', { skip: !onWindows, timeout: 90_000 }, () => {
+  const CASES = [
+    {
+      name: 'the connection breaks',
+      answer: (res) => res.writeHead(200, { 'Content-Length': 100 }).write('half of it', () => res.destroy()),
+      says: 'The download was cut off. Check your internet connection, then try again.',
+    },
+    {
+      name: 'GitHub has a problem',
+      answer: (res) => res.writeHead(503).end(),
+      says: 'GitHub did not hand over the download (error 503). Try again later.',
+    },
+    {
+      name: 'the file is not the published one',
+      answer: (res) => res.end('something else'),
+      says: 'The download does not match its published checksum, so it is damaged or was changed. RigPulse deleted it and installed nothing.',
+    },
+  ];
+  let updater;
+  let gitHub;
+  let answer;
+
+  before(async () => {
+    const app = path.join(tmp, 'app that downloads');
+    await fs.cp('server', path.join(app, 'server'), { recursive: true, filter: (file) => !file.endsWith('test') });
+    await fs.copyFile('package.json', path.join(app, 'package.json'));
+    await fs.writeFile(path.join(app, 'portable.txt'), '');
+    updater = await import(pathToFileURL(path.join(app, 'server', 'lib', 'updater.mjs')).href);
+    gitHub = http.createServer((req, res) => {
+      if (req.url.endsWith('/SHA256SUMS.txt')) res.end(`${sha256('the published file')}  ${ZIP}\n`);
+      else answer(res);
+    });
+    await once(gitHub.listen(0, '127.0.0.1'), 'listening');
+  });
+  after(() => gitHub.close());
+
+  for (const { name, answer: answerDownload, says } of CASES) {
+    it(`is explained in plain words when ${name}`, async (t) => {
+      answer = answerDownload;
+      const realFetch = globalThis.fetch;
+      t.mock.method(globalThis, 'fetch', async (url, options) => {
+        const base = `https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v${VERSION}/`;
+        if (url.startsWith(base)) return realFetch(`http://127.0.0.1:${gitHub.address().port}/${url.slice(base.length)}`, options);
+        const assets = [ZIP, 'SHA256SUMS.txt'].map((file) => ({ name: file, browser_download_url: base + file }));
+        return Response.json({ tag_name: `v${VERSION}`, assets });
+      });
+
+      const result = await updater.downloadAndInstallUpdate();
+      assert.deepEqual([result.ok, result.error, result.installState.phase], [false, says, 'error']);
+      for (const root of [process.env.DGC_RIGPULSE_DATA_DIR, process.env.DGC_RIGPULSE_ADMIN_DIR]) {
+        const updates = path.join(root, 'updates');
+        if (existsSync(updates)) assert.deepEqual(await fs.readdir(updates), []);
+      }
+    });
+  }
+});
 
 describe('A whole update of the portable app', { skip: !onWindows, timeout: 150_000 }, () => {
   const release = path.join(tmp, 'release');
