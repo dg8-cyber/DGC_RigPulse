@@ -253,17 +253,17 @@ export async function getStorageOverview() {
     'hiberfil.sys': {
       id: 'hiberfil',
       label: 'Hibernation File (hiberfil.sys)',
-      note: 'Managed by Windows Fast Startup / Hibernation (powercfg /h)',
+      note: 'Windows uses it for hibernation and Fast Startup',
     },
     'pagefile.sys': {
       id: 'pagefile',
       label: 'Virtual Memory (pagefile.sys)',
-      note: 'Windows paging file managed in System Properties → Performance',
+      note: 'Windows uses it when the memory is full',
     },
     'swapfile.sys': {
       id: 'swapfile',
-      label: 'UWP Swap File (swapfile.sys)',
-      note: 'Modern Windows app suspension swap file',
+      label: 'Paused Store Apps (swapfile.sys)',
+      note: 'Windows uses it for Microsoft Store apps that are paused',
     },
   };
 

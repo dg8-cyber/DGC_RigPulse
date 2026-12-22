@@ -688,7 +688,7 @@ export function OptimizerView({
       return;
     }
     if (customTweakIds.size === 0) {
-      setBanner({ kind: 'err', text: 'Select at least one curated tweak for the custom profile.' });
+      setBanner({ kind: 'err', text: 'Choose at least one tweak for your profile.' });
       return;
     }
     mutatingRef.current = true;
@@ -699,7 +699,9 @@ export function OptimizerView({
         '/api/optimizer/presets/custom',
         {
           title,
-          description: customDesc.trim() || `Custom profile with ${customTweakIds.size} curated tweaks.`,
+          description:
+            customDesc.trim() ||
+            `Your own profile with ${customTweakIds.size} ${customTweakIds.size === 1 ? 'tweak' : 'tweaks'}.`,
           tweakIds: Array.from(customTweakIds),
           preferredPlan: customPlan === 'none' ? null : customPlan,
         }
@@ -1130,7 +1132,7 @@ export function OptimizerView({
                     Create Custom Optimization Profile
                   </h3>
                   <p className="text-xs text-ink-muted">
-                    Saved locally in your RigPulse data folder. Only allowlisted curated tweaks can be included.
+                    Choose the tweaks that this profile applies. It is saved on this PC, in your RigPulse data folder.
                   </p>
                 </div>
                 <span className="rounded-md bg-card px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary numeric-table">
@@ -1305,7 +1307,7 @@ export function OptimizerView({
                               type="button"
                               disabled={busyKey !== null}
                               onClick={() => void handleDeleteCustomProfile(preset)}
-                              className="rounded-lg bg-coral-accent px-2 py-1 text-[11px] font-semibold text-white"
+                              className="rounded-lg bg-coral-strong px-2 py-1 text-[11px] font-semibold text-white"
                             >
                               Delete
                             </button>
@@ -1398,7 +1400,7 @@ export function OptimizerView({
                 : 'border border-border bg-card text-ink-secondary hover:text-ink'
             )}
           >
-            Curated Tweaks ({optimizedCount}/{supportedTweaks.length})
+            Tweaks ({optimizedCount}/{supportedTweaks.length})
           </button>
           <button
             type="button"
@@ -1502,7 +1504,7 @@ export function OptimizerView({
         )}
       </div>
 
-      {/* Curated Tweaks Panel */}
+      {/* Tweaks Panel */}
       {tab === 'tweaks' ? (
         loading && tweaks.length === 0 ? (
           <section className="surface-card-crafted rounded-[20px] p-8 text-center text-sm text-ink-muted">
@@ -1551,10 +1553,7 @@ export function OptimizerView({
             return (
               <article
                 key={tweak.id}
-                className={cn(
-                  'surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-5',
-                  osGated && 'opacity-70'
-                )}
+                className="surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-5"
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1593,7 +1592,7 @@ export function OptimizerView({
                       )}
                       {tweak.rebootRequired && (
                         <span className="rounded-md border border-border px-2 py-0.5 text-[10.5px] font-medium text-ink-muted">
-                          Reboot
+                          Needs Restart
                         </span>
                       )}
                     </div>
@@ -1623,7 +1622,7 @@ export function OptimizerView({
                       <span>
                         Current:{' '}
                         <strong className="text-ink">
-                          {tweak.exists ? String(tweak.currentValue) : 'Unset'}
+                          {tweak.exists ? String(tweak.currentValue) : 'Not set'}
                         </strong>
                       </span>
                       <span>
@@ -1644,7 +1643,7 @@ export function OptimizerView({
                               + {comp.registryPath}\{comp.valueName}
                             </span>
                             <span className="shrink-0 text-ink-secondary numeric-table">
-                              {comp.exists ? String(comp.currentValue) : 'Unset'}
+                              {comp.exists ? String(comp.currentValue) : 'Not set'}
                               {comp.requiresAdmin && !comp.enforced ? ' (Admin policy)' : ''}
                             </span>
                           </div>

@@ -879,7 +879,7 @@ export function OverviewView({
                                     confirmKillTarget.startTime
                                   )
                                 }
-                                className="rounded-md bg-coral-accent px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                                className="rounded-md bg-coral-strong px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
                               >
                                 Confirm
                               </button>

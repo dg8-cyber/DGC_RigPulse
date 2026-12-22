@@ -81,7 +81,7 @@ class ViewErrorBoundary extends Component<
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="rounded-xl bg-emerald-accent px-4 py-2 text-xs font-semibold text-white dark:text-anchor"
+            className="rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white dark:bg-emerald-accent dark:text-anchor"
           >
             Reload App
           </button>

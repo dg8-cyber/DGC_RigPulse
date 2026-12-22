@@ -266,7 +266,7 @@ export const CURATED_TWEAKS = [
     minBuild: 15063,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Prioritizes foreground graphics/compute workloads and suppresses Windows Update driver restarts during active sessions. Windows has this on by default.',
+      'Gives your game more of the PC, and holds back driver installs and restart messages while you play. Windows has this on by default.',
     effect: 'Windows favors your game while you play, and holds back restart messages.',
     registryPath: 'HKCU:\\Software\\Microsoft\\GameBar',
     valueName: 'AutoGameModeEnabled',
@@ -278,7 +278,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'game-dvr',
-    title: 'Disable Background Game DVR Capture',
+    title: 'Turn Off Background Game Recording',
     category: 'responsiveness',
     risk: 'safe',
     requiresAdmin: false,
@@ -286,7 +286,7 @@ export const CURATED_TWEAKS = [
     minBuild: 14393,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Disables background Game DVR recording across both Windows Captures (AppCaptureEnabled) and GameConfigStore—plus the AllowGameDVR machine policy when elevated—so Windows does not reset it.',
+      'Stops Windows from recording your games in the background. If RigPulse runs as Administrator, this counts for everyone who uses this PC.',
     effect: 'Recording games with Xbox Game Bar stops working.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR',
     valueName: 'AppCaptureEnabled',
@@ -313,7 +313,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'transparency-fx',
-    title: 'Reduce Desktop Transparency Effects',
+    title: 'Turn Off Transparency Effects',
     category: 'visuals',
     risk: 'safe',
     requiresAdmin: false,
@@ -321,7 +321,7 @@ export const CURATED_TWEAKS = [
     minBuild: 10240,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Disables Mica/Acrylic compositor blur across Taskbar and Windows shell surfaces for lower DWM GPU overhead.',
+      'Shows the taskbar, Start menu, and windows in solid colors, which is a little less work for the graphics card.',
     effect: 'The taskbar, Start menu, and windows are no longer see-through.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
     valueName: 'EnableTransparency',
@@ -332,7 +332,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'bing-start-search',
-    title: 'Local-Only Start Menu Search',
+    title: 'No Web Results in Start Menu Search',
     category: 'privacy',
     risk: 'safe',
     requiresAdmin: false,
@@ -340,7 +340,7 @@ export const CURATED_TWEAKS = [
     minBuild: 18362,
     osSupportLabel: 'Win10 1903+ / Win11',
     description:
-      'Disables web/Bing search box suggestions in Windows Search so Start Menu queries stay instant and local.',
+      'The Start menu then only searches this PC, not the web (Bing).',
     effect: 'Start menu search shows no web results, and File Explorer no longer suggests earlier searches.',
     registryPath: 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer',
     valueName: 'DisableSearchBoxSuggestions',
@@ -351,15 +351,15 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'background-apps',
-    title: 'Limit Legacy Background UWP Apps',
+    title: 'Stop Store Apps From Running in the Background',
     category: 'responsiveness',
     risk: 'safe',
     requiresAdmin: false,
     rebootRequired: false,
     minBuild: 10240,
-    osSupportLabel: 'Win10 / Win11 (UWP)',
+    osSupportLabel: 'Win10 / Win11',
     description:
-      'Prevents idle Store/UWP apps from waking up in the background to consume CPU and memory.',
+      'Apps from the Microsoft Store can keep working while they are closed. This stops them, which saves some memory and processor time. Normal desktop programs are not affected.',
     effect: "Store apps can't show notifications or get updates while they are closed.",
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications',
     valueName: 'GlobalUserDisabled',
@@ -370,7 +370,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'hw-gpu-scheduling',
-    title: 'Hardware-Accelerated GPU Scheduling (HAGS)',
+    title: 'Hardware-Accelerated GPU Scheduling',
     category: 'gpu',
     risk: 'moderate',
     requiresAdmin: true,
@@ -378,7 +378,7 @@ export const CURATED_TWEAKS = [
     minBuild: 19041,
     osSupportLabel: 'Win10 2004+ / Win11',
     description:
-      'Offloads GPU frame scheduling from the CPU to the GPU hardware scheduler. Can reduce latency on modern WDDM 2.7+ GPUs (reboot required).',
+      'Lets a newer graphics card plan its own work instead of the processor. If yours can do that, Windows has the same switch in Settings, under Display and then Graphics.',
     effect: 'The graphics card plans its own work instead of the processor. Most people notice no difference.',
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers',
     valueName: 'HwSchMode',
@@ -389,7 +389,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'delivery-opt',
-    title: 'Disable P2P Windows Update Uploads',
+    title: "Don't Share Windows Updates With Other PCs",
     category: 'network',
     risk: 'safe',
     requiresAdmin: true,
@@ -397,7 +397,7 @@ export const CURATED_TWEAKS = [
     minBuild: 10240,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Sets Delivery Optimization to HTTP-only (mode 0) so Windows does not upload update chunks to other PCs over your network.',
+      'Windows can pass updates that it has downloaded on to other PCs in your network. This turns that off, so your PC no longer uploads them.',
     effect: 'Windows no longer shares downloaded updates with other PCs.',
     registryPath: 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization',
     valueName: 'DODownloadMode',
@@ -408,7 +408,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'fast-startup-off',
-    title: 'Disable Fast Startup (Clean Kernel Shutdown)',
+    title: 'Turn Off Fast Startup',
     category: 'stability',
     risk: 'safe',
     requiresAdmin: true,
@@ -416,7 +416,7 @@ export const CURATED_TWEAKS = [
     minBuild: 10240,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Turns off hybrid-hibernation shutdown so Shutdown performs a fresh kernel and driver initialization on next boot, preventing stale driver state.',
+      'With Fast Startup, shutting down only puts part of Windows to sleep. Without it, Windows and its drivers start fresh every time, which can help when a device acts up after starting the PC.',
     effect: 'Shut down turns the PC off completely, so starting it can take longer.',
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power',
     valueName: 'HiberbootEnabled',
@@ -427,7 +427,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'power-throttling',
-    title: 'Disable Background CPU Power Throttling',
+    title: 'Run Background Programs at Full Speed',
     category: 'power',
     risk: 'moderate',
     requiresAdmin: true,
@@ -436,7 +436,7 @@ export const CURATED_TWEAKS = [
     minBuild: 16299,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Ideal for plugged-in desktops: stops Windows from down-clocking background audio/build/render threads. Skip on battery laptops.',
+      'Windows slows down programs in the background to save power. This turns that off, for example for sound or video work on a desktop PC. Leave it alone on a laptop, because it drains the battery.',
     effect: 'Programs in the background run at full speed, which uses more power.',
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling',
     valueName: 'PowerThrottlingOff',
@@ -447,7 +447,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'win11-taskbar-end-task',
-    title: 'Taskbar Right-Click "End Task"',
+    title: 'Close Stuck Apps From the Taskbar',
     category: 'responsiveness',
     risk: 'safe',
     requiresAdmin: false,
@@ -455,7 +455,7 @@ export const CURATED_TWEAKS = [
     minBuild: 22621,
     osSupportLabel: 'Windows 11 22H2+',
     description:
-      'Enables the native Windows 11 Developer setting to terminate hung apps directly from their taskbar context menu without opening Task Manager.',
+      'Adds "End task" to the menu that opens when you right-click an app in the taskbar, so you can close an app that hangs without opening Task Manager.',
     effect: 'Right-clicking an app in the taskbar offers "End task".',
     registryPath:
       'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings',
@@ -467,7 +467,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'win11-start-recommendations',
-    title: 'Disable Start Menu App Promotions',
+    title: 'Turn Off Tips and App Suggestions in the Start Menu',
     category: 'privacy',
     risk: 'safe',
     requiresAdmin: false,
@@ -475,7 +475,7 @@ export const CURATED_TWEAKS = [
     minBuild: 22621,
     osSupportLabel: 'Windows 11 22H2+',
     description:
-      'Turns off promotional tips, Store app recommendations, and account nudges inside the Windows 11 Start Menu.',
+      'Turns off tips, suggestions for new apps, and reminders about your account in the Windows 11 Start menu.',
     effect: 'The Start menu shows fewer tips and suggestions.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced',
     valueName: 'Start_IrisRecommendations',
@@ -486,7 +486,7 @@ export const CURATED_TWEAKS = [
   },
   {
     id: 'win10-news-interests',
-    title: 'Disable Taskbar News & Interests Feed',
+    title: 'Turn Off News and Interests in the Taskbar',
     category: 'visuals',
     risk: 'safe',
     requiresAdmin: false,
@@ -495,7 +495,7 @@ export const CURATED_TWEAKS = [
     maxBuild: 21999,
     osSupportLabel: 'Windows 10 (1903–22H2)',
     description:
-      'Turns off the Windows 10 taskbar News & Interests widget to eliminate background WebView feed polling and taskbar clutter. Updated versions of Windows 10 may only let you do this yourself.',
+      'Removes the weather and news button from the Windows 10 taskbar, so Windows no longer loads news in the background. Updated versions of Windows 10 may only let you do this yourself.',
     effect: 'News and interests disappears from the taskbar.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Feeds',
     valueName: 'ShellFeedsTaskbarViewMode',

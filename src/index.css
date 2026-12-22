@@ -24,16 +24,18 @@
 
   --ink-primary: #14161a;
   --ink-secondary: #4a505c;
-  --ink-muted: #6b7280;
+  --ink-muted: #606773;
   --ink-on-anchor: #f7f8fa;
   --ink-on-anchor-muted: #a1a7b3;
 
-  /* Light Mode Emerald contrast guard (#059669 / #047857) + Warm Amber (#b45309 for AA text) + Coral */
+  /* Text colors stay readable (4.5:1 or more) on cards, on the page, and on their own 10% tint. In light
+     mode, that is "strong" for emerald and amber. Coral text always uses "accent", and white text on
+     coral uses "strong". */
   --accent-emerald: #059669;
-  --accent-emerald-strong: #047857;
+  --accent-emerald-strong: #046d4c;
   --accent-amber: #d97706;
-  --accent-amber-strong: #b45309;
-  --accent-coral: #dc2626;
+  --accent-amber-strong: #9f4807;
+  --accent-coral: #b91c1c;
   --accent-coral-strong: #dc2626;
 
   --shadow-card:
@@ -68,7 +70,7 @@
   --accent-emerald-strong: #34d399;
   --accent-amber: #f59e0b;
   --accent-amber-strong: #fbbf24;
-  --accent-coral: #ef4444;
+  --accent-coral: #f87171;
   --accent-coral-strong: #dc2626;
 
   --shadow-card:

@@ -504,7 +504,7 @@ export function HardwareView() {
                   d.healthStatus === 'Healthy'
                     ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                     : d.healthStatus === 'Unhealthy'
-                      ? 'bg-coral-accent text-white'
+                      ? 'bg-coral-strong text-white'
                       : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor';
                 const wearBarClass =
                   smart?.wearStatus === 'critical'

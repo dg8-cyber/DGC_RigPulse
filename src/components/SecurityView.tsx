@@ -854,7 +854,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
           <button
             type="button"
             onClick={() => setBanner(null)}
-            className="text-xs font-semibold text-ink-muted hover:text-ink"
+            className="text-xs font-semibold text-ink-secondary hover:text-ink"
           >
             Dismiss
           </button>
@@ -1363,7 +1363,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                   </div>
                 ) : threats.detections.length === 0 ? (
                   <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-border bg-elevated p-8 text-center">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-accent text-white dark:text-anchor">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor">
                       <CheckCircle2 size={22} />
                     </div>
                     <div className="font-display text-[15px] font-bold text-ink">
@@ -1475,8 +1475,9 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                 <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
                   These apps have rules letting them accept incoming network connections. Watch out
                   for unfamiliar apps open on <strong>Public Wi-Fi</strong> or{' '}
-                  <strong>Missing Apps</strong> left behind after uninstalling old software. Core
-                  Windows networking rules stay locked so your internet can never break.
+                  <strong>Missing Apps</strong> left behind after uninstalling old software. The
+                  rules that belong to Windows itself are locked here, so you can&apos;t turn off
+                  one that Windows needs.
                 </p>
               </div>
               <button
@@ -1867,7 +1868,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                 className={cn(
                   'flex h-12 w-12 items-center justify-center rounded-2xl',
                   exclusions.realTimeEnabled
-                    ? 'bg-emerald-accent text-white dark:text-anchor'
+                    ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                     : 'border border-amber-accent/30 bg-elevated text-amber-strong dark:text-amber-accent'
                 )}
               >

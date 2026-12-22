@@ -130,7 +130,7 @@ function healthPillClass(health: IntegrityRunResult['health']): string {
       return 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor';
     case 'corrupted':
     case 'error':
-      return 'bg-coral-accent text-white';
+      return 'bg-coral-strong text-white';
     default:
       return 'bg-elevated text-ink-secondary';
   }
@@ -1374,7 +1374,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                                   ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                                   : row.status === 'degraded'
                                     ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
-                                    : 'bg-coral-accent text-white'
+                                    : 'bg-coral-strong text-white'
                               )}
                             >
                               {row.status === 'good'
@@ -1425,7 +1425,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                           'shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold numeric-table',
                           item.ok
                             ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
-                            : 'bg-coral-accent text-white'
+                            : 'bg-coral-strong text-white'
                         )}
                       >
                         {item.ok ? `${item.latencyMs} ms` : 'Failed'}
@@ -1673,7 +1673,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="surface-card-crafted rounded-[20px] p-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink-muted">Listening Ports</span>
+                <span className="text-xs font-medium text-ink-muted">Waiting for Connections</span>
                 <span className="text-[10.5px] text-ink-muted">TCP</span>
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
@@ -1682,7 +1682,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 </span>
                 {sockets && (
                   <span
-                    title="Listening on all network addresses (0.0.0.0 / ::)"
+                    title="Other devices in your network may be able to reach these (0.0.0.0 / ::)"
                     className={cn(
                       'rounded-md px-2 py-0.5 text-[10.5px] font-semibold numeric-table',
                       sockets.summary.wildcardTcpListeningCount > 0
@@ -1751,7 +1751,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 {(
                   [
                     { id: 'all', label: 'All' },
-                    { id: 'listening', label: 'Listening' },
+                    { id: 'listening', label: 'Waiting' },
                     { id: 'established', label: 'Active' },
                     { id: 'external', label: 'Internet' },
                     { id: 'wildcard', label: 'Open to All', title: '0.0.0.0 / ::' },
@@ -1816,7 +1816,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                 <strong className="font-mono text-ink numeric-table">
                   {sockets.summary.totalSockets}
                 </strong>{' '}
-                active connections (listening &amp; active first).
+                connections (waiting and active ones first).
               </div>
             )}
 
@@ -1881,7 +1881,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                         item.protocol === 'UDP'
                           ? 'Open'
                           : item.state === 'Listen'
-                            ? 'Listening'
+                            ? 'Waiting'
                             : item.state === 'Established'
                               ? 'Active'
                               : item.state;
@@ -2022,7 +2022,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       reliability.summary.status === 'stable'
                         ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
                         : reliability.summary.status === 'critical'
-                          ? 'bg-coral-accent text-white'
+                          ? 'bg-coral-strong text-white'
                           : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                     )}
                   >
@@ -2054,7 +2054,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   {formatEventCount('bsod-power', reliability?.summary.bsodPowerCount)}
                 </span>
                 {reliability && reliability.summary.minidumpCount > 0 && (
-                  <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white numeric-table">
+                  <span className="rounded-md bg-coral-strong px-2 py-0.5 text-[10.5px] font-semibold text-white numeric-table">
                     {reliability.summary.minidumpCount} crash report
                     {reliability.summary.minidumpCount === 1 ? '' : 's'}
                   </span>
@@ -2202,7 +2202,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                           active
                             ? 'bg-white/20 text-inherit dark:bg-black/20'
                             : pill.id === 'bsod-power' && pill.count > 0
-                              ? 'bg-coral-accent text-white'
+                              ? 'bg-coral-strong text-white'
                               : pill.count > 0 && pill.id !== 'all'
                                 ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                                 : 'bg-elevated text-ink-muted'
@@ -2296,9 +2296,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   const expanded = expandedEventId === ev.id;
                   const severityClass =
                     ev.severity === 'critical'
-                      ? 'bg-coral-accent text-white'
+                      ? 'bg-coral-strong text-white'
                       : ev.severity === 'error'
-                        ? 'bg-coral-accent/90 text-white'
+                        ? 'bg-coral-strong text-white'
                         : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor';
                   const severityLabel =
                     ev.severity === 'critical'

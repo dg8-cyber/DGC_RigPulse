@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Update Check Described Accurately** (`README.md`, `SECURITY.md`, `docs/CODE_SIGNING.md`): The documents called the automatic update check "opt-in", but it is on by default. They now say so, explain when it runs, what it sends, and how to turn it off, and list the actions that go online after a click. The app's behavior is unchanged.
+- **Everyday Words Instead of Technical Ones** (`server/lib/optimizer.mjs`, `server/lib/storage-analyzer.mjs`, `OptimizerView`, `OverviewView`, `DiagnosticsView`, `SecurityView`): Names such as "Curated Tweaks", "HAGS", "P2P update uploads", "Default / Unset" and "Listening Ports" are gone, and every tweak now says in plain English what it does. The promise that "your internet can never break" is gone too, because no app can keep it.
 
 ### Fixed
 - **Quick Scan Results Match Windows Defender** (`SecurityView`, `server/lib/security.mjs`): Exit code `2` was shown as "found a threat and Windows Defender handled it", although Microsoft documents it as *not* removed, action needed, or a failed scan. It now reads "needs your attention" with an **Open Windows Security** button. After exit code `0`, RigPulse checks the threat history before saying "No threats found", and says so if threats were caught or the history could not be read.
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **More Time to Start on a Slow PC** (`launcher`, `server/index.mjs`): The launcher gave up after 8 seconds, while RigPulse first waited for a slow administrator check. RigPulse now answers right away, and the launcher waits up to 30 seconds.
 - **Overview Numbers You Can Check** (`OverviewView`, `CleanerView`, `server/lib/telemetry.mjs`, `server/lib/telemetry-worker.ps1`): **Free Capacity** was an invented mix of processor load and memory use, and is now simply how much memory is free. **% Active** for disks counted waiting requests, so a healthy drive could look overloaded. It now shows how much of the time your busiest drive was working. Drive bars turned amber once a drive was half full. They now do so below 20% free space, and turn red below 10%. **Running Apps** says that it only lists the apps that use the most memory.
 - **Errors You Can Read** (`server/lib/ps.mjs`, `server/lib/error-log.mjs`, `server/index.mjs`, `src/lib/api.ts`): Errors from Windows could appear as raw XML, as a very long command line, or as "spawn powershell.exe ENOENT". RigPulse now shows the one sentence that matters. An error that it didn't expect only said "Internal server error" and left no trace. Its details are now saved in `error-log.txt` in the data folder, which stays on your PC.
+- **Faint Text Is Easier to Read** (`src/index.css`, all views): Tweaks and cleaner entries that don't apply to your PC were greyed out too much, and some red, green, and amber labels were too faint, in both themes. All of these now have at least the usual minimum contrast of 4.5 to 1.
 
 ## [1.4.0] - 2026-12-21
 

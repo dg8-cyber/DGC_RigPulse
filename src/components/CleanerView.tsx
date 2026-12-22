@@ -567,7 +567,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                   <button
                     type="button"
                     onClick={() => setLastOutcome(null)}
-                    className="shrink-0 text-xs font-semibold text-ink-muted hover:text-ink"
+                    className="shrink-0 text-xs font-semibold text-ink-secondary hover:text-ink"
                   >
                     Dismiss
                   </button>
@@ -584,7 +584,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
               <button
                 type="button"
                 onClick={() => setActionError(null)}
-                className="shrink-0 text-xs font-semibold text-ink-muted hover:text-ink"
+                className="shrink-0 text-xs font-semibold text-ink-secondary hover:text-ink"
               >
                 Dismiss
               </button>
@@ -648,12 +648,13 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                     : 'Clean Selected'}
                 </button>
               ) : (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-ink-secondary">This can&apos;t be undone.</span>
                   <button
                     type="button"
                     disabled={cleaning}
                     onClick={() => void handleClean()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-coral-accent px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-coral-strong px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
                   >
                     <ShieldAlert size={14} />
                     {cleaning ? 'Cleaning...' : 'Confirm Delete'}
@@ -712,7 +713,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                       }}
                       className={cn(
                         'flex flex-col justify-between gap-3 px-5 py-4 transition-colors sm:flex-row sm:items-center',
-                        cleanable ? 'cursor-pointer' : !target.blockedReason && 'opacity-75',
+                        cleanable && 'cursor-pointer',
                         checked ? 'bg-emerald-accent/[0.04]' : cleanable ? 'hover:bg-elevated/60' : ''
                       )}
                     >
@@ -819,7 +820,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                         {emptyTargets.map((target) => (
                           <div
                             key={target.id}
-                            className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs opacity-70"
+                            className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
                           >
                             <div className="min-w-0">
                               <div className="font-medium text-ink">{target.name}</div>
@@ -855,7 +856,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
               <button
                 type="button"
                 onClick={() => setExplorerBanner(null)}
-                className="shrink-0 text-xs font-semibold text-ink-muted hover:text-ink"
+                className="shrink-0 text-xs font-semibold text-ink-secondary hover:text-ink"
               >
                 Dismiss
               </button>
@@ -872,7 +873,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
               <button
                 type="button"
                 onClick={() => void loadStorageOverview(true)}
-                className="rounded-xl bg-emerald-accent px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:text-anchor"
+                className="rounded-xl bg-emerald-strong px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
               >
                 Retry
               </button>
@@ -1088,7 +1089,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                 <button
                   type="button"
                   onClick={handleStopStorageScan}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-accent px-3 py-1.5 text-xs font-semibold text-white dark:text-anchor"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-strong px-3 py-1.5 text-xs font-semibold text-white dark:bg-amber-accent dark:text-anchor"
                 >
                   <X size={13} />
                   Stop Scan

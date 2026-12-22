@@ -643,7 +643,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             <div key={p.deviceId} className="mt-3 border-t border-border pt-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-display text-sm font-semibold text-ink">{p.deviceName}</span>
-                <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white">
+                <span className="rounded-md bg-coral-strong px-2 py-0.5 text-[10.5px] font-semibold text-white">
                   Code {p.errorCode}
                 </span>
                 {p.deviceName === 'Unknown device' && (
@@ -722,7 +722,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                         </td>
                         <td className="px-5 py-3 text-right">
                           {d.health === 'error' ? (
-                            <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white">
+                            <span className="rounded-md bg-coral-strong px-2 py-0.5 text-[10.5px] font-semibold text-white">
                               Device Error
                             </span>
                           ) : d.health === 'unsigned' ? (
@@ -1078,7 +1078,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                                     type="button"
                                     disabled={isWingetBusy}
                                     onClick={() => void handleWingetAction(pkg, rowKey, 'uninstall')}
-                                    className="rounded-xl bg-coral-accent px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
+                                    className="rounded-xl bg-coral-strong px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
                                   >
                                     Confirm Uninstall
                                   </button>

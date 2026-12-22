@@ -298,7 +298,7 @@ export function formatHealthReportMarkdown(report) {
     const o = report.optimizer;
     lines.push(`## Optimizer & Startup State`);
     lines.push(`- **Active Power Plan:** ${o.activePowerPlan || 'Unknown'}`);
-    lines.push(`- **Curated Tweaks Optimized:** ${o.tweaksOptimized} / ${o.tweaksSupported}`);
+    lines.push(`- **Tweaks Applied:** ${o.tweaksOptimized} / ${o.tweaksSupported}`);
     if (o.optimizedTweakIds.length > 0) {
       lines.push(`- **Active Tweak IDs:** \`${o.optimizedTweakIds.join('`, `')}\``);
     }
