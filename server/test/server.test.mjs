@@ -27,6 +27,7 @@ import {
   validateCustomProfileInput,
 } from '../lib/optimizer.mjs';
 import {
+  getServiceKind,
   isProtectedScheduledTask,
   isProtectedWindowsService,
   normalizeServiceStartType,
@@ -2310,21 +2311,48 @@ describe('DGC_RigPulse v1.1.0 features', () => {
       canApply: !t.requiresAdmin,
     }));
 
-    const gamingOnLaptop = evaluatePresetSummary(
-      OPTIMIZER_PRESETS.find((p) => p.id === 'gaming-low-latency'),
-      mockTweaks,
-      { hasBattery: true, isAdmin: false }
-    );
-    assert.equal(gamingOnLaptop.batterySkippedCount, 1); // power-throttling skipped
-    assert.equal(gamingOnLaptop.optimizedCount, 1); // game-mode already active
-    assert.ok(gamingOnLaptop.adminSkippedCount >= 1);
-
     const plans = [
       { guid: '381b4222-f694-41f0-9685-ff5bb260df2e', name: 'Balanced', active: true },
       { guid: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', name: 'High performance', active: false },
     ];
+
+    const gaming = OPTIMIZER_PRESETS.find((p) => p.id === 'gaming-low-latency');
+    const onLaptop = evaluatePresetSummary(gaming, mockTweaks, { hasBattery: true, plans });
+    assert.equal(onLaptop.batterySkippedCount, 2); // power-throttling and the power plan skipped
+    assert.equal(onLaptop.powerPlanChange, null);
+    assert.equal(onLaptop.optimizedCount, 1); // game-mode already active
+    assert.ok(onLaptop.adminSkippedCount >= 1);
+
+    const onDesktop = evaluatePresetSummary(gaming, mockTweaks, { plans });
+    assert.equal(onDesktop.batterySkippedCount, 0);
+    assert.deepEqual(onDesktop.powerPlanChange, { from: 'Balanced', to: 'High performance' });
+
     assert.equal(pickPreferredPowerPlan(plans, 'high')?.name, 'High performance');
     assert.equal(pickPreferredPowerPlan(plans, 'balanced')?.name, 'Balanced');
+  });
+
+  it('says in plain words what every tweak does', () => {
+    for (const tweak of CURATED_TWEAKS) assert.match(tweak.effect, /^[A-Z].{20,}\.$/, tweak.id);
+  });
+
+  it('recognizes services that are risky to turn off', () => {
+    const services = [
+      ['security', 'avast! Antivirus', 'Avast Antivirus', 'Gen Digital Inc.'],
+      ['security', 'AVP21.3', 'Kaspersky Anti-Virus Service 21.3', 'AO Kaspersky Lab'],
+      ['security', 'ekrn', 'ESET Service', 'ESET'],
+      ['security', 'MBAMService', 'Malwarebytes Service', 'Malwarebytes'],
+      ['security', 'VSSERV', 'Bitdefender Virus Shield', null],
+      ['anti-cheat', 'BEService', 'BattlEye Service', null],
+      ['anti-cheat', 'EasyAntiCheat_EOS', 'Easy Anti-Cheat (Epic Online Services)', 'Epic Games, Inc.'],
+      ['anti-cheat', 'FACEITService', 'FACEIT Service', null],
+      ['anti-cheat', 'vgc', 'vgc', 'Riot Games, Inc.'],
+      [null, 'gupdate', 'Google Update Service (gupdate)', 'Google LLC'],
+      [null, 'PresetService', 'Preset Service', undefined],
+      [null, 'Steam Client Service', 'Steam Client Service', 'Valve Corporation'],
+    ];
+    for (const [kind, name, displayName, company] of services) {
+      assert.equal(getServiceKind({ name, displayName, company }), kind, name);
+    }
   });
 
   it('strictly protects core Windows services and Microsoft scheduled tasks from modification', () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -54,6 +54,112 @@ function describePowerPlan(name: string): string {
   return 'Custom Windows power plan';
 }
 
+function listProfileEffects({ changes, powerPlanChange, preferredPlan }: OptimizerPreset): string[] {
+  const effects = changes.map((change) => change.effect);
+  if (powerPlanChange) {
+    const { from, to } = powerPlanChange;
+    effects.push(
+      `The power plan changes${from ? ` from "${from}"` : ''} to "${to}", which ` +
+        (preferredPlan === 'high'
+          ? 'is faster but uses more power.'
+          : 'saves power when the PC has little to do.')
+    );
+  }
+  if (changes.some((change) => change.rebootRequired)) {
+    effects.push('Some of this only takes effect after you restart the PC.');
+  }
+  return effects;
+}
+
+/** What to know before a service gets this startup mode, or null when there is nothing to ask. */
+function getServiceQuestion(svc: ThirdPartyServiceItem, startType: ThirdPartyServiceItem['startType']) {
+  if (startType === svc.startType) return null;
+  const turnsOff = startType === 'Disabled';
+  const startsLess = startType === 'Manual' && svc.startType === 'Automatic';
+  if (!turnsOff && !(startsLess && svc.kind === 'security')) return null;
+
+  const effects: string[] = [];
+  if (svc.kind === 'security') {
+    effects.push('It looks like part of a security program. Your PC may not be protected without it.');
+  } else if (svc.kind === 'anti-cheat') {
+    effects.push("It looks like part of an anti-cheat program. Games that need it won't start.");
+  } else {
+    effects.push('Programs that need it may stop working.');
+  }
+  const later = turnsOff ? "won't start again" : 'only starts when something needs it';
+  effects.push(
+    svc.state === 'Running'
+      ? `It keeps running until you restart the PC. After that it ${later}.`
+      : `It ${later}.`
+  );
+  effects.push('You can change it back here, or undo it in Safety & Updates.');
+  return {
+    title: turnsOff ? `Disable "${svc.displayName}"?` : `Set "${svc.displayName}" to Manual?`,
+    effects,
+    confirmLabel: turnsOff ? 'Disable' : 'Set to Manual',
+  };
+}
+
+/** Says in plain words what a choice will do, and asks before it is made. */
+function AskFirst({
+  title,
+  effects,
+  children,
+  confirmLabel,
+  disabled,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  effects: string[];
+  children?: ReactNode;
+  confirmLabel: string;
+  disabled: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const id = useId();
+  return (
+    <div className="rounded-xl border border-amber-accent/40 bg-amber-accent/10 px-3.5 py-3 text-xs leading-relaxed text-ink-secondary">
+      <div id={id}>
+        <p className="flex items-start gap-2 font-semibold text-ink">
+          <AlertTriangle
+            size={14}
+            className="mt-0.5 shrink-0 text-amber-strong dark:text-amber-accent"
+          />
+          {title}
+        </p>
+        <ul className="mt-1.5 list-disc space-y-1 pl-5">
+          {effects.map((effect) => (
+            <li key={effect}>{effect}</li>
+          ))}
+        </ul>
+        {children}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          autoFocus
+          aria-describedby={id}
+          disabled={disabled}
+          onClick={onCancel}
+          className="rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onConfirm}
+          className="rounded-xl bg-amber-strong px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-amber-accent dark:text-anchor"
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function OptimizerView({
   isAdmin,
   hasBattery = false,
@@ -83,6 +189,10 @@ export function OptimizerView({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmTweakId, setConfirmTweakId] = useState<string | null>(null);
   const [confirmPresetId, setConfirmPresetId] = useState<string | null>(null);
+  const [confirmService, setConfirmService] = useState<{
+    name: string;
+    startType: ThirdPartyServiceItem['startType'];
+  } | null>(null);
   const [expandedTechIds, setExpandedTechIds] = useState<Set<string>>(() => new Set());
   const [plansError, setPlansError] = useState<string | null>(null);
   const [tweaksError, setTweaksError] = useState<string | null>(null);
@@ -347,12 +457,6 @@ export function OptimizerView({
 
   async function handleTweakAction(tweak: CuratedTweak, mode: 'recommended' | 'default') {
     if (busyKey !== null || mutatingRef.current) return;
-    const needsConfirm =
-      mode === 'recommended' && (tweak.risk === 'moderate' || tweak.rebootRequired);
-    if (needsConfirm && confirmTweakId !== tweak.id) {
-      setConfirmTweakId(tweak.id);
-      return;
-    }
     setConfirmTweakId(null);
     mutatingRef.current = true;
     setBusyKey(`tweak:${tweak.id}`);
@@ -436,10 +540,6 @@ export function OptimizerView({
 
   async function handleApplyPreset(preset: OptimizerPreset) {
     if (busyKey !== null || mutatingRef.current) return;
-    if (confirmPresetId !== preset.id) {
-      setConfirmPresetId(preset.id);
-      return;
-    }
     setConfirmPresetId(null);
     mutatingRef.current = true;
     setBusyKey(`preset:${preset.id}`);
@@ -516,9 +616,10 @@ export function OptimizerView({
 
   async function handleServiceStartType(
     svc: ThirdPartyServiceItem,
-    startType: 'Automatic' | 'Manual' | 'Disabled'
+    startType: ThirdPartyServiceItem['startType']
   ) {
     if (svc.startType === startType || busyKey !== null || mutatingRef.current) return;
+    setConfirmService(null);
     mutatingRef.current = true;
     setBusyKey(`service:${svc.name}`);
     setBanner(null);
@@ -789,6 +890,7 @@ export function OptimizerView({
   }, [tweaks, hideUnsupported]);
 
   const supportedTweaks = useMemo(() => tweaks.filter((t) => t.supported), [tweaks]);
+  const askedPreset = presets.find((p) => p.id === confirmPresetId && p.pendingCount > 0);
   const unsupportedCount = tweaks.length - supportedTweaks.length;
   const optimizedCount = useMemo(
     () => supportedTweaks.filter((t) => t.isOptimized).length,
@@ -1123,7 +1225,6 @@ export function OptimizerView({
           <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
             {presets.map((preset) => {
               const isBusy = busyKey === `preset:${preset.id}`;
-              const confirming = confirmPresetId === preset.id;
               const confirmingDelete = confirmDeleteId === preset.id;
               const fullyApplied =
                 preset.applicableCount > 0 && preset.optimizedCount >= preset.applicableCount;
@@ -1132,7 +1233,10 @@ export function OptimizerView({
               return (
                 <article
                   key={preset.id}
-                  className="flex flex-col justify-between gap-3.5 rounded-2xl border border-border bg-elevated p-4"
+                  className={cn(
+                    'flex flex-col justify-between gap-3.5 rounded-2xl border bg-elevated p-4',
+                    askedPreset === preset ? 'border-amber-accent' : 'border-border'
+                  )}
                 >
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1168,7 +1272,7 @@ export function OptimizerView({
                         ? `${preset.adminSkippedCount} need Admin`
                         : preset.requiresReboot && !fullyApplied
                           ? 'Includes restart setting'
-                          : preset.preferredPlan === 'high'
+                          : preset.preferredPlan === 'high' && !hasBattery
                             ? 'High Perf plan'
                             : preset.preferredPlan === 'balanced'
                               ? 'Balanced plan'
@@ -1224,30 +1328,11 @@ export function OptimizerView({
                           <Check size={13} />
                           Applied
                         </span>
-                      ) : confirming ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => setConfirmPresetId(null)}
-                            className="rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink disabled:opacity-40"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => void handleApplyPreset(preset)}
-                            className="rounded-xl bg-amber-strong px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-amber-accent dark:text-anchor"
-                          >
-                            {isBusy ? 'Applying...' : 'Confirm'}
-                          </button>
-                        </>
                       ) : (
                         <button
                           type="button"
                           disabled={busyKey !== null || preset.pendingCount === 0}
-                          onClick={() => void handleApplyPreset(preset)}
+                          onClick={() => setConfirmPresetId(preset.id)}
                           className="rounded-xl bg-emerald-strong px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                         >
                           {isBusy
@@ -1265,6 +1350,38 @@ export function OptimizerView({
               );
             })}
           </div>
+
+          {askedPreset && (
+            <div className="mt-3.5">
+              <AskFirst
+                key={askedPreset.id}
+                title={`Apply "${askedPreset.title}"? This changes on your PC:`}
+                effects={listProfileEffects(askedPreset)}
+                confirmLabel="Apply Profile"
+                disabled={busyKey !== null}
+                onConfirm={() => void handleApplyPreset(askedPreset)}
+                onCancel={() => setConfirmPresetId(null)}
+              >
+                {askedPreset.skipped.length > 0 && (
+                  <>
+                    <p className="mt-2.5 font-semibold text-ink">Left out:</p>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-5">
+                      {[...new Set(askedPreset.skipped.map((s) => s.reason))].map((reason) => (
+                        <li key={reason}>
+                          {reason}:{' '}
+                          {askedPreset.skipped
+                            .filter((s) => s.reason === reason)
+                            .map((s) => s.title)
+                            .join(', ')}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                <p className="mt-2.5">You can undo each change in Safety &amp; Updates.</p>
+              </AskFirst>
+            </div>
+          )}
         </section>
       )}
 
@@ -1427,7 +1544,6 @@ export function OptimizerView({
             const adminLocked = tweak.requiresAdmin && !isAdmin;
             const osGated = !tweak.supported;
             const disabled = osGated || adminLocked || busyKey !== null;
-            const confirming = confirmTweakId === tweak.id;
             const techExpanded = expandedTechIds.has(tweak.id);
             const showOsBadge =
               Boolean(tweak.osSupportLabel) && tweak.osSupportLabel !== 'Win10 / Win11';
@@ -1576,30 +1692,17 @@ export function OptimizerView({
                         <RotateCcw size={13} />
                         {isBusy ? 'Working...' : 'Restore Default'}
                       </button>
-                    ) : confirming ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => setConfirmTweakId(null)}
-                          className="rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink disabled:opacity-40"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => void handleTweakAction(tweak, 'recommended')}
-                          className="rounded-xl bg-amber-strong px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-amber-accent dark:text-anchor"
-                        >
-                          {isBusy ? 'Applying...' : 'Confirm'}
-                        </button>
-                      </>
                     ) : (
                       <button
                         type="button"
                         disabled={disabled}
-                        onClick={() => void handleTweakAction(tweak, 'recommended')}
+                        onClick={() => {
+                          if (tweak.risk === 'moderate' || tweak.rebootRequired) {
+                            setConfirmTweakId(tweak.id);
+                          } else {
+                            void handleTweakAction(tweak, 'recommended');
+                          }
+                        }}
                         className="rounded-xl bg-emerald-strong px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                       >
                         {isBusy ? 'Applying...' : 'Apply Tweak'}
@@ -1607,6 +1710,23 @@ export function OptimizerView({
                     )}
                   </div>
                 </div>
+
+                {confirmTweakId === tweak.id && !tweak.isOptimized && (
+                  <AskFirst
+                    title={`Apply "${tweak.title}"?`}
+                    effects={[
+                      tweak.effect,
+                      ...(tweak.rebootRequired
+                        ? ['It only takes effect after you restart the PC.']
+                        : []),
+                      'You can go back with Restore Default, or undo it in Safety & Updates.',
+                    ]}
+                    confirmLabel="Apply Tweak"
+                    disabled={disabled}
+                    onConfirm={() => void handleTweakAction(tweak, 'recommended')}
+                    onCancel={() => setConfirmTweakId(null)}
+                  />
+                )}
               </article>
             );
           })}
@@ -1986,61 +2106,77 @@ export function OptimizerView({
               filteredServices.map((svc) => {
                 const isBusy = busyKey === `service:${svc.name}`;
                 const locked = svc.requiresAdmin && !isAdmin;
+                const wanted = confirmService?.name === svc.name ? confirmService.startType : null;
+                const question = wanted && getServiceQuestion(svc, wanted);
                 return (
-                  <div
-                    key={svc.name}
-                    className="flex flex-col justify-between gap-3 px-5 py-3.5 lg:flex-row lg:items-center"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display text-sm font-semibold text-ink">
-                          {svc.displayName}
-                        </span>
-                        <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary">
-                          {svc.name}
-                        </span>
-                        <span
-                          className={cn(
-                            'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
-                            svc.state === 'Running'
-                              ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
-                              : 'bg-elevated text-ink-muted'
-                          )}
-                        >
-                          {svc.state}
-                        </span>
-                        {svc.company && (
-                          <span className="text-[11px] text-ink-muted">{svc.company}</span>
-                        )}
-                      </div>
-                      <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
-                        {svc.pathName}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1 rounded-xl border border-border bg-elevated p-1">
-                      {(['Automatic', 'Manual', 'Disabled'] as const).map((mode) => {
-                        const active = svc.startType === mode;
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            disabled={locked || busyKey !== null || active}
-                            onClick={() => void handleServiceStartType(svc, mode)}
+                  <div key={svc.name} className="flex flex-col gap-3 px-5 py-3.5">
+                    <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-display text-sm font-semibold text-ink">
+                            {svc.displayName}
+                          </span>
+                          <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary">
+                            {svc.name}
+                          </span>
+                          <span
                             className={cn(
-                              'rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50',
-                              active
-                                ? mode === 'Disabled'
-                                  ? 'bg-amber-strong text-white opacity-100! dark:bg-amber-accent dark:text-anchor'
-                                  : 'bg-anchor text-on-anchor opacity-100! dark:bg-emerald-accent dark:text-anchor'
-                                : 'text-ink-secondary hover:text-ink'
+                              'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                              svc.state === 'Running'
+                                ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                                : 'bg-elevated text-ink-muted'
                             )}
                           >
-                            {isBusy && active ? '...' : mode === 'Automatic' ? 'Auto' : mode}
-                          </button>
-                        );
-                      })}
+                            {svc.state}
+                          </span>
+                          {svc.company && (
+                            <span className="text-[11px] text-ink-muted">{svc.company}</span>
+                          )}
+                        </div>
+                        <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
+                          {svc.pathName}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1 rounded-xl border border-border bg-elevated p-1">
+                        {(['Automatic', 'Manual', 'Disabled'] as const).map((mode) => {
+                          const active = svc.startType === mode;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              disabled={locked || busyKey !== null || active}
+                              onClick={() => {
+                                if (getServiceQuestion(svc, mode)) {
+                                  setConfirmService({ name: svc.name, startType: mode });
+                                } else {
+                                  void handleServiceStartType(svc, mode);
+                                }
+                              }}
+                              className={cn(
+                                'rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50',
+                                active
+                                  ? mode === 'Disabled'
+                                    ? 'bg-amber-strong text-white opacity-100! dark:bg-amber-accent dark:text-anchor'
+                                    : 'bg-anchor text-on-anchor opacity-100! dark:bg-emerald-accent dark:text-anchor'
+                                  : 'text-ink-secondary hover:text-ink'
+                              )}
+                            >
+                              {isBusy && active ? '...' : mode === 'Automatic' ? 'Auto' : mode}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
+                    {wanted && question && (
+                      <AskFirst
+                        key={wanted}
+                        {...question}
+                        disabled={busyKey !== null}
+                        onConfirm={() => void handleServiceStartType(svc, wanted)}
+                        onCancel={() => setConfirmService(null)}
+                      />
+                    )}
                   </div>
                 );
               })

@@ -371,19 +371,19 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
 
   const activeTargets = filtered.filter((t) => t.ok === false || (t.exists && t.bytes > 0));
   const emptyTargets = filtered.filter((t) => t.ok !== false && (!t.exists || t.bytes === 0));
-  const selectableVisible = filtered.filter(isTargetCleanable);
-  const allVisibleSelected =
-    selectableVisible.length > 0 && selectableVisible.every((t) => selectedIds.has(t.id));
+  // "Review first" items are only cleaned when someone picks them one by one.
+  const safeVisible = filtered.filter((t) => isTargetCleanable(t) && t.risk === 'safe');
+  const allSafeSelected = safeVisible.length > 0 && safeVisible.every((t) => selectedIds.has(t.id));
 
   function handleSelectToggleAll() {
     if (cleaning || cleaningRef.current) return;
     setConfirming(false);
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const t of selectableVisible) next.delete(t.id);
+      if (allSafeSelected) {
+        for (const t of filtered) next.delete(t.id);
       } else {
-        for (const t of selectableVisible) next.add(t.id);
+        for (const t of safeVisible) next.add(t.id);
       }
       return next;
     });
@@ -604,13 +604,13 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                   {tab.label}
                 </button>
               ))}
-              {selectableVisible.length > 0 && (
+              {safeVisible.length > 0 && (
                 <button
                   type="button"
                   onClick={handleSelectToggleAll}
                   className="ml-1 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
                 >
-                  {allVisibleSelected ? 'Clear Selection' : 'Select All'}
+                  {allSafeSelected ? 'Clear Selection' : 'Select Safe Items'}
                 </button>
               )}
               <button

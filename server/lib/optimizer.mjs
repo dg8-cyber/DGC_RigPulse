@@ -57,7 +57,7 @@ export const OPTIMIZER_PRESETS = [
     title: 'Gaming & Low-Latency',
     badge: 'Performance',
     description:
-      'Maximizes foreground responsiveness, disables background Game DVR and P2P update uploads, enables HAGS, and activates High/Ultimate Performance power.',
+      'For gaming PCs. Favors your games, turns off game recording, limits background apps, and picks the fastest power plan.',
     tweakIds: [
       'game-mode',
       'game-dvr',
@@ -77,7 +77,7 @@ export const OPTIMIZER_PRESETS = [
     title: 'Workstation & Focus',
     badge: 'Balanced Pro',
     description:
-      'Removes Start Menu web/promo clutter, restricts idle UWP wakeups, enforces clean kernel shutdowns, and eliminates CPU throttling on plugged-in desktops.',
+      'For desktop PCs used for work. Keeps web results and promotions out of the Start menu, limits background apps, and picks the fastest power plan.',
     tweakIds: [
       'bing-start-search',
       'background-apps',
@@ -95,7 +95,7 @@ export const OPTIMIZER_PRESETS = [
     title: 'Laptop Quiet & Battery',
     badge: 'Battery Safe',
     description:
-      'Cuts background GPU/DWM blur, Game DVR capture, and Start/WebView noise while preserving Windows CPU power throttling and Balanced power efficiency.',
+      'For laptops. Turns off see-through effects and game recording, limits background apps, and picks the Balanced power plan.',
     tweakIds: [
       'game-dvr',
       'transparency-fx',
@@ -129,29 +129,51 @@ export function pickPreferredPowerPlan(plans, preferredPlan) {
   return null;
 }
 
-export function evaluatePresetSummary(preset, tweaks, { hasBattery = false, isAdmin = false } = {}) {
-  const tweakMap = new Map(tweaks.map((t) => [t.id, t]));
-  let applicableCount = 0;
-  let optimizedCount = 0;
-  let adminSkippedCount = 0;
-  let batterySkippedCount = 0;
-  let requiresReboot = false;
+const LEFT_OUT = {
+  account: 'Belongs to one person, and DGC_RigPulse may be running as a different Windows account',
+  windows: 'Not available in this version of Windows',
+  battery: 'This PC has a battery',
+  admin: 'Needs Administrator',
+};
 
+/**
+ * Sorts the settings of a profile into what it changes on this PC, what is on already, and what it
+ * leaves out. `newPlan` is the power plan it switches to, or null. The question before applying a
+ * profile and applying it both use this, so they agree.
+ */
+function planPreset(preset, tweaks, plans, hasBattery) {
+  const changes = [];
+  const alreadyOptimized = [];
+  const skipped = [];
   for (const id of preset.tweakIds) {
-    const t = tweakMap.get(id);
-    if (!t || !t.supported) continue;
-    if (hasBattery && t.desktopOnly) {
-      batterySkippedCount += 1;
-      continue;
-    }
-    applicableCount += 1;
-    if (t.isOptimized) {
-      optimizedCount += 1;
-    } else {
-      if (t.requiresAdmin && !isAdmin) adminSkippedCount += 1;
-      if (t.rebootRequired) requiresReboot = true;
-    }
+    const known = CURATED_TWEAKS.find((t) => t.id === id);
+    if (!known) continue;
+    const { title, effect, rebootRequired } = known;
+    const leaveOut = (reason) => skipped.push({ id, title, reason });
+
+    // getTweaksStatus leaves personal settings out while they are blocked
+    const tweak = tweaks.find((t) => t.id === id);
+    if (!tweak) leaveOut(LEFT_OUT.account);
+    else if (!tweak.supported) leaveOut(LEFT_OUT.windows);
+    else if (hasBattery && tweak.desktopOnly) leaveOut(LEFT_OUT.battery);
+    else if (tweak.isOptimized) alreadyOptimized.push({ id, title });
+    else if (!tweak.canApply) leaveOut(LEFT_OUT.admin);
+    else changes.push({ id, title, effect, rebootRequired });
   }
+
+  let newPlan = pickPreferredPowerPlan(plans, preset.preferredPlan);
+  if (newPlan?.active) newPlan = null;
+  if (newPlan && hasBattery && preset.preferredPlan === 'high') {
+    skipped.push({ id: 'power-plan', title: `Power plan "${newPlan.name}"`, reason: LEFT_OUT.battery });
+    newPlan = null;
+  }
+  return { changes, alreadyOptimized, skipped, newPlan };
+}
+
+export function evaluatePresetSummary(preset, tweaks, { hasBattery = false, plans = [] } = {}) {
+  const { changes, alreadyOptimized, skipped, newPlan } = planPreset(preset, tweaks, plans, hasBattery);
+  const countLeftOut = (reason) => skipped.filter((s) => s.reason === reason).length;
+  const adminSkippedCount = countLeftOut(LEFT_OUT.admin);
 
   return {
     id: preset.id,
@@ -164,12 +186,18 @@ export function evaluatePresetSummary(preset, tweaks, { hasBattery = false, isAd
     isCustom: Boolean(preset.isCustom),
     ...(preset.createdAt ? { createdAt: preset.createdAt } : {}),
     ...(preset.updatedAt ? { updatedAt: preset.updatedAt } : {}),
-    applicableCount,
-    optimizedCount,
-    pendingCount: Math.max(0, applicableCount - optimizedCount - adminSkippedCount),
+    changes,
+    skipped,
+    powerPlanChange: newPlan && {
+      from: plans.find((p) => p.active)?.name ?? null,
+      to: newPlan.name,
+    },
+    applicableCount: changes.length + alreadyOptimized.length + adminSkippedCount,
+    optimizedCount: alreadyOptimized.length,
+    pendingCount: changes.length,
     adminSkippedCount,
-    batterySkippedCount,
-    requiresReboot,
+    batterySkippedCount: countLeftOut(LEFT_OUT.battery),
+    requiresReboot: changes.some((c) => c.rebootRequired),
   };
 }
 
@@ -225,6 +253,7 @@ export function evaluateTweakCompatibility(tweak, osBuild = parseWindowsBuild())
 /**
  * `defaultValue: null` removes the value, so that Windows decides again. That is used wherever a
  * clean Windows has no value of its own. `onByDefault` marks a tweak that Windows already does then.
+ * `effect` says what someone will notice, in plain words. It is shown before anything is changed.
  */
 export const CURATED_TWEAKS = [
   {
@@ -238,6 +267,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 / Win11',
     description:
       'Prioritizes foreground graphics/compute workloads and suppresses Windows Update driver restarts during active sessions. Windows has this on by default.',
+    effect: 'Windows favors your game while you play, and holds back restart messages.',
     registryPath: 'HKCU:\\Software\\Microsoft\\GameBar',
     valueName: 'AutoGameModeEnabled',
     recommendedValue: 1,
@@ -257,6 +287,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 / Win11',
     description:
       'Disables background Game DVR recording across both Windows Captures (AppCaptureEnabled) and GameConfigStore—plus the AllowGameDVR machine policy when elevated—so Windows does not reset it.',
+    effect: 'Recording games with Xbox Game Bar stops working.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR',
     valueName: 'AppCaptureEnabled',
     recommendedValue: 0,
@@ -291,6 +322,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 / Win11',
     description:
       'Disables Mica/Acrylic compositor blur across Taskbar and Windows shell surfaces for lower DWM GPU overhead.',
+    effect: 'The taskbar, Start menu, and windows are no longer see-through.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
     valueName: 'EnableTransparency',
     recommendedValue: 0,
@@ -309,6 +341,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 1903+ / Win11',
     description:
       'Disables web/Bing search box suggestions in Windows Search so Start Menu queries stay instant and local.',
+    effect: 'Start menu search shows no web results, and File Explorer no longer suggests earlier searches.',
     registryPath: 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer',
     valueName: 'DisableSearchBoxSuggestions',
     recommendedValue: 1,
@@ -327,6 +360,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 / Win11 (UWP)',
     description:
       'Prevents idle Store/UWP apps from waking up in the background to consume CPU and memory.',
+    effect: "Store apps can't show notifications or get updates while they are closed.",
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications',
     valueName: 'GlobalUserDisabled',
     recommendedValue: 1,
@@ -345,6 +379,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 2004+ / Win11',
     description:
       'Offloads GPU frame scheduling from the CPU to the GPU hardware scheduler. Can reduce latency on modern WDDM 2.7+ GPUs (reboot required).',
+    effect: 'The graphics card plans its own work instead of the processor. Most people notice no difference.',
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers',
     valueName: 'HwSchMode',
     recommendedValue: 2,
@@ -363,6 +398,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 / Win11',
     description:
       'Sets Delivery Optimization to HTTP-only (mode 0) so Windows does not upload update chunks to other PCs over your network.',
+    effect: 'Windows no longer shares downloaded updates with other PCs.',
     registryPath: 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization',
     valueName: 'DODownloadMode',
     recommendedValue: 0,
@@ -381,6 +417,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 / Win11',
     description:
       'Turns off hybrid-hibernation shutdown so Shutdown performs a fresh kernel and driver initialization on next boot, preventing stale driver state.',
+    effect: 'Shut down turns the PC off completely, so starting it can take longer.',
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power',
     valueName: 'HiberbootEnabled',
     recommendedValue: 0,
@@ -400,6 +437,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Win10 / Win11',
     description:
       'Ideal for plugged-in desktops: stops Windows from down-clocking background audio/build/render threads. Skip on battery laptops.',
+    effect: 'Programs in the background run at full speed, which uses more power.',
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling',
     valueName: 'PowerThrottlingOff',
     recommendedValue: 1,
@@ -418,6 +456,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Windows 11 22H2+',
     description:
       'Enables the native Windows 11 Developer setting to terminate hung apps directly from their taskbar context menu without opening Task Manager.',
+    effect: 'Right-clicking an app in the taskbar offers "End task".',
     registryPath:
       'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings',
     valueName: 'TaskbarEndTask',
@@ -437,6 +476,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Windows 11 22H2+',
     description:
       'Turns off promotional tips, Store app recommendations, and account nudges inside the Windows 11 Start Menu.',
+    effect: 'The Start menu shows fewer tips and suggestions.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced',
     valueName: 'Start_IrisRecommendations',
     recommendedValue: 0,
@@ -456,6 +496,7 @@ export const CURATED_TWEAKS = [
     osSupportLabel: 'Windows 10 (1903–22H2)',
     description:
       'Turns off the Windows 10 taskbar News & Interests widget to eliminate background WebView feed polling and taskbar clutter. Updated versions of Windows 10 may only let you do this yourself.',
+    effect: 'News and interests disappears from the taskbar.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Feeds',
     valueName: 'ShellFeedsTaskbarViewMode',
     recommendedValue: 2,
@@ -2550,7 +2591,11 @@ export async function deleteCustomProfile(profileId) {
 }
 
 export async function getOptimizerPresets({ hasBattery = false } = {}) {
-  const [status, customProfiles] = await Promise.all([getTweaksStatus(), readCustomProfiles()]);
+  const [status, customProfiles, power] = await Promise.all([
+    getTweaksStatus(),
+    readCustomProfiles(),
+    getPowerPlans(),
+  ]);
   if (!status.ok) return status;
   const allPresets = [
     ...OPTIMIZER_PRESETS.map((p) => ({ ...p, isCustom: false })),
@@ -2559,7 +2604,7 @@ export async function getOptimizerPresets({ hasBattery = false } = {}) {
   const presets = allPresets.map((preset) =>
     evaluatePresetSummary(preset, status.tweaks, {
       hasBattery: Boolean(hasBattery),
-      isAdmin: status.isAdmin,
+      plans: power.plans,
     })
   );
   return { ok: true, isAdmin: status.isAdmin, osInfo: status.osInfo, presets };
@@ -2580,66 +2625,37 @@ export async function applyOptimizerPreset(presetId, { hasBattery = false } = {}
   }
   presetApplyInFlight = true;
   try {
-    const status = await getTweaksStatus();
+    const [status, power] = await Promise.all([getTweaksStatus(), getPowerPlans()]);
     if (!status.ok) {
       return { ok: false, error: status.error || 'Could not inspect tweaks before applying preset.' };
     }
-    const tweakMap = new Map(status.tweaks.map((t) => [t.id, t]));
+    const { changes, alreadyOptimized, skipped, newPlan } = planPreset(
+      preset,
+      status.tweaks,
+      power.plans,
+      hasBattery
+    );
     const applied = [];
-    const alreadyOptimized = [];
-    const skipped = [];
     const failed = [];
     let rebootRequired = false;
 
-    for (const tweakId of preset.tweakIds) {
-      const tweak = tweakMap.get(tweakId);
-      if (!tweak) {
-        // getTweaksStatus leaves personal settings out while they are blocked
-        const hidden = CURATED_TWEAKS.find((t) => t.id === tweakId);
-        if (hidden) {
-          skipped.push({ id: hidden.id, title: hidden.title, reason: 'Belongs to one person, and DGC_RigPulse may be running as a different Windows account' });
-        }
-        continue;
-      }
-      if (!tweak.supported) {
-        skipped.push({ id: tweak.id, title: tweak.title, reason: tweak.unsupportedReason || 'Not supported on this OS build' });
-        continue;
-      }
-      if (hasBattery && tweak.desktopOnly) {
-        skipped.push({ id: tweak.id, title: tweak.title, reason: 'Skipped automatically on battery-powered device' });
-        continue;
-      }
-      if (!tweak.canApply) {
-        skipped.push({ id: tweak.id, title: tweak.title, reason: 'Requires Administrator privileges' });
-        continue;
-      }
-      if (tweak.isOptimized) {
-        alreadyOptimized.push({ id: tweak.id, title: tweak.title });
-        continue;
-      }
-
-      const res = await applyTweak(tweak.id, 'recommended');
+    for (const { id, title } of changes) {
+      const res = await applyTweak(id, 'recommended');
       if (res.ok) {
-        applied.push({ id: tweak.id, title: tweak.title });
+        applied.push({ id, title });
         if (res.rebootRequired) rebootRequired = true;
       } else {
-        failed.push({ id: tweak.id, title: tweak.title, error: res.error || 'Failed to apply tweak' });
+        failed.push({ id, title, error: res.error || 'Failed to apply tweak' });
       }
     }
 
     let powerPlanSwitched = null;
-    if (preset.preferredPlan && !(hasBattery && preset.preferredPlan === 'high')) {
-      const planRes = await getPowerPlans();
-      if (planRes.ok) {
-        const chosen = pickPreferredPowerPlan(planRes.plans, preset.preferredPlan);
-        if (chosen && !chosen.active) {
-          const sw = await setPowerPlan(chosen.guid);
-          if (sw.ok) {
-            powerPlanSwitched = chosen.name;
-          } else {
-            failed.push({ id: 'power-plan', title: `Power plan "${chosen.name}"`, error: sw.error });
-          }
-        }
+    if (newPlan) {
+      const sw = await setPowerPlan(newPlan.guid);
+      if (sw.ok) {
+        powerPlanSwitched = newPlan.name;
+      } else {
+        failed.push({ id: 'power-plan', title: `Power plan "${newPlan.name}"`, error: sw.error });
       }
     }
 

@@ -69,6 +69,11 @@ const PROTECTED_SERVICE_NAMES = new Set([
 const WINDOWS_SYSTEM_PATH_RE =
   /^(?:"?)(?:[a-z]:\\windows\\(?:system32|syswow64|winsxs|servicing|systemapps)|%systemroot%\\(?:system32|syswow64)|\\systemroot\\system32|system32\\)/i;
 
+const SECURITY_SERVICE_RE =
+  /anti-?(?:virus|malware|spyware)|(?:internet|total) security|endpoint (?:protection|security)|\b(?:avast|avg\b|avira|bitdefender|crowdstrike|dr\.?web|emsisoft|eset\b|f-secure|hitmanpro|kaspersky|malwarebytes|mcafee|norton|panda security|sentinelone|sophos|symantec|totalav|trend micro|webroot|withsecure|zonealarm)/i;
+const ANTI_CHEAT_SERVICE_RE =
+  /anti-?cheat|\b(?:battleye|faceit|nprotect|pnkbstr|punkbuster|vgc\b|xigncode)/i;
+
 const inFlightServices = new Set();
 const inFlightTasks = new Set();
 
@@ -96,6 +101,16 @@ export function isProtectedWindowsService(service) {
   if (/^microsoft\b/i.test(company)) return true;
 
   return false;
+}
+
+/**
+ * Recognizes services that are risky to turn off, by their name and maker. It doesn't know them all,
+ * so null doesn't mean that turning one off is safe.
+ */
+export function getServiceKind({ name, displayName, company }) {
+  const text = [name, displayName, company].join('\n');
+  if (ANTI_CHEAT_SERVICE_RE.test(text)) return 'anti-cheat';
+  return SECURITY_SERVICE_RE.test(text) ? 'security' : null;
 }
 
 export function isProtectedScheduledTask(taskPath, taskName) {
@@ -170,6 +185,7 @@ export async function getThirdPartyServices() {
       company: typeof s.company === 'string' && s.company.trim() ? s.company.trim() : null,
       description:
         typeof s.description === 'string' && s.description.trim() ? s.description.trim() : null,
+      kind: getServiceKind(s),
       requiresAdmin: true,
     }))
     .sort((a, b) => {

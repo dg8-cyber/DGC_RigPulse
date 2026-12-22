@@ -210,6 +210,8 @@ export interface ThirdPartyServiceItem {
   pathName: string;
   company: string | null;
   description: string | null;
+  // Recognized by name, so null can also mean that RigPulse doesn't know it.
+  kind: 'security' | 'anti-cheat' | null;
   requiresAdmin: boolean;
 }
 
@@ -236,6 +238,8 @@ export interface CuratedTweak {
   maxBuild?: number;
   osSupportLabel?: string;
   description: string;
+  // What someone will notice, in plain words.
+  effect: string;
   registryPath: string;
   valueName: string;
   recommendedValue: number;
@@ -263,6 +267,10 @@ export interface OptimizerPreset {
   isCustom?: boolean;
   createdAt?: string | null;
   updatedAt?: string | null;
+  // Exactly what applying it changes on this PC right now, and what it leaves out.
+  changes: Array<{ id: string; title: string; effect: string; rebootRequired: boolean }>;
+  skipped: Array<{ id: string; title: string; reason: string }>;
+  powerPlanChange: { from: string | null; to: string } | null;
   applicableCount: number;
   optimizedCount: number;
   pendingCount: number;

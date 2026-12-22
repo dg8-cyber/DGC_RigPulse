@@ -194,6 +194,7 @@ const {
   applyOptimizerPreset,
   applyTweak,
   evaluateTweakCompatibility,
+  getOptimizerPresets,
   revertAllAuditActions,
   revertAuditAction,
   setPowerPlan,
@@ -499,6 +500,32 @@ describe('Undo', () => {
     win.registry[GAME_MODE] = 0;
     await applyOptimizerPreset('gaming-low-latency');
     assert.equal(win.registry[GAME_MODE], 1);
+  });
+
+  it('lists beforehand exactly what a profile will change', async () => {
+    for (const { id } of OPTIMIZER_PRESETS) {
+      for (const desktop of [true, false]) {
+        resetWindows();
+        win.isAdmin = desktop;
+        win.activePlan = SAVER;
+        const hasBattery = !desktop;
+        const { presets } = await getOptimizerPresets({ hasBattery });
+        const { changes, skipped, powerPlanChange } = presets.find((p) => p.id === id);
+        assert.ok(changes.length > 0);
+        assert.equal(skipped.length > 0, !desktop);
+
+        const result = await applyOptimizerPreset(id, { hasBattery });
+        assert.deepEqual(result.failed, []);
+        assert.deepEqual(result.applied, changes.map((c) => ({ id: c.id, title: c.title })));
+        assert.deepEqual(result.skipped, skipped);
+        assert.equal(result.rebootRequired, changes.some((c) => c.rebootRequired));
+        assert.equal(win.plans.get(win.activePlan), powerPlanChange?.to ?? 'Power saver');
+        assert.equal(result.powerPlanSwitched, powerPlanChange?.to ?? null);
+
+        const now = (await getOptimizerPresets({ hasBattery })).presets.find((p) => p.id === id);
+        assert.deepEqual([now.changes, now.powerPlanChange], [[], null]);
+      }
+    }
   });
 
   it('says how to do it yourself when Windows protects a setting', async () => {
