@@ -9,6 +9,7 @@ import {
   runExe,
   runPowerShell,
   runPowerShellJson,
+  windowsProgram,
 } from './ps.mjs';
 import {
   getPersonalFeaturesBlock,
@@ -35,6 +36,7 @@ import {
   setFirewallAppRuleEnabled,
 } from './security.mjs';
 
+const POWERCFG_EXE = windowsProgram('System32', 'powercfg.exe');
 const GUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ULTIMATE_PLAN_NAME_RE =
   /^(?:ultimate\s+performance|ultimative\s+leistung|performances\s+ultimes|rendimiento\s+máximo|prestazioni\s+eccellenti|desempenho\s+máximo|высшая\s+производительность|卓越性能|究極のパフォーマンス)$/i;
@@ -488,7 +490,7 @@ export function parsePowerCfgList(stdout) {
 }
 
 export async function getPowerPlans() {
-  const res = await runExe('powercfg', ['/list'], { timeoutMs: 8000, encoding: 'oem' });
+  const res = await runExe(POWERCFG_EXE, ['/list'], { timeoutMs: 8000, encoding: 'oem' });
   const osInfo = getWindowsOsInfo();
   if (!res.ok) {
     return {
@@ -601,7 +603,7 @@ async function unlockUltimatePerformancePlanInternal() {
     {
       change: async () => {
         const dupRes = await runExe(
-          'powercfg',
+          POWERCFG_EXE,
           ['/duplicatescheme', ULTIMATE_PERFORMANCE_TEMPLATE_GUID, newGuid],
           { timeoutMs: 10000, encoding: 'oem' }
         );
@@ -619,7 +621,7 @@ async function unlockUltimatePerformancePlanInternal() {
           ? after.plans.find((p) => p.guid === newGuid)
           : { guid: newGuid, name: planName, active: false };
         if (!createdPlan) {
-          await runExe('powercfg', ['/delete', newGuid], { timeoutMs: 8000, encoding: 'oem' });
+          await runExe(POWERCFG_EXE, ['/delete', newGuid], { timeoutMs: 8000, encoding: 'oem' });
           return {
             ok: false,
             error:
@@ -671,7 +673,7 @@ export async function setPowerPlan(guid, { skipAudit = false, expectedGuid = nul
   }
 
   const change = async () => {
-    const res = await runExe('powercfg', ['/setactive', cleanGuid], { timeoutMs: 8000, encoding: 'oem' });
+    const res = await runExe(POWERCFG_EXE, ['/setactive', cleanGuid], { timeoutMs: 8000, encoding: 'oem' });
     if (!res.ok) {
       return { ok: false, error: res.stderr || 'powercfg failed to switch active plan.' };
     }
@@ -2093,7 +2095,7 @@ async function restoreAuditEntry(entry, { force }) {
       }
     }
     const existsInList = currentPlans.ok && currentPlans.plans.some((p) => p.guid === createdGuid);
-    const delRes = await runExe('powercfg', ['/delete', createdGuid], { timeoutMs: 8000, encoding: 'oem' });
+    const delRes = await runExe(POWERCFG_EXE, ['/delete', createdGuid], { timeoutMs: 8000, encoding: 'oem' });
     if (delRes.ok || (currentPlans.ok && !existsInList)) {
       result = { ok: true };
     } else {

@@ -2,7 +2,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildCleanPowerShellEnv, checkIsAdmin, PS_EXE, runExe, runPowerShellJson } from './ps.mjs';
+import {
+  buildCleanPowerShellEnv,
+  checkIsAdmin,
+  PS_EXE,
+  runExe,
+  runPowerShellJson,
+  windowsProgram,
+} from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 import { normalizeAuthenticodeStatus } from './security.mjs';
 
@@ -792,7 +799,7 @@ async function tryNvidiaSmi(preferredGpuName = '') {
     return null;
   }
   const res = await runExe(
-    'nvidia-smi',
+    windowsProgram('System32', 'nvidia-smi.exe'),
     ['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu', '--format=csv,noheader,nounits'],
     { timeoutMs: 2500 }
   );

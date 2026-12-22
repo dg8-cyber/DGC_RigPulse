@@ -15,11 +15,9 @@ const win = {
   wingetInstalled: true,
 
   async runExe(exe, args) {
-    if (exe === 'winget') {
+    if (exe.endsWith('winget.exe')) {
       win.winget.push(args);
-      return win.wingetInstalled
-        ? { ok: true, exitCode: 0, stdout: 'No installed package found matching input criteria.', stderr: '' }
-        : { ok: false, code: 'ENOENT', stdout: '', stderr: 'spawn winget ENOENT' };
+      return { ok: true, exitCode: 0, stdout: 'No installed package found matching input criteria.', stderr: '' };
     }
     return {
       ok: true,
@@ -64,6 +62,10 @@ const win = {
     }
     if (has('StartupApproved')) {
       return answer({ found: true, runKey: 'Run', hadApprovedValue: false, previousBytes: null, priorEnabled: true });
+    }
+    if (has('Microsoft.DesktopAppInstaller')) {
+      const appsFolder = 'C:\\Program Files\\WindowsApps';
+      return answer({ appsFolder, installed: win.wingetInstalled, folder: `${appsFolder}\\winget`, libraryFolders: [] });
     }
     if (has('Win32_LogicalDisk')) {
       return answer({ drives: [{ drive: 'C:', label: 'Windows', totalBytes: 100, freeBytes: 50 }], sysFiles: [] });

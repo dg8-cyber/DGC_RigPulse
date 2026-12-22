@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
-import { runPowerShellJson } from './ps.mjs';
+import { runPowerShellJson, windowsProgram } from './ps.mjs';
 import { getPersonalFeaturesBlock } from './account-context.mjs';
 import {
   resolveSafeLocalAppData,
@@ -716,7 +716,7 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
 
   return await new Promise((resolve) => {
     try {
-      const child = spawn('explorer.exe', args, {
+      const child = spawn(windowsProgram('explorer.exe'), args, {
         detached: true,
         stdio: 'ignore',
         shell: false,

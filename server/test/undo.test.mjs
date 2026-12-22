@@ -54,7 +54,7 @@ win.runExe = async (exe, [command, guid, newGuid]) => {
     await win.onLock?.(command);
     return { ok: true, stdout: '', stderr: '' };
   }
-  assert.equal(exe, 'powercfg');
+  assert.equal(path.basename(exe), 'powercfg.exe');
   if (command === '/list') {
     const lines = [...win.plans].map(
       ([id, name]) => `Power Scheme GUID: ${id}  (${name})${id === win.activePlan ? ' *' : ''}`

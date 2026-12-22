@@ -2,10 +2,16 @@ import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 
 const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
-export const PS_EXE =
-  process.platform === 'win32'
-    ? path.join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    : 'powershell.exe';
+
+/**
+ * The full path of a program that comes with Windows, such as ('System32', 'powercfg.exe'). A bare
+ * name is also looked up in folders where other programs can put a file with the same name.
+ */
+export function windowsProgram(...segments) {
+  return process.platform === 'win32' ? path.join(SYSTEM_ROOT, ...segments) : segments.at(-1);
+}
+
+export const PS_EXE = windowsProgram('System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 /**
  * Build a clean environment for Windows PowerShell 5.1 child processes.
@@ -28,10 +34,8 @@ export function buildCleanPowerShellEnv(baseEnv = process.env) {
   }
   return env;
 }
-const TASKKILL_EXE =
-  process.platform === 'win32' ? path.join(SYSTEM_ROOT, 'System32', 'taskkill.exe') : 'taskkill';
-const REG_EXE =
-  process.platform === 'win32' ? path.join(SYSTEM_ROOT, 'System32', 'reg.exe') : 'reg';
+const TASKKILL_EXE = windowsProgram('System32', 'taskkill.exe');
+const REG_EXE = windowsProgram('System32', 'reg.exe');
 
 // Exact Windows .NET OEM single-byte tables (bytes 0x80..0xFF) for codepages not in WHATWG TextDecoder
 const OEM_SINGLE_BYTE_TABLES = {
@@ -612,7 +616,7 @@ export async function runPowerShellJson(script, options = {}) {
 }
 
 export async function runExe(exe, args = [], options = {}) {
-  const { timeoutMs = 30000, maxBuffer = 10 * 1024 * 1024, encoding = 'utf8' } = options;
+  const { timeoutMs = 30000, maxBuffer = 10 * 1024 * 1024, encoding = 'utf8', env } = options;
   const useOem = encoding === 'oem';
   const oemCodePage = useOem ? await getWindowsOemCodePage() : null;
   const decodeOutput = (val) =>
@@ -622,6 +626,7 @@ export async function runExe(exe, args = [], options = {}) {
       timeoutMs,
       maxBuffer,
       encoding: useOem ? 'buffer' : 'utf8',
+      env,
     });
     return {
       ok: true,

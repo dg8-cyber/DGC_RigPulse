@@ -4,14 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { checkIsAdminStrict, escapePsSingleQuoted, runExe, runPowerShell } from './ps.mjs';
+import {
+  checkIsAdminStrict,
+  escapePsSingleQuoted,
+  runExe,
+  runPowerShell,
+  windowsProgram,
+} from './ps.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const LEGACY_DATA_DIR = path.join(PROJECT_ROOT, 'data');
-const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
-const ICACLS_EXE =
-  process.platform === 'win32' ? path.join(SYSTEM_ROOT, 'System32', 'icacls.exe') : 'icacls.exe';
+const ICACLS_EXE = windowsProgram('System32', 'icacls.exe');
 const TRUSTED_ADMIN_SIDS = new Set(['S-1-5-32-544', 'S-1-5-18']);
 const MAX_CORRUPT_BACKUPS = 5;
 

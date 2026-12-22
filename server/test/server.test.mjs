@@ -2144,6 +2144,7 @@ describe('DGC_RigPulse local API security & routes', () => {
                 export async function runPowerShellJson() { return { ok: true, data: [] }; }
                 export async function checkIsAdmin() { return false; }
                 export async function checkIsAdminStrict() { return false; }
+                export function windowsProgram(...segments) { return segments.at(-1); }
               \`,
             };
           }

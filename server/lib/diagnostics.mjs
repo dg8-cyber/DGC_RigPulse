@@ -8,6 +8,7 @@ import {
   getWindowsOemCodePage,
   runExe,
   runPowerShellJson,
+  windowsProgram,
 } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 import { getWindowsOsInfo } from './optimizer.mjs';
@@ -543,7 +544,9 @@ export async function runIntegrityAction(actionId) {
   activeIntegrityJob = { actionId: action.id, startedAt };
 
   try {
-    const res = await runWindowsTool(action.exe, action.args, { timeoutMs: action.timeoutMs });
+    const res = await runWindowsTool(windowsProgram('System32', action.exe), action.args, {
+      timeoutMs: action.timeoutMs,
+    });
     const durationMs = Math.round(performance.now() - t0);
     const parsed = parseIntegrityResult(action.id, res.stdout, res.stderr, res.exitCode);
 
@@ -924,7 +927,9 @@ export async function runNetworkAction(actionId) {
     };
   }
 
-  const res = await runExe(action.exe, action.args, { timeoutMs: action.timeoutMs });
+  const res = await runExe(windowsProgram('System32', action.exe), action.args, {
+    timeoutMs: action.timeoutMs,
+  });
   const output = cleanIntegrityOutput([res.stdout, res.stderr].filter(Boolean).join('\n'));
 
   await appendAuditEntry({

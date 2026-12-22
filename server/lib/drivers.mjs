@@ -1,13 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { checkIsAdminStrict, runExe, runPowerShellJson } from './ps.mjs';
+import { checkIsAdminStrict, runExe, runPowerShellJson, windowsProgram } from './ps.mjs';
 import { getPersonalFeaturesBlock } from './account-context.mjs';
 import {
   appendAuditEntry,
   assertNotReparsePoint,
   ensureProtectedAdminDir,
 } from './audit-store.mjs';
+import { runWinget } from './winget.mjs';
 
 const WINGET_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._+-]{1,119}$/;
 
@@ -252,7 +253,11 @@ export async function backupThirdPartyDrivers() {
   await assertNotReparsePoint(backupDir);
   await fs.mkdir(backupDir);
 
-  const res = await runExe('pnputil', ['/export-driver', '*', backupDir], { timeoutMs: 120000 });
+  const res = await runExe(
+    windowsProgram('System32', 'pnputil.exe'),
+    ['/export-driver', '*', backupDir],
+    { timeoutMs: 120000 }
+  );
   const exportOk = res.ok || (!res.timedOut && res.exitCode === 3010);
   if (!exportOk) {
     const safeToRemove = await assertNotReparsePoint(backupDir).then(
@@ -646,8 +651,7 @@ export function getActiveWingetJob() {
 
 export async function scanWingetUpgrades() {
   const scopeArgs = await getWingetScopeArgs();
-  const res = await runExe(
-    'winget',
+  const res = await runWinget(
     ['upgrade', '--source', 'winget', ...scopeArgs, '--accept-source-agreements', '--disable-interactivity'],
     { timeoutMs: 45000 }
   );
@@ -753,8 +757,7 @@ export async function runWingetUpgrade(packageId) {
 
   activeWingetJob = { action: 'upgrade', packageId: cleanId, startedAt: new Date().toISOString() };
   try {
-    const res = await runExe(
-      'winget',
+    const res = await runWinget(
       [
         'upgrade',
         '--id',
@@ -813,8 +816,7 @@ export async function runWingetInstall(packageId) {
 
   activeWingetJob = { action: 'install', packageId: cleanId, startedAt: new Date().toISOString() };
   try {
-    const res = await runExe(
-      'winget',
+    const res = await runWinget(
       [
         'install',
         '--id',
@@ -897,8 +899,7 @@ export async function runWingetUninstall(packageId) {
 
   activeWingetJob = { action: 'uninstall', packageId: cleanId, startedAt: new Date().toISOString() };
   try {
-    const res = await runExe(
-      'winget',
+    const res = await runWinget(
       [
         'uninstall',
         '--id',
