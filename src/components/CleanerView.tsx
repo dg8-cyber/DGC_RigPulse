@@ -55,7 +55,14 @@ function reconcileAdminSelection(
   const next = new Set(prev);
   for (const t of targets) {
     if (!t.requiresAdmin) continue;
-    if (isAdmin && t.ok !== false && t.risk === 'safe' && t.bytes > 0 && !next.has(t.id)) {
+    if (
+      isAdmin &&
+      t.ok !== false &&
+      !t.blockedReason &&
+      t.risk === 'safe' &&
+      t.bytes > 0 &&
+      !next.has(t.id)
+    ) {
       next.add(t.id);
       changed = true;
     } else if (!isAdmin && next.has(t.id)) {
@@ -150,7 +157,13 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
       // Auto-select safe, non-zero, non-blocked targets
       const defaults = new Set<string>();
       for (const t of data.targets) {
-        if (t.ok !== false && t.risk === 'safe' && t.bytes > 0 && (!t.requiresAdmin || isAdminRef.current)) {
+        if (
+          t.ok !== false &&
+          !t.blockedReason &&
+          t.risk === 'safe' &&
+          t.bytes > 0 &&
+          (!t.requiresAdmin || isAdminRef.current)
+        ) {
           defaults.add(t.id);
         }
       }
@@ -343,7 +356,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
     filter === 'all' ? targets : targets.filter((t) => t.category === filter);
 
   const isTargetCleanable = (t: CleanerTarget) =>
-    t.ok !== false && t.exists && t.bytes > 0 && !(t.requiresAdmin && !isAdmin);
+    t.ok !== false && !t.blockedReason && t.exists && t.bytes > 0 && !(t.requiresAdmin && !isAdmin);
 
   const activeTargets = filtered.filter((t) => t.ok === false || (t.exists && t.bytes > 0));
   const emptyTargets = filtered.filter((t) => t.ok !== false && (!t.exists || t.bytes === 0));
@@ -502,7 +515,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                         {formatBytes(lastOutcome.totalBytesFreed)}
                       </span>{' '}
                       ({lastOutcome.totalFilesDeleted.toLocaleString()} files removed,{' '}
-                      {lastOutcome.totalSkipped.toLocaleString()} in-use skipped).
+                      {lastOutcome.totalSkipped.toLocaleString()} recent or in-use skipped).
                     </div>
                     {failedOutcomes.length > 0 && (
                       <ul className="mt-2 space-y-1 text-xs text-coral-accent">
@@ -683,7 +696,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                       }}
                       className={cn(
                         'flex flex-col justify-between gap-3 px-5 py-4 transition-colors sm:flex-row sm:items-center',
-                        cleanable ? 'cursor-pointer' : 'opacity-75',
+                        cleanable ? 'cursor-pointer' : !target.blockedReason && 'opacity-75',
                         checked ? 'bg-emerald-accent/[0.04]' : cleanable ? 'hover:bg-elevated/60' : ''
                       )}
                     >
@@ -726,8 +739,18 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                                 Scan unavailable
                               </span>
                             )}
+                            {target.blockedReason && (
+                              <span className="rounded-md border border-amber-accent/40 bg-amber-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-strong dark:text-amber-accent">
+                                Not right now
+                              </span>
+                            )}
                           </div>
                           <p className="mt-1 text-xs text-ink-secondary">{target.description}</p>
+                          {target.blockedReason && (
+                            <p className="mt-1 text-xs font-medium text-amber-strong dark:text-amber-accent">
+                              {target.blockedReason}
+                            </p>
+                          )}
                           {showPaths && (
                             <div className="mt-1 truncate font-mono text-[11px] text-ink-muted">
                               {target.paths.join(' · ')}
@@ -787,7 +810,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                               <div className="text-[11px] text-ink-muted">{target.description}</div>
                             </div>
                             <span className="shrink-0 font-mono text-[11px] text-ink-muted">
-                              {target.exists ? 'Empty (0 B)' : 'Not installed'}
+                              {target.exists ? 'Nothing to clean' : 'Not installed'}
                             </span>
                           </div>
                         ))}

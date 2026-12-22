@@ -122,6 +122,8 @@ export interface CleanerTarget {
   bytes: number;
   files: number;
   truncated: boolean;
+  /** Why this can't be cleaned right now, for example while Windows is updating. */
+  blockedReason?: string | null;
 }
 
 export interface CleanerScanResult {

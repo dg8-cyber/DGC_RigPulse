@@ -5,7 +5,7 @@ Thanks for helping make Windows system tooling cleaner, faster, and transparent!
 ## Prerequisites
 
 - **Windows 10 (1809 / build 17763+) or Windows 11 (x64)**
-- **Node.js 22.15+** (the undo tests need it; CI and release workflows use the latest Node.js 22)
+- **Node.js 22.15+** (the undo and cleaner tests need it; CI and release workflows use the latest Node.js 22)
 - **Microsoft Winget** *(optional — built into Windows 11 and available on Windows 10 1809+ via Microsoft App Installer; DGC_RigPulse runs without it)*
 
 ## Local Development

@@ -5,11 +5,15 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { checkIsAdmin, runPowerShell, runPowerShellJson } from './ps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
+import { checkPendingReboot } from './diagnostics.mjs';
 
 const realpathNative = promisify(fsSync.realpath.native);
 
 const HOME = os.homedir();
-const TEMP_MIN_AGE_MS = 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const TEMP_MIN_AGE_MS = HOUR_MS;
+// Downloads and installs can take days, and Windows still needs the files until then.
+const UPDATE_CACHE_MIN_AGE_MS = 7 * 24 * HOUR_MS;
 const FS_CONCURRENCY = 32;
 
 export function stripWindowsExtendedPrefix(p) {
@@ -376,6 +380,7 @@ export const CLEANER_TARGETS = [
     requiresAdmin: false,
     description: 'App scratch files and installer remnants inside your user Temp directory.',
     paths: USER_TEMP_PATHS,
+    minAgeMs: TEMP_MIN_AGE_MS,
   },
   {
     id: 'win-temp',
@@ -385,6 +390,7 @@ export const CLEANER_TARGETS = [
     requiresAdmin: true,
     description: 'System-level temporary files in %SystemRoot%\\Temp.',
     paths: [WIN_TEMP],
+    minAgeMs: TEMP_MIN_AGE_MS,
   },
   {
     id: 'wu-cache',
@@ -392,8 +398,10 @@ export const CLEANER_TARGETS = [
     category: 'system',
     risk: 'safe',
     requiresAdmin: true,
-    description: 'Cached Windows Update installer payloads in SoftwareDistribution\\Download.',
+    description:
+      'Old Windows Update downloads. Files from the last 7 days are kept in case Windows still needs them.',
     paths: [path.join(SYSTEM_ROOT, 'SoftwareDistribution', 'Download')],
+    minAgeMs: UPDATE_CACHE_MIN_AGE_MS,
   },
   {
     id: 'crash-dumps',
@@ -563,6 +571,14 @@ async function runWithConcurrency(items, limit, worker) {
   await Promise.all(runners);
 }
 
+/**
+ * Unpacked and downloaded files often keep a "modified" date from years ago. The created and
+ * changed dates show when they reached this PC, so the newest of the three decides their age.
+ */
+function newestDateMs(stats) {
+  return Math.max(stats.mtimeMs, stats.birthtimeMs, stats.ctimeMs);
+}
+
 async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0 } = {}) {
   let bytes = 0;
   let files = 0;
@@ -618,7 +634,7 @@ async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0 } = 
         if (st.isSymbolicLink() || !st.isFile()) {
           return;
         }
-        if (minAgeMs > 0 && now - st.mtimeMs < minAgeMs) {
+        if (minAgeMs > 0 && now - newestDateMs(st) < minAgeMs) {
           return;
         }
         bytes += st.size;
@@ -664,6 +680,45 @@ async function measureRecycleBin() {
     };
   }
   return { ok: false, exists: true, bytes: 0, files: 0, truncated: false };
+}
+
+/**
+ * Says why Windows still needs its update downloads, or returns null when it is done with them.
+ * Both answers must be a clear "no": a check that failed counts as "still needed".
+ */
+function describeUpdateCacheBlock({ installing, restartPending }) {
+  if (installing === true) {
+    return 'Windows is installing an update and needs these files. Try again when it has finished.';
+  }
+  if (restartPending === true) {
+    return 'Windows needs a restart to finish an update or another change. Restart your PC, then try again.';
+  }
+  if (installing === false && restartPending === false) return null;
+  return 'RigPulse could not check whether Windows is updating, so these files stay for now. Try again later.';
+}
+
+async function getBlockedReason(target) {
+  if (target.id !== 'wu-cache') return null;
+  const [pendingReboot, installer] = await Promise.all([
+    checkPendingReboot(),
+    runPowerShellJson(
+      `
+      $ErrorActionPreference = 'Stop'
+      $installing = $false
+      # Windows cannot be installing an update while its update service is stopped or missing
+      $service = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
+      if ($service -and $service.Status -ne 'Stopped') {
+        $installing = [bool](New-Object -ComObject Microsoft.Update.Session).CreateUpdateInstaller().IsBusy
+      }
+      [PSCustomObject]@{ installing = $installing } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 15000 }
+    ),
+  ]);
+  return describeUpdateCacheBlock({
+    installing: installer.data?.installing,
+    restartPending: pendingReboot.rebootPending,
+  });
 }
 
 export async function discoverBrowserCachePaths(browserSpec, baseRootDir, baseRealPath = null) {
@@ -745,7 +800,7 @@ async function resolveVerifiedBaseReal(baseEntry) {
 export async function scanCleanerTargets() {
   const results = await Promise.all(
     CLEANER_TARGETS.map(async (target) => {
-      const { browserSpec, ...publicTarget } = target;
+      const { browserSpec, minAgeMs = 0, ...publicTarget } = target;
       if (target.isRecycleBin) {
         const stats = await measureRecycleBin();
         return {
@@ -754,7 +809,6 @@ export async function scanCleanerTargets() {
         };
       }
 
-      const minAgeMs = target.id === 'user-temp' || target.id === 'win-temp' ? TEMP_MIN_AGE_MS : 0;
       let totalBytes = 0;
       let totalFiles = 0;
       let anyExists = false;
@@ -782,6 +836,8 @@ export async function scanCleanerTargets() {
         if (st.truncated) anyTruncated = true;
       }
 
+      const canBeCleaned = totalBytes > 0 && (!target.requiresAdmin || (await checkIsAdmin()));
+
       return {
         ...publicTarget,
         paths: browserSpec && candidatePaths.length > 0 ? candidatePaths : publicTarget.paths,
@@ -789,11 +845,12 @@ export async function scanCleanerTargets() {
         bytes: totalBytes,
         files: totalFiles,
         truncated: anyTruncated,
+        blockedReason: canBeCleaned ? await getBlockedReason(target) : null,
       };
     })
   );
 
-  const totalReclaimableBytes = results.reduce((sum, r) => sum + r.bytes, 0);
+  const totalReclaimableBytes = results.reduce((sum, r) => sum + (r.blockedReason ? 0 : r.bytes), 0);
   return {
     scannedAt: new Date().toISOString(),
     totalReclaimableBytes,
@@ -1065,7 +1122,7 @@ async function cleanDirectoryContents(
         try {
           const preDirStat = await fs.lstat(fullPath);
           if (preDirStat.isSymbolicLink()) continue;
-          preDirOldEnough = now - preDirStat.mtimeMs >= minAgeMs;
+          preDirOldEnough = now - newestDateMs(preDirStat) >= minAgeMs;
         } catch (err) {
           if (err?.code === 'ENOENT') continue;
           preDirOldEnough = false;
@@ -1147,7 +1204,7 @@ async function cleanDirectoryContents(
         skipped += 1;
         return;
       }
-      if (minAgeMs > 0 && now - st.mtimeMs < minAgeMs) {
+      if (minAgeMs > 0 && now - newestDateMs(st) < minAgeMs) {
         skipped += 1;
         return;
       }
@@ -1194,12 +1251,16 @@ export async function cleanSelectedTargets(targetIds) {
   let totalAccessDenied = 0;
 
   for (const target of selected) {
-    if (target.requiresAdmin && !isAdmin) {
+    const blockedReason =
+      target.requiresAdmin && !isAdmin
+        ? 'Requires Administrator privileges.'
+        : await getBlockedReason(target);
+    if (blockedReason) {
       outcomes.push({
         id: target.id,
         name: target.name,
         ok: false,
-        error: 'Requires Administrator privileges.',
+        error: blockedReason,
         bytesFreed: 0,
         filesDeleted: 0,
         skipped: 0,
@@ -1262,7 +1323,7 @@ export async function cleanSelectedTargets(targetIds) {
       continue;
     }
 
-    const minAgeMs = target.id === 'user-temp' || target.id === 'win-temp' ? TEMP_MIN_AGE_MS : 0;
+    const minAgeMs = target.minAgeMs ?? 0;
     let bytesFreed = 0;
     let filesDeleted = 0;
     let skipped = 0;
