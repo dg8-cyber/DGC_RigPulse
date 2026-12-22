@@ -73,4 +73,5 @@ Name: "{group}\Uninstall DGC_RigPulse"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\DGC_RigPulse"; Filename: "{app}\DGC_RigPulse.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\DGC_RigPulse.exe"; Description: "{cm:LaunchProgram,DGC_RigPulse}"; Flags: nowait postinstall skipifsilent
+; runascurrentuser: DGC_RigPulse.exe needs administrator rights, and "postinstall" alone starts it without them (error 740)
+Filename: "{app}\DGC_RigPulse.exe"; Description: "{cm:LaunchProgram,DGC_RigPulse}"; Flags: nowait postinstall skipifsilent runascurrentuser

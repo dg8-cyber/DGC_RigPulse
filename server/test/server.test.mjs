@@ -2743,6 +2743,16 @@ describe('DGC_RigPulse Track 1 release tooling & Authenticode verification', () 
     assert.ok(dryOut.includes('updated: package.json'));
     assert.ok(dryOut.includes('updated: CHANGELOG.md'));
   });
+
+  it('lets the last page of the installer open the app with the administrator rights it needs', async () => {
+    const { readFile } = await import('node:fs/promises');
+    assert.match(await readFile(path.resolve('launcher/app.manifest'), 'utf8'), /level="requireAdministrator"/);
+    const installer = await readFile(path.resolve('scripts/DGC_RigPulse.iss'), 'utf8');
+    const launch = installer.split(/\r?\n/).filter((line) => line.startsWith('Filename:') && /\bpostinstall\b/.test(line));
+    assert.equal(launch.length, 1);
+    // "postinstall" alone starts it with the rights from before the administrator prompt. Windows refuses that (error 740).
+    assert.match(launch[0], /Flags: .*\brunascurrentuser\b/);
+  });
 });
 
 describe('DGC_RigPulse v1.2.0 distribution & features', () => {
