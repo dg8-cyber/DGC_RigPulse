@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-22
+
 ### Changed
 - **Update Check Described Accurately** (`README.md`, `SECURITY.md`, `docs/CODE_SIGNING.md`): The documents called the automatic update check "opt-in", but it is on by default. They now say so, explain when it runs, what it sends, and how to turn it off, and list the actions that go online after a click. The app's behavior is unchanged.
 - **Portable Copies, Undo, and Uninstalling Explained** (`README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `scripts/DGC_RigPulse.iss`): RigPulse runs as Administrator, and in most folders other programs can change the files of a portable copy. The documents now say so and recommend the installer. They also list which actions can't be undone. The uninstaller now tells you that your tweaks stay in place, and how to undo them first.
@@ -153,7 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.1.0...v1.2.0
