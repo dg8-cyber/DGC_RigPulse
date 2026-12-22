@@ -2772,6 +2772,16 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
       fileSizeBytes: 256 * 1024,
     });
     assert.equal(lowUtil.impact, 'low');
+
+    // Nothing is measured, so every reason has to say that it is an estimate
+    for (const { impact, impactReason } of [highLauncher, medHelper, lowUtil]) {
+      assert.match(impactReason, /^Estimated/, impact);
+    }
+
+    assert.equal(classifyStartupImpact({ name: 'TinyClip' }).impact, null); // too little to go on
+
+    const shortcut = enrichStartupItem({ runKey: 'StartupFolder', name: 'Discord.lnk', command: '"C:\\App\\a.exe"' });
+    assert.deepEqual([shortcut.name, shortcut.displayName, shortcut.impact], ['Discord.lnk', 'Discord', 'high']);
   });
 
   it('validates, persists, imports, exports, and deletes custom optimization profiles via API', async () => {

@@ -165,8 +165,9 @@ export interface PowerPlansResponse {
 export interface StartupItem {
   id: string;
   scope: 'HKCU' | 'HKLM';
-  runKey?: 'Run' | 'Run32';
+  runKey: 'Run' | 'Run32' | 'StartupFolder' | 'StoreApp';
   name: string;
+  displayName: string;
   command: string;
   enabled: boolean;
   requiresAdmin: boolean;
@@ -177,8 +178,14 @@ export interface StartupItem {
   fileDescription?: string | null;
   signatureStatus?: SignatureStatus;
   signerName?: string | null;
-  impact?: 'high' | 'medium' | 'low' | 'orphaned';
-  impactReason?: string;
+  impact: 'high' | 'medium' | 'low' | 'orphaned' | null;
+  impactReason: string | null;
+}
+
+export interface StartupItemsResponse {
+  ok: true;
+  items: StartupItem[];
+  storeAppsRead: boolean;
 }
 
 export interface ScheduledTaskItem {

@@ -136,7 +136,7 @@ win.runPowerShell = async (script) => {
   if (has('StartupApproved')) {
     return answer({
       found: true,
-      runKey: 'Run',
+      runKey: script.match(/runKey = '(\w+)'/)[1],
       hadApprovedValue: win.startupFlag !== null,
       previousBytes: win.startupFlag,
       priorEnabled: win.startupFlag === null || win.startupFlag[0] % 2 === 0,
@@ -222,6 +222,12 @@ const KINDS = [
   {
     kind: 'startup app',
     make: () => toggleStartupItem({ scope: 'HKCU', name: 'Steam', enabled: false }),
+    read: () => win.startupFlag,
+  },
+  {
+    kind: 'app in the Startup folder',
+    make: () =>
+      toggleStartupItem({ scope: 'HKLM', runKey: 'StartupFolder', name: 'Steam.lnk', enabled: false }),
     read: () => win.startupFlag,
   },
   { kind: 'tweak', make: () => applyTweak('game-mode'), read: () => ({ ...win.registry }) },

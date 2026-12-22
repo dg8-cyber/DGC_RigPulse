@@ -15,6 +15,7 @@ const EXAMPLE_DIR = `C:\\${NAME}`;
 const RUN_KEY = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const APPROVED_KEY =
   'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run';
+const SHORTCUT_NAME = `${NAME} Łódź [x64].lnk`;
 const SERVICE_KEY = `HKLM:\\SYSTEM\\CurrentControlSet\\Services\\${NAME}`;
 
 describe('Undo on a real Windows machine', { skip: !onGitHubWindows }, () => {
@@ -82,6 +83,28 @@ describe('Undo on a real Windows machine', { skip: !onGitHubWindows }, () => {
       read: () => registryValue(APPROVED_KEY, STARTUP_NAME),
       cleanUp: () =>
         ps(`Remove-ItemProperty -LiteralPath '${RUN_KEY}', '${APPROVED_KEY}' -Name '${STARTUP_NAME}'`),
+    },
+    {
+      kind: 'app in the Startup folder',
+      setUp: () =>
+        ps(
+          `$folder = [Environment]::GetFolderPath('Startup')
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\\${NAME}.lnk")
+          $link.TargetPath = '${EXAMPLE_DIR}\\app.exe'
+          $link.Arguments = '--hidden'
+          $link.Save()
+          Rename-Item -LiteralPath "$folder\\${NAME}.lnk" -NewName '${SHORTCUT_NAME}'`
+        ),
+      make: () =>
+        app.toggleStartupItem({ scope: 'HKCU', runKey: 'StartupFolder', name: SHORTCUT_NAME, enabled: false }),
+      read: async () => {
+        const { items } = await app.getStartupItems();
+        const { command, enabled, impact } = items.find((item) => item.name === SHORTCUT_NAME);
+        assert.deepEqual([command, impact], [`"${EXAMPLE_DIR}\\app.exe" --hidden`, 'orphaned']);
+        return [enabled, await registryValue(`${APPROVED_KEY}StartupFolder`, SHORTCUT_NAME)];
+      },
+      cleanUp: () =>
+        ps(`Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Startup')) '${SHORTCUT_NAME}')`),
     },
     {
       kind: 'service that starts delayed',

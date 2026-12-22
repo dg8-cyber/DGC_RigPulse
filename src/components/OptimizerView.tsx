@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Cog,
   Download,
+  ExternalLink,
   Flame,
   Info,
   Lock,
@@ -35,6 +36,7 @@ import type {
   PresetApplyResult,
   ScheduledTaskItem,
   StartupItem,
+  StartupItemsResponse,
   ThirdPartyServiceItem,
   WindowsOsInfo,
 } from '../types/rigpulse';
@@ -68,6 +70,7 @@ export function OptimizerView({
   const [tweaks, setTweaks] = useState<CuratedTweak[]>([]);
   const [presets, setPresets] = useState<OptimizerPreset[]>([]);
   const [startup, setStartup] = useState<StartupItem[]>([]);
+  const [storeAppsRead, setStoreAppsRead] = useState(true);
   const [tasks, setTasks] = useState<ScheduledTaskItem[]>([]);
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [tasksLoading, setTasksLoading] = useState(false);
@@ -191,7 +194,7 @@ export function OptimizerView({
             `/api/optimizer/presets?hasBattery=${hasBattery ? '1' : '0'}`,
             effectiveSignal
           ),
-          apiGet<{ ok: true; items: StartupItem[] }>('/api/optimizer/startup', effectiveSignal),
+          apiGet<StartupItemsResponse>('/api/optimizer/startup', effectiveSignal),
         ]);
         if (effectiveSignal.aborted || !mountedRef.current || seq !== loadSeqRef.current) return;
 
@@ -237,6 +240,7 @@ export function OptimizerView({
 
         if (startResult.status === 'fulfilled') {
           setStartup(startResult.value.items);
+          setStoreAppsRead(startResult.value.storeAppsRead);
         } else {
           errors.push(
             startResult.reason instanceof Error
@@ -393,7 +397,7 @@ export function OptimizerView({
       const scopeLabel = item.scope === 'HKCU' ? 'Just You' : 'All Users';
       setBanner({
         kind: 'ok',
-        text: `${!item.enabled ? 'Turned on' : 'Turned off'} startup app "${item.name}" (${scopeLabel}).`,
+        text: `${!item.enabled ? 'Turned on' : 'Turned off'} startup app "${item.displayName}" (${scopeLabel}).`,
       });
       await loadAll();
     } catch (err) {
@@ -404,6 +408,28 @@ export function OptimizerView({
       });
     } finally {
       mutatingRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
+    }
+  }
+
+  async function handleOpenStartupSettings() {
+    if (busyKey !== null) return;
+    setBusyKey('startup-settings');
+    setBanner(null);
+    try {
+      await apiPost('/api/security/open-setting', { settingId: 'startup-apps' });
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'ok',
+        text: 'Opened Windows Settings. Turn the app on or off there, then choose Refresh State here.',
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not open Windows Settings.',
+      });
+    } finally {
       if (mountedRef.current) setBusyKey(null);
     }
   }
@@ -718,7 +744,7 @@ export function OptimizerView({
       }
       if (!q) return true;
       return (
-        s.name.toLowerCase().includes(q) ||
+        s.displayName.toLowerCase().includes(q) ||
         s.command.toLowerCase().includes(q) ||
         (s.publisher || '').toLowerCase().includes(q) ||
         (s.signerName || '').toLowerCase().includes(q) ||
@@ -771,6 +797,19 @@ export function OptimizerView({
   const enabledStartupCount = useMemo(
     () => startup.filter((s) => s.enabled).length,
     [startup]
+  );
+
+  // Windows lets only its own Settings and Task Manager turn apps from the Microsoft Store on or off.
+  const openStartupSettingsButton = (
+    <button
+      type="button"
+      disabled={busyKey !== null}
+      onClick={() => void handleOpenStartupSettings()}
+      className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:opacity-40"
+    >
+      <ExternalLink size={13} />
+      Open Windows Settings
+    </button>
   );
 
   return (
@@ -1582,7 +1621,7 @@ export function OptimizerView({
                 [
                   { id: 'all', label: 'All', count: startupCounts.all },
                   { id: 'enabled', label: 'Enabled', count: startupCounts.enabled },
-                  { id: 'high', label: 'High Impact', count: startupCounts.high },
+                  { id: 'high', label: 'Likely High Impact', count: startupCounts.high },
                   { id: 'orphaned', label: 'Missing File', count: startupCounts.orphaned },
                   { id: 'unsigned', label: 'Unsigned', count: startupCounts.unsigned },
                   { id: 'disabled', label: 'Disabled', count: startupCounts.disabled },
@@ -1621,9 +1660,18 @@ export function OptimizerView({
               })}
             </div>
             <span className="text-[11px] text-ink-muted">
-              Checks digital publisher signatures, file details, and whether each program still exists.
+              Impact is only an estimate, from each app's name and size. Task Manager shows what
+              Windows measured.
             </span>
           </div>
+          {!storeAppsRead && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-5 py-3 text-xs text-ink-secondary">
+              <AlertTriangle size={14} className="text-amber-strong dark:text-amber-accent" />
+              Apps from the Microsoft Store could not be checked, so they are missing here. Windows
+              Settings lists them.
+              {openStartupSettingsButton}
+            </div>
+          )}
 
           <div className="divide-y divide-border">
             {filteredStartup.length === 0 ? (
@@ -1634,7 +1682,8 @@ export function OptimizerView({
               filteredStartup.map((item) => {
                 const isBusy = busyKey === `startup:${item.id}`;
                 const locked = item.requiresAdmin && !isAdmin;
-                const impact = item.impact ?? 'low';
+                const isStoreApp = item.runKey === 'StoreApp';
+                const { impact } = item;
                 const impactBadgeClass =
                   impact === 'orphaned'
                     ? 'bg-coral-strong text-white'
@@ -1647,10 +1696,10 @@ export function OptimizerView({
                   impact === 'orphaned'
                     ? 'Missing File'
                     : impact === 'high'
-                      ? 'High Impact'
+                      ? 'Likely High Impact'
                       : impact === 'medium'
-                        ? 'Medium Impact'
-                        : 'Low Impact';
+                        ? 'Likely Medium Impact'
+                        : 'Likely Low Impact';
 
                 return (
                   <div
@@ -1660,7 +1709,7 @@ export function OptimizerView({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-display text-sm font-semibold text-ink">
-                          {item.name}
+                          {item.displayName}
                         </span>
                         <span
                           className={cn(
@@ -1678,16 +1727,23 @@ export function OptimizerView({
                         >
                           {item.scope === 'HKCU' ? 'Just You' : 'All Users'}
                         </span>
-                        <span
-                          title={item.impactReason || impactLabel}
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
-                            impactBadgeClass
-                          )}
-                        >
-                          {impact === 'orphaned' && <AlertTriangle size={11} />}
-                          {impactLabel}
-                        </span>
+                        {(isStoreApp || item.runKey === 'StartupFolder') && (
+                          <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
+                            {isStoreApp ? 'Store App' : 'Startup Folder'}
+                          </span>
+                        )}
+                        {impact && (
+                          <span
+                            title={item.impactReason || impactLabel}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
+                              impactBadgeClass
+                            )}
+                          >
+                            {impact === 'orphaned' && <AlertTriangle size={11} />}
+                            {impactLabel}
+                          </span>
+                        )}
                         {item.signatureStatus === 'verified' && (
                           <span
                             title={
@@ -1751,20 +1807,24 @@ export function OptimizerView({
                           Admin
                         </span>
                       )}
-                      <button
-                        type="button"
-                        disabled={locked || busyKey !== null}
-                        onClick={() => void handleStartupToggle(item)}
-                        className={cn(
-                          'inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40',
-                          item.enabled
-                            ? 'border border-border bg-elevated text-ink-secondary hover:border-border-strong hover:text-ink'
-                            : 'bg-emerald-strong text-white hover:opacity-90 dark:bg-emerald-accent dark:text-anchor'
-                        )}
-                      >
-                        <Power size={13} />
-                        {isBusy ? 'Saving...' : item.enabled ? 'Turn Off' : 'Turn On'}
-                      </button>
+                      {isStoreApp ? (
+                        openStartupSettingsButton
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={locked || busyKey !== null}
+                          onClick={() => void handleStartupToggle(item)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40',
+                            item.enabled
+                              ? 'border border-border bg-elevated text-ink-secondary hover:border-border-strong hover:text-ink'
+                              : 'bg-emerald-strong text-white hover:opacity-90 dark:bg-emerald-accent dark:text-anchor'
+                          )}
+                        >
+                          <Power size={13} />
+                          {isBusy ? 'Saving...' : item.enabled ? 'Turn Off' : 'Turn On'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

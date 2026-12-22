@@ -56,6 +56,9 @@ const win = {
       const read = ['HKCU', 'HKLM'].filter((scope) => has(`$all += Read-RunScope '${scope}'`));
       return answer(read.map((scope) => ({ scope, runKey: 'Run', name: `${scope} app`, command: 'a.exe', enabled: true })));
     }
+    if (has('StartupTask')) {
+      return answer([{ family: 'Example_123', taskId: 'Start', names: ['Store app'], state: 2, onByDefault: false }]);
+    }
     if (has("$approvedPath = '")) {
       win.changes.push(script);
       return answer(null);
@@ -394,7 +397,10 @@ describe('Features that belong to one person', () => {
     // Both remember whose setting it was, for undo
     assert.deepEqual((await readAuditEntries()).map((e) => e.before.accountSid), [SAM.sid, SAM.sid]);
     assert.equal((await getTweaksStatus()).tweaks.length, CURATED_TWEAKS.length);
-    assert.equal((await getStartupItems()).items.length, 2);
+    assert.deepEqual(
+      (await getStartupItems()).items.map((item) => item.displayName),
+      ['HKCU app', 'HKLM app', 'Store app']
+    );
     assert.equal((await scanCleanerTargets()).targets.length, CLEANER_TARGETS.length);
     assert.ok((await getStorageOverview()).shortcuts.some((s) => s.category === 'user'));
     await scanWingetUpgrades();

@@ -86,6 +86,12 @@ export const ALLOWED_SECURITY_SETTINGS = Object.freeze({
     target: 'ms-settings:privacy-location',
     personal: true,
   },
+  'startup-apps': {
+    label: 'Startup Apps Settings',
+    kind: 'uri',
+    target: 'ms-settings:startupapps',
+    personal: true,
+  },
 });
 
 const HIGH_RISK_EXCLUSION_EXTENSIONS = new Set([

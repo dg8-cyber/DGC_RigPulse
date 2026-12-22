@@ -35,6 +35,7 @@ import {
   restoreDefenderExclusion,
   setFirewallAppRuleEnabled,
 } from './security.mjs';
+import { getStoreStartupApps } from './store-startup.mjs';
 
 const POWERCFG_EXE = windowsProgram('System32', 'powercfg.exe');
 const GUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -791,27 +792,27 @@ export function classifyStartupImpact({
       : null;
   const hay = [name, resolvedPath, command, publisher, fileDescription].filter(Boolean).join(' ');
 
+  // Nothing below is measured, so every reason says what the estimate is based on.
   if (HIGH_IMPACT_STARTUP_RE.test(hay)) {
     return {
       impact: 'high',
       impactReason:
-        sizeMb !== null && sizeMb >= 10
-          ? `Heavy desktop/cloud or game launcher (${sizeMb.toFixed(1)} MB binary).`
-          : 'Heavy desktop, cloud sync, or game launcher known to increase logon load.',
+        'Estimated from its name. Game launchers, chat apps, and cloud sync apps often slow down sign-in.',
     };
   }
 
   if (sizeMb !== null && sizeMb >= 50) {
     return {
       impact: 'high',
-      impactReason: `Large startup executable (${sizeMb.toFixed(1)} MB binary).`,
+      impactReason: `Estimated from its size (${sizeMb.toFixed(1)} MB). Large programs often slow down sign-in.`,
     };
   }
 
   if (isShellHost) {
     return {
       impact: 'medium',
-      impactReason: 'Launches via Windows script/shell host (inspect command arguments).',
+      impactReason:
+        'Estimated. It runs through a Windows script tool, so its name and size say little about what it does.',
     };
   }
 
@@ -820,15 +821,22 @@ export function classifyStartupImpact({
       impact: 'medium',
       impactReason:
         sizeMb !== null && sizeMb >= 5
-          ? `Background tray/helper agent (${sizeMb.toFixed(1)} MB binary).`
-          : 'Background updater, tray companion, or vendor helper.',
+          ? `Estimated from its size (${sizeMb.toFixed(1)} MB).`
+          : 'Estimated from its name. Updaters, tray icons, and helpers usually have some effect.',
     };
   }
 
+  if (sizeMb === null) return { impact: null, impactReason: null };
+
   return {
     impact: 'low',
-    impactReason: 'Lightweight startup utility or OS helper.',
+    impactReason: 'Estimated from its name and small size.',
   };
+}
+
+/** The name people know: a file in the Startup folder is listed by its file name, usually "Steam.lnk". */
+function getStartupDisplayName(runKey, name) {
+  return runKey === 'StartupFolder' ? String(name).replace(/\.(?:lnk|url)$/i, '') : String(name);
 }
 
 export function enrichStartupItem(rawItem, env = process.env) {
@@ -850,8 +858,10 @@ export function enrichStartupItem(rawItem, env = process.env) {
       ? rawItem.fileDescription.trim()
       : null;
 
+  const displayName = rawItem.displayName || getStartupDisplayName(rawItem.runKey, rawItem.name);
+
   const { impact, impactReason } = classifyStartupImpact({
-    name: rawItem.name,
+    name: displayName,
     command: rawItem.command,
     resolvedPath,
     targetExists,
@@ -872,6 +882,7 @@ export function enrichStartupItem(rawItem, env = process.env) {
     scope: rawItem.scope,
     runKey: rawItem.runKey || 'Run',
     name: rawItem.name,
+    displayName,
     command: rawItem.command,
     enabled: Boolean(rawItem.enabled),
     requiresAdmin: Boolean(rawItem.requiresAdmin),
@@ -887,9 +898,62 @@ export function enrichStartupItem(rawItem, env = process.env) {
   };
 }
 
+// Where Windows finds startup apps: a registry key, or one of its two Startup folders (by .NET name).
+// `approvedPath` is where it keeps the on/off flag for each of them.
+const STARTUP_LOCATIONS = [
+  {
+    scope: 'HKCU',
+    runKey: 'Run',
+    source: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    approvedPath:
+      'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
+  },
+  {
+    scope: 'HKCU',
+    runKey: 'StartupFolder',
+    source: 'Startup',
+    approvedPath:
+      'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder',
+  },
+  {
+    scope: 'HKLM',
+    runKey: 'Run',
+    source: 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    approvedPath:
+      'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
+  },
+  {
+    scope: 'HKLM',
+    runKey: 'Run32',
+    source: 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run',
+    approvedPath:
+      'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32',
+  },
+  {
+    scope: 'HKLM',
+    runKey: 'StartupFolder',
+    source: 'CommonStartup',
+    approvedPath:
+      'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder',
+  },
+];
+
+// Windows opens every file in a Startup folder, except hidden system files such as desktop.ini.
+const STARTUP_FILES_PS = `
+    function Get-StartupFiles($folderName) {
+      $folder = [Environment]::GetFolderPath($folderName)
+      if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { return }
+      $skipped = [IO.FileAttributes]'Hidden, System'
+      Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction Stop |
+        Where-Object { ($_.Attributes -band $skipped) -ne $skipped }
+    }
+`;
+
 export async function getStartupItems() {
   const personalBlocked = Boolean(await getPersonalFeaturesBlock());
+  const locations = STARTUP_LOCATIONS.filter((l) => !personalBlocked || l.scope !== 'HKCU');
   const script = `
+    ${STARTUP_FILES_PS}
     function Resolve-StartupPath([string]$cmd) {
       if ([string]::IsNullOrWhiteSpace($cmd)) { return $null }
       $raw = $cmd.Trim()
@@ -909,11 +973,26 @@ export async function getStartupItems() {
     }
 
     $sigCache = @{}
+    $shell = New-Object -ComObject Shell.Application
 
-    function Read-RunScope($scope, $runKey, $runPath, $approvedPath) {
+    # What a shortcut opens. For any other file, and for a shortcut without a file behind it, the file itself.
+    function Get-StartupFileCommand($file) {
+      try {
+        $link = $shell.NameSpace($file.DirectoryName).ParseName($file.Name).GetLink
+        if ($link.Path) { return ('"' + $link.Path + '" ' + $link.Arguments).Trim() }
+      } catch {}
+      return '"' + $file.FullName + '"'
+    }
+
+    function Read-RunScope($scope, $runKey, $source, $approvedPath) {
       $items = @()
-      if (-not (Test-Path -LiteralPath $runPath)) { return $items }
-      $props = Get-ItemProperty -LiteralPath $runPath -ErrorAction SilentlyContinue
+      $props = if ($runKey -eq 'StartupFolder') {
+        foreach ($file in @(Get-StartupFiles $source)) {
+          @{ Name = $file.Name; Value = (Get-StartupFileCommand $file) }
+        }
+      } elseif (Test-Path -LiteralPath $source) {
+        (Get-ItemProperty -LiteralPath $source -ErrorAction SilentlyContinue).PSObject.Properties
+      }
       $approvedItem = $null
       $approvedNames = @()
       if (Test-Path -LiteralPath $approvedPath) {
@@ -923,7 +1002,7 @@ export async function getStartupItems() {
         }
       }
       $psProviderProps = @('PSPath','PSParentPath','PSChildName','PSDrive','PSProvider')
-      foreach ($p in $props.PSObject.Properties) {
+      foreach ($p in $props) {
         if ($psProviderProps -contains $p.Name) { continue }
         $enabled = $true
         if ($approvedItem -and ($approvedNames -contains $p.Name)) {
@@ -963,7 +1042,8 @@ export async function getStartupItems() {
                 $cachedSig = $sigCache[$sigKey]
                 $signatureStatus = $cachedSig.status
                 $signerSubject = $cachedSig.subject
-              } else {
+              } elseif ($exePath -notmatch '\\.(?:bat|cmd|lnk|url)$') {
+                # Windows has no signatures for the files left out above, and would call them invalid
                 try {
                   $sig = Get-AuthenticodeSignature -LiteralPath $exePath -ErrorAction Stop
                   if ($sig) {
@@ -978,7 +1058,7 @@ export async function getStartupItems() {
             }
           } catch { }
         }
-        $idPrefix = if ($runKey -eq 'Run32') { "$scope::Run32" } else { $scope }
+        $idPrefix = if ($runKey -eq 'Run') { $scope } else { "$scope::$runKey" }
         $items += [PSCustomObject]@{
           id = "$idPrefix::$($p.Name)"
           scope = $scope
@@ -1000,60 +1080,44 @@ export async function getStartupItems() {
     }
 
     $all = @()
-    ${personalBlocked ? '' : `$all += Read-RunScope 'HKCU' 'Run' 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'`}
-    $all += Read-RunScope 'HKLM' 'Run' 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'
-    $all += Read-RunScope 'HKLM' 'Run32' 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run' 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32'
+    ${locations
+      .map((l) => `$all += Read-RunScope '${l.scope}' '${l.runKey}' '${l.source}' '${l.approvedPath}'`)
+      .join('\n    ')}
     $all | ConvertTo-Json -Depth 3 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 20000 });
+  const [res, storeApps] = await Promise.all([
+    runPowerShellJson(script, { timeoutMs: 20000 }),
+    personalBlocked ? [] : getStoreStartupApps(),
+  ]);
   if (!res.ok) {
     return { ok: false, items: [], error: res.error };
   }
-  const list = Array.isArray(res.data) ? res.data : res.data ? [res.data] : [];
-  return { ok: true, items: list.map((item) => enrichStartupItem(item)) };
+  return {
+    ok: true,
+    items: [res.data ?? [], storeApps ?? []].flat().map((item) => enrichStartupItem(item)),
+    storeAppsRead: storeApps !== null,
+  };
 }
-
-// Where Windows lists startup apps, and where it keeps the on/off flag for each of them.
-const STARTUP_LOCATIONS = [
-  {
-    scope: 'HKCU',
-    runKey: 'Run',
-    runPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
-    approvedPath:
-      'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
-  },
-  {
-    scope: 'HKLM',
-    runKey: 'Run',
-    runPath: 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
-    approvedPath:
-      'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
-  },
-  {
-    scope: 'HKLM',
-    runKey: 'Run32',
-    runPath: 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run',
-    approvedPath:
-      'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32',
-  },
-];
 
 async function readStartupFlag(name, locations) {
   const candidates = locations
-    .map((l) => `@{ runKey = '${l.runKey}'; runPath = '${l.runPath}'; approvedPath = '${l.approvedPath}' }`)
+    .map((l) => `@{ runKey = '${l.runKey}'; source = '${l.source}'; approvedPath = '${l.approvedPath}' }`)
     .join(', ');
   const res = await runPowerShellJson(
     `
+    ${STARTUP_FILES_PS}
     $entryName = '${escapePsSingleQuoted(name)}'
     $matched = $null
     foreach ($c in @(${candidates})) {
-      if (Test-Path -LiteralPath $c.runPath) {
-        $runItem = Get-Item -LiteralPath $c.runPath -ErrorAction SilentlyContinue
-        if ($null -ne $runItem -and ($runItem.GetValueNames() -contains $entryName)) {
-          $matched = $c
-          break
-        }
+      $names = if ($c.runKey -eq 'StartupFolder') {
+        Get-StartupFiles $c.source | ForEach-Object { $_.Name }
+      } elseif (Test-Path -LiteralPath $c.source) {
+        (Get-Item -LiteralPath $c.source -ErrorAction Stop).GetValueNames()
+      }
+      if ($names -contains $entryName) {
+        $matched = $c
+        break
       }
     }
 
@@ -1110,11 +1174,11 @@ export async function toggleStartupItem(
   if (normalizedScope !== 'HKCU' && normalizedScope !== 'HKLM') {
     return { ok: false, error: 'Invalid startup scope (must be HKCU or HKLM).' };
   }
-  if (requestedRunKey !== undefined && requestedRunKey !== 'Run' && requestedRunKey !== 'Run32') {
-    return { ok: false, error: 'Invalid startup runKey (must be Run or Run32).' };
-  }
-  if (normalizedScope === 'HKCU' && requestedRunKey === 'Run32') {
-    return { ok: false, error: 'HKCU does not support Run32 startup entries.' };
+  const locations = STARTUP_LOCATIONS.filter(
+    (l) => l.scope === normalizedScope && (!requestedRunKey || l.runKey === requestedRunKey)
+  );
+  if (locations.length === 0) {
+    return { ok: false, error: 'RigPulse cannot turn this kind of startup app on or off.' };
   }
   const cleanName = String(name || '').trim();
   if (!cleanName || cleanName.length > 180) {
@@ -1181,16 +1245,10 @@ export async function toggleStartupItem(
     `;
     }
 
-    const locations = STARTUP_LOCATIONS.filter(
-      (l) => l.scope === normalizedScope && (!requestedRunKey || l.runKey === requestedRunKey)
-    );
     const before = await readStartupFlag(cleanName, locations);
     if (!before.ok) return { ok: false, error: before.error };
     if (!before.found) {
-      return {
-        ok: false,
-        error: `Startup entry "${cleanName}" was not found in ${normalizedScope} Run registry key.`,
-      };
+      return { ok: false, error: `Windows no longer lists "${cleanName}" as a startup app.` };
     }
 
     const location = locations.find((l) => l.runKey === before.runKey);
@@ -1227,7 +1285,7 @@ export async function toggleStartupItem(
         category: 'startup',
         action: 'toggle-startup',
         target: `${normalizedScope}\\${location.runKey}\\${cleanName}`,
-        summary: `${targetEnabled ? 'Enabled' : 'Disabled'} startup item "${cleanName}" (${normalizedScope})`,
+        summary: `${targetEnabled ? 'Enabled' : 'Disabled'} startup item "${getStartupDisplayName(location.runKey, cleanName)}" (${normalizedScope})`,
         before: {
           scope: normalizedScope,
           runKey: location.runKey,
