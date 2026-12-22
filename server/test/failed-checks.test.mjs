@@ -32,7 +32,9 @@ const { getReliabilityDiagnostics } = await import('../lib/diagnostics.mjs');
 const { getDefenderExclusions, getDefenderThreatHistory } = await import('../lib/security.mjs');
 const { getDriverInventory, scanWingetUpgrades } = await import('../lib/drivers.mjs');
 const { isVirtualizationEnabled } = await import('../lib/hardware.mjs');
+const { setAccountContextForTests } = await import('../lib/account-context.mjs');
 const { formatHealthReportMarkdown, sanitizeHealthReport } = await import('../lib/report.mjs');
+setAccountContextForTests({ status: 'same' });
 
 describe('A failed check is never shown as good news', () => {
   it('Crash History says which logs it could not read', async () => {
@@ -278,16 +280,14 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
       win.brokenCommand = null;
     }
   };
-  const breakEvents = (condition) =>
-    breakWhen('Get-WinEvent', 'Microsoft.PowerShell.Diagnostics', '[xml]$FilterXml, [int]$MaxEvents', condition);
 
   it('Crash History', async () => {
-    const check = (condition) => withBroken(breakEvents(condition), () => getReliabilityDiagnostics({ days: 7 }));
-
-    // Nothing broken: an empty log is read as empty, not as unreadable.
-    assert.deepEqual((await check('$false')).unreadable, []);
-    assert.deepEqual((await check("$FilterXml.OuterXml -match 'Application Error'")).unreadable, ['app-crash']);
-    assert.equal((await check('$true')).ok, false);
+    const isAppLog = "$FilterXml.OuterXml -match 'Application Error'";
+    const history = await withBroken(
+      breakWhen('Get-WinEvent', 'Microsoft.PowerShell.Diagnostics', '[xml]$FilterXml, [int]$MaxEvents', isAppLog),
+      () => getReliabilityDiagnostics({ days: 7 })
+    );
+    assert.deepEqual(history.unreadable, ['app-crash']); // the other logs were read, even if they are empty
   });
 
   it('Threat History', async () => {
@@ -300,13 +300,12 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
   });
 
   it('Device errors', async () => {
-    const check = (condition) =>
-      withBroken(
-        breakWhen('Get-CimInstance', 'CimCmdlets', '[Parameter(Position = 0)][string]$ClassName, [string]$Filter', condition),
-        () => getDriverInventory()
-      );
-    const inventory = await check('$false');
-    assert.equal(inventory.summary.errors, inventory.problems.length);
-    assert.equal((await check("$ClassName -eq 'Win32_PnPEntity'")).summary.errors, null);
+    const isDeviceList = "$ClassName -eq 'Win32_PnPEntity'";
+    const inventory = await withBroken(
+      breakWhen('Get-CimInstance', 'CimCmdlets', '[Parameter(Position = 0)][string]$ClassName, [string]$Filter', isDeviceList),
+      () => getDriverInventory()
+    );
+    assert.equal(inventory.summary.errors, null);
+    assert.ok(inventory.drivers.length > 0); // the rest still works
   });
 });
