@@ -13,8 +13,10 @@ import {
 import {
   appendAuditEntry,
   assertNotReparsePoint,
-  getAuditEntry,
+  describeSaveFailure,
   hasAuditIntegritySignature,
+  isChangeInProgress,
+  makeRecordedChange,
   markAuditReverted,
   readAuditEntries,
   renameWithRetry,
@@ -29,7 +31,6 @@ import {
 } from './security.mjs';
 
 const GUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const GUID_SEARCH_REGEX = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 const ULTIMATE_PLAN_NAME_RE =
   /^(?:ultimate\s+performance|ultimative\s+leistung|performances\s+ultimes|rendimiento\s+máximo|prestazioni\s+eccellenti|desempenho\s+máximo|высшая\s+производительность|卓越性能|究極のパフォーマンス)$/i;
 export const ULTIMATE_PERFORMANCE_TEMPLATE_GUID = 'e9a42b02-d5df-448d-aa00-03f14749eb61';
@@ -213,11 +214,6 @@ export function evaluateTweakCompatibility(tweak, osBuild = parseWindowsBuild())
     };
   }
   return { supported: true, unsupportedReason: null };
-}
-
-export function parsePowerCfgDuplicateGuid(stdout) {
-  const match = String(stdout || '').match(GUID_SEARCH_REGEX);
-  return match ? match[1].toLowerCase() : null;
 }
 
 export const CURATED_TWEAKS = [
@@ -569,86 +565,70 @@ async function unlockUltimatePerformancePlanInternal() {
     };
   }
 
-  const dupRes = await runExe('powercfg', ['/duplicatescheme', ULTIMATE_PERFORMANCE_TEMPLATE_GUID], {
-    timeoutMs: 10000,
-    encoding: 'oem',
-  });
+  // Choose the new plan's GUID here instead of letting Windows pick one, so that the undo record
+  // can name the plan before it exists.
+  const newGuid = crypto.randomUUID();
+  const planName = 'Ultimate Performance';
+  return makeRecordedChange(
+    {
+      category: 'power',
+      action: 'unlock-ultimate-power',
+      target: planName,
+      summary: `Unlocked hidden "${planName}" power plan`,
+      before: {
+        createdGuid: newGuid,
+        prevActiveGuid: prevActive?.guid ?? null,
+        prevActiveName: prevActive?.name ?? null,
+      },
+      after: { guid: newGuid, name: planName, activated: false },
+      reversible: true,
+    },
+    {
+      change: async () => {
+        const dupRes = await runExe(
+          'powercfg',
+          ['/duplicatescheme', ULTIMATE_PERFORMANCE_TEMPLATE_GUID, newGuid],
+          { timeoutMs: 10000, encoding: 'oem' }
+        );
+        if (!dupRes.ok) {
+          return {
+            ok: false,
+            error:
+              (dupRes.stderr || dupRes.stdout || '').trim() ||
+              'Windows declined to duplicate the Ultimate Performance template (common on Modern Standby S0 laptops where firmware locks custom power schemes).',
+          };
+        }
 
-  if (!dupRes.ok) {
-    return {
-      ok: false,
-      error:
-        (dupRes.stderr || dupRes.stdout || '').trim() ||
-        'Windows declined to duplicate the Ultimate Performance template (common on Modern Standby S0 laptops where firmware locks custom power schemes).',
-    };
-  }
+        const after = await getPowerPlans();
+        const createdPlan = after.ok
+          ? after.plans.find((p) => p.guid === newGuid)
+          : { guid: newGuid, name: planName, active: false };
+        if (!createdPlan) {
+          await runExe('powercfg', ['/delete', newGuid], { timeoutMs: 8000, encoding: 'oem' });
+          return {
+            ok: false,
+            error:
+              'powercfg accepted the duplicate command, but Windows Modern Standby (S0 Low Power Idle) hides custom power schemes on this hardware. Balanced + Windows Power Mode slider controls performance on S0 systems.',
+          };
+        }
 
-  const createdGuid = parsePowerCfgDuplicateGuid(dupRes.stdout);
-  const after = await getPowerPlans();
-  let createdPlan = null;
-  if (after.ok) {
-    createdPlan =
-      after.plans.find((p) => (createdGuid ? p.guid === createdGuid : false)) ||
-      after.plans.find((p) => isUltimatePerformancePlan(p)) ||
-      null;
-  } else if (createdGuid) {
-    const dupParsed = parsePowerCfgList(dupRes.stdout).find((p) => p.guid === createdGuid);
-    const nameMatch = String(dupRes.stdout || '').match(
-      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+\((.+)\)\s*$/im
-    );
-    createdPlan = {
-      guid: createdGuid,
-      name: dupParsed?.name || nameMatch?.[1]?.trim() || 'Ultimate Performance',
-      active: false,
-    };
-  } else {
-    return {
-      ok: false,
-      error:
-        after.error ||
-        'Ultimate Performance scheme was duplicated, but powercfg /list failed transiently while verifying it.',
-    };
-  }
-
-  if (!createdPlan) {
-    if (createdGuid) {
-      await runExe('powercfg', ['/delete', createdGuid], { timeoutMs: 8000, encoding: 'oem' }).catch(() => {});
+        return {
+          ok: true,
+          alreadyUnlocked: false,
+          activated: false,
+          plan: createdPlan,
+          message: `Unlocked "${createdPlan.name}" power plan (reversible in Safety & Rollback).`,
+        };
+      },
+      isUnchanged: async () => {
+        const now = await getPowerPlans();
+        return now.ok && !now.plans.some((p) => p.guid === newGuid);
+      },
     }
-    return {
-      ok: false,
-      error:
-        'powercfg accepted the duplicate command, but Windows Modern Standby (S0 Low Power Idle) hides custom power schemes on this hardware. Balanced + Windows Power Mode slider controls performance on S0 systems.',
-    };
-  }
-
-  await appendAuditEntry({
-    category: 'power',
-    action: 'unlock-ultimate-power',
-    target: createdPlan.name,
-    summary: `Unlocked hidden "${createdPlan.name}" power plan`,
-    before: {
-      createdGuid: createdPlan.guid,
-      prevActiveGuid: prevActive?.guid ?? null,
-      prevActiveName: prevActive?.name ?? null,
-    },
-    after: {
-      guid: createdPlan.guid,
-      name: createdPlan.name,
-      activated: false,
-    },
-    reversible: true,
-  });
-
-  return {
-    ok: true,
-    alreadyUnlocked: false,
-    activated: false,
-    plan: createdPlan,
-    message: `Unlocked "${createdPlan.name}" power plan (reversible in Safety & Rollback).`,
-  };
+  );
 }
 
-export async function setPowerPlan(guid, { skipAudit = false } = {}) {
+export async function setPowerPlan(guid, { skipAudit = false, expectedGuid = null } = {}) {
   const cleanGuid = String(guid || '').trim().toLowerCase();
   if (!GUID_REGEX.test(cleanGuid)) {
     return { ok: false, error: 'Invalid power plan GUID.' };
@@ -661,16 +641,31 @@ export async function setPowerPlan(guid, { skipAudit = false } = {}) {
   const prevActive = current.plans.find((p) => p.active);
   const target = current.plans.find((p) => p.guid === cleanGuid);
   if (!target) {
-    return { ok: false, error: 'Requested power plan GUID was not found on this machine.' };
+    return {
+      ok: false,
+      notFound: true,
+      error: 'Requested power plan GUID was not found on this machine.',
+    };
+  }
+  if (expectedGuid && prevActive && ![cleanGuid, expectedGuid].includes(prevActive.guid)) {
+    return {
+      ok: false,
+      needsConfirm: true,
+      error: `The power plan has changed since. It is now "${prevActive.name}". Undoing this switches it to "${target.name}".`,
+    };
   }
 
-  const res = await runExe('powercfg', ['/setactive', cleanGuid], { timeoutMs: 8000, encoding: 'oem' });
-  if (!res.ok) {
-    return { ok: false, error: res.stderr || 'powercfg failed to switch active plan.' };
-  }
+  const change = async () => {
+    const res = await runExe('powercfg', ['/setactive', cleanGuid], { timeoutMs: 8000, encoding: 'oem' });
+    if (!res.ok) {
+      return { ok: false, error: res.stderr || 'powercfg failed to switch active plan.' };
+    }
+    return { ok: true, active: target, previous: prevActive ?? null };
+  };
+  if (skipAudit) return change();
 
-  if (!skipAudit) {
-    await appendAuditEntry({
+  return makeRecordedChange(
+    {
       category: 'power',
       action: 'set-power-plan',
       target: target.name,
@@ -678,10 +673,15 @@ export async function setPowerPlan(guid, { skipAudit = false } = {}) {
       before: prevActive ? { guid: prevActive.guid, name: prevActive.name } : null,
       after: { guid: target.guid, name: target.name },
       reversible: Boolean(prevActive && prevActive.guid !== target.guid),
-    });
-  }
-
-  return { ok: true, active: target, previous: prevActive ?? null };
+    },
+    {
+      change,
+      isUnchanged: async () => {
+        const now = await getPowerPlans();
+        return now.ok && now.plans.find((p) => p.active)?.guid === prevActive?.guid;
+      },
+    }
+  );
 }
 
 const STARTUP_SHELL_HOSTS = new Set([
@@ -996,6 +996,93 @@ export async function getStartupItems() {
   return { ok: true, items: list.map((item) => enrichStartupItem(item)) };
 }
 
+// Where Windows lists startup apps, and where it keeps the on/off flag for each of them.
+const STARTUP_LOCATIONS = [
+  {
+    scope: 'HKCU',
+    runKey: 'Run',
+    runPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    approvedPath:
+      'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
+  },
+  {
+    scope: 'HKLM',
+    runKey: 'Run',
+    runPath: 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    approvedPath:
+      'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
+  },
+  {
+    scope: 'HKLM',
+    runKey: 'Run32',
+    runPath: 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run',
+    approvedPath:
+      'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32',
+  },
+];
+
+async function readStartupFlag(name, locations) {
+  const candidates = locations
+    .map((l) => `@{ runKey = '${l.runKey}'; runPath = '${l.runPath}'; approvedPath = '${l.approvedPath}' }`)
+    .join(', ');
+  const res = await runPowerShellJson(
+    `
+    $entryName = '${escapePsSingleQuoted(name)}'
+    $matched = $null
+    foreach ($c in @(${candidates})) {
+      if (Test-Path -LiteralPath $c.runPath) {
+        $runItem = Get-Item -LiteralPath $c.runPath -ErrorAction SilentlyContinue
+        if ($null -ne $runItem -and ($runItem.GetValueNames() -contains $entryName)) {
+          $matched = $c
+          break
+        }
+      }
+    }
+
+    if ($null -eq $matched) {
+      [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
+      return
+    }
+
+    $hadApproved = $false
+    $prevBytes = $null
+    $priorEnabled = $true
+
+    if (Test-Path -LiteralPath $matched.approvedPath) {
+      $appItem = Get-Item -LiteralPath $matched.approvedPath -ErrorAction Stop
+      if ($appItem.GetValueNames() -contains $entryName) {
+        $rawBytes = $appItem.GetValue($entryName)
+        if ($rawBytes -isnot [byte[]]) { throw 'The current on/off flag of this startup entry could not be read.' }
+        $hadApproved = $true
+        $prevBytes = @($rawBytes | ForEach-Object { [int]$_ })
+        if ($rawBytes.Length -ge 1) { $priorEnabled = (($rawBytes[0] -band 1) -eq 0) }
+      }
+    }
+
+    [PSCustomObject]@{
+      found = $true
+      runKey = $matched.runKey
+      hadApprovedValue = $hadApproved
+      previousBytes = $prevBytes
+      priorEnabled = $priorEnabled
+    } | ConvertTo-Json -Depth 3 -Compress
+    `,
+    { timeoutMs: 8000 }
+  );
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Could not read the startup entry.' };
+  }
+  const { found, runKey, hadApprovedValue, previousBytes, priorEnabled } = res.data;
+  return {
+    ok: true,
+    found: Boolean(found),
+    runKey: runKey || 'Run',
+    hadApprovedValue: Boolean(hadApprovedValue),
+    previousBytes: hadApprovedValue ? [previousBytes ?? []].flat() : null,
+    enabled: Boolean(priorEnabled),
+  };
+}
+
 export async function toggleStartupItem(
   { scope, name, enabled, runKey = undefined, hadApprovedValue = undefined, previousBytes = undefined },
   { skipAudit = false } = {}
@@ -1022,174 +1109,127 @@ export async function toggleStartupItem(
   }
   inFlightStartups.add(startupLockKey);
   try {
-  const isAdmin = await checkIsAdmin();
-  if (normalizedScope === 'HKLM' && !isAdmin) {
-    return {
-      ok: false,
-      error: 'Machine-wide (HKLM) startup entries require running DGC_RigPulse as Administrator.',
-    };
-  }
+    const isAdmin = await checkIsAdmin();
+    if (normalizedScope === 'HKLM' && !isAdmin) {
+      return {
+        ok: false,
+        error: 'Machine-wide (HKLM) startup entries require running DGC_RigPulse as Administrator.',
+      };
+    }
 
-  const targetEnabled = Boolean(enabled);
-  const escapedName = escapePsSingleQuoted(cleanName);
+    const targetEnabled = Boolean(enabled);
 
-  let writeActionPs;
-  if (skipAudit && hadApprovedValue === false) {
-    writeActionPs = `
+    // An undo puts back exactly what was there: the saved bytes, or no flag at all.
+    let writeActionPs;
+    if (skipAudit && hadApprovedValue === false) {
+      writeActionPs = `
       if (Test-Path -LiteralPath $approvedPath) {
-        Remove-ItemProperty -LiteralPath $approvedPath -Name $entryName -ErrorAction SilentlyContinue
+        $item = Get-Item -LiteralPath $approvedPath -ErrorAction Stop
+        if ($item.GetValueNames() -contains $entryName) {
+          Remove-ItemProperty -LiteralPath $approvedPath -Name $entryName -ErrorAction Stop
+        }
       }
     `;
-  } else if (skipAudit && Array.isArray(previousBytes)) {
-    const safeBytes = [];
-    for (const b of previousBytes) {
-      if (typeof b !== 'number' || !Number.isInteger(b) || b < 0 || b > 255) {
-        return { ok: false, error: 'Invalid saved StartupApproved byte array.' };
+    } else {
+      let bytesPs;
+      if (skipAudit && Array.isArray(previousBytes)) {
+        if (previousBytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)) {
+          return { ok: false, error: 'Invalid saved StartupApproved byte array.' };
+        }
+        bytesPs =
+          previousBytes.length === 0
+            ? '$bytes = [byte[]]@()'
+            : `$bytes = [byte[]](${previousBytes.join(',')})`;
+      } else {
+        // Standard 12-byte Windows StartupApproved payload:
+        // Enabled:  02 00 00 00 00 00 00 00 00 00 00 00
+        // Disabled: 03 00 00 00 <8-byte timestamp>
+        bytesPs = targetEnabled
+          ? '$bytes = [byte[]](2,0,0,0,0,0,0,0,0,0,0,0)'
+          : '$ft = [BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc())\n      $bytes = [byte[]]([byte[]](3,0,0,0) + $ft)';
       }
-      safeBytes.push(b);
-    }
-    const byteLiteral = safeBytes.length === 0 ? '[byte[]]@()' : `[byte[]](${safeBytes.join(',')})`;
-    writeActionPs = `
+      writeActionPs = `
       if (-not (Test-Path -LiteralPath $approvedPath)) {
         New-Item -Path $approvedPath -Force | Out-Null
       }
-      $bytes = ${byteLiteral}
+      ${bytesPs}
       Set-ItemProperty -LiteralPath $approvedPath -Name $entryName -Value $bytes -Type Binary -ErrorAction Stop
     `;
-  } else {
-    // Standard 12-byte Windows StartupApproved payload:
-    // Enabled:  02 00 00 00 00 00 00 00 00 00 00 00
-    // Disabled: 03 00 00 00 <8-byte timestamp>
-    const byteAssignPs = targetEnabled
-      ? '$bytes = [byte[]](2,0,0,0,0,0,0,0,0,0,0,0)'
-      : '$ft = [BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc())\n      $bytes = [byte[]]([byte[]](3,0,0,0) + $ft)';
-    writeActionPs = `
-      if (-not (Test-Path -LiteralPath $approvedPath)) {
-        New-Item -Path $approvedPath -Force | Out-Null
-      }
-      ${byteAssignPs}
-      Set-ItemProperty -LiteralPath $approvedPath -Name $entryName -Value $bytes -Type Binary -ErrorAction Stop
-    `;
-  }
-
-  let candidateResolverPs;
-  if (normalizedScope === 'HKCU') {
-    candidateResolverPs = `
-      $candidates = @(
-        @{ runKey = 'Run'; runPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; approvedPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run' }
-      )
-    `;
-  } else if (requestedRunKey === 'Run32') {
-    candidateResolverPs = `
-      $candidates = @(
-        @{ runKey = 'Run32'; runPath = 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run'; approvedPath = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32' }
-      )
-    `;
-  } else if (requestedRunKey === 'Run') {
-    candidateResolverPs = `
-      $candidates = @(
-        @{ runKey = 'Run'; runPath = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; approvedPath = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run' }
-      )
-    `;
-  } else {
-    candidateResolverPs = `
-      $candidates = @(
-        @{ runKey = 'Run'; runPath = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; approvedPath = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run' },
-        @{ runKey = 'Run32'; runPath = 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run'; approvedPath = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32' }
-      )
-    `;
-  }
-
-  const script = `
-    $entryName = '${escapedName}'
-    ${candidateResolverPs}
-    $matched = $null
-    foreach ($c in $candidates) {
-      if (Test-Path -LiteralPath $c.runPath) {
-        $runItem = Get-Item -LiteralPath $c.runPath -ErrorAction SilentlyContinue
-        if ($null -ne $runItem -and ($runItem.GetValueNames() -contains $entryName)) {
-          $matched = $c
-          break
-        }
-      }
     }
 
-    if ($null -eq $matched) {
-      [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
-      return
+    const locations = STARTUP_LOCATIONS.filter(
+      (l) => l.scope === normalizedScope && (!requestedRunKey || l.runKey === requestedRunKey)
+    );
+    const before = await readStartupFlag(cleanName, locations);
+    if (!before.ok) return { ok: false, error: before.error };
+    if (!before.found) {
+      return {
+        ok: false,
+        error: `Startup entry "${cleanName}" was not found in ${normalizedScope} Run registry key.`,
+      };
     }
 
-    $approvedPath = $matched.approvedPath
-    $hadApproved = $false
-    $prevBytes = $null
-    $priorEnabled = $true
-
-    if (Test-Path -LiteralPath $approvedPath) {
-      $appItem = Get-Item -LiteralPath $approvedPath -ErrorAction SilentlyContinue
-      if ($null -ne $appItem -and ($appItem.GetValueNames() -contains $entryName)) {
-        $rawBytes = $appItem.GetValue($entryName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        if ($rawBytes -is [byte[]] -and $rawBytes.Length -ge 1) {
-          $hadApproved = $true
-          $prevBytes = @($rawBytes | ForEach-Object { [int]$_ })
-          $priorEnabled = (($rawBytes[0] -band 1) -eq 0)
-        }
-      }
-    }
-
-    ${writeActionPs}
-
-    [PSCustomObject]@{
-      found = $true
-      runKey = $matched.runKey
-      hadApprovedValue = $hadApproved
-      previousBytes = $prevBytes
-      priorEnabled = $priorEnabled
-    } | ConvertTo-Json -Depth 3 -Compress
-  `;
-
-  const res = await runPowerShellJson(script, { timeoutMs: 8000 });
-  if (!res.ok || !res.data) {
-    return { ok: false, error: res.error || 'Failed to update StartupApproved registry flag.' };
-  }
-  if (!res.data.found) {
-    return {
-      ok: false,
-      error: `Startup entry "${cleanName}" was not found in ${normalizedScope} Run registry key.`,
+    const location = locations.find((l) => l.runKey === before.runKey);
+    const done = {
+      ok: true,
+      scope: normalizedScope,
+      runKey: location.runKey,
+      name: cleanName,
+      enabled: targetEnabled,
     };
-  }
+    if (!skipAudit && before.enabled === targetEnabled) {
+      return { ...done, unchanged: true };
+    }
 
-  const resolvedRunKey = res.data.runKey || 'Run';
-  const prevBytesArr = Array.isArray(res.data.previousBytes)
-    ? res.data.previousBytes
-    : res.data.previousBytes !== null && res.data.previousBytes !== undefined
-      ? [res.data.previousBytes]
-      : null;
+    const change = async () => {
+      const res = await runPowerShell(
+        `
+      $entryName = '${escapePsSingleQuoted(cleanName)}'
+      $approvedPath = '${location.approvedPath}'
+      ${writeActionPs}
+      'OK'
+      `,
+        { timeoutMs: 8000 }
+      );
+      if (!res.ok) {
+        return { ok: false, error: res.stderr || 'Failed to update StartupApproved registry flag.' };
+      }
+      return done;
+    };
+    if (skipAudit) return await change();
 
-  if (!skipAudit) {
-    await appendAuditEntry({
-      category: 'startup',
-      action: 'toggle-startup',
-      target: `${normalizedScope}\\${resolvedRunKey}\\${cleanName}`,
-      summary: `${targetEnabled ? 'Enabled' : 'Disabled'} startup item "${cleanName}" (${normalizedScope})`,
-      before: {
-        scope: normalizedScope,
-        runKey: resolvedRunKey,
-        name: cleanName,
-        enabled: Boolean(res.data.priorEnabled),
-        hadApprovedValue: Boolean(res.data.hadApprovedValue),
-        previousBytes: prevBytesArr,
+    return await makeRecordedChange(
+      {
+        category: 'startup',
+        action: 'toggle-startup',
+        target: `${normalizedScope}\\${location.runKey}\\${cleanName}`,
+        summary: `${targetEnabled ? 'Enabled' : 'Disabled'} startup item "${cleanName}" (${normalizedScope})`,
+        before: {
+          scope: normalizedScope,
+          runKey: location.runKey,
+          name: cleanName,
+          enabled: before.enabled,
+          hadApprovedValue: before.hadApprovedValue,
+          previousBytes: before.previousBytes,
+        },
+        after: {
+          scope: normalizedScope,
+          runKey: location.runKey,
+          name: cleanName,
+          enabled: targetEnabled,
+        },
+        reversible: true,
       },
-      after: {
-        scope: normalizedScope,
-        runKey: resolvedRunKey,
-        name: cleanName,
-        enabled: targetEnabled,
-      },
-      reversible: true,
-    });
-  }
-
-  return { ok: true, scope: normalizedScope, runKey: resolvedRunKey, name: cleanName, enabled: targetEnabled };
+      {
+        change,
+        isUnchanged: async () => {
+          const now = await readStartupFlag(cleanName, [location]);
+          return (
+            now.ok && now.found && String(now.previousBytes) === String(before.previousBytes)
+          );
+        },
+      }
+    );
   } finally {
     inFlightStartups.delete(startupLockKey);
   }
@@ -1440,6 +1480,53 @@ function buildSingleRegistryWriteBlock(registryPath, valueName, targetValue, exp
   };
 }
 
+async function readRegistryValues(specs) {
+  const res = await runPowerShellJson(
+    `
+      $specs = ConvertFrom-Json -InputObject '${escapePsSingleQuoted(JSON.stringify(specs))}'
+      $out = @(foreach ($s in $specs) {
+        $exists = $false; $val = $null; $kind = $null
+        if (Test-Path -LiteralPath $s.path) {
+          try {
+            $regItem = Get-Item -LiteralPath $s.path -ErrorAction Stop
+            if ($regItem.GetValueNames() -contains $s.name) {
+              $exists = $true
+              $val = $regItem.GetValue($s.name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+              $kind = $regItem.GetValueKind($s.name).ToString()
+              if ($kind -eq 'QWord' -and $null -ne $val) { $val = [string]$val }
+            }
+          } catch {
+            $item = Get-ItemProperty -LiteralPath $s.path -Name $s.name -ErrorAction SilentlyContinue
+            if ($null -ne $item) {
+              $exists = $true
+              $val = $item.($s.name)
+              if ($val -is [int64] -or $val -is [uint64]) {
+                $kind = 'QWord'
+                $val = [string]$val
+              }
+            }
+          }
+        }
+        [PSCustomObject]@{ key = $s.key; exists = $exists; value = $val; kind = $kind }
+      })
+      $out | ConvertTo-Json -Depth 4 -Compress
+      `,
+    { timeoutMs: 7000 }
+  );
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error };
+  }
+  const rows = Array.isArray(res.data) ? res.data : [res.data];
+  return { ok: true, byKey: new Map(rows.map((r) => [r.key, r])) };
+}
+
+/** Whether a registry value that was just read is the saved one (null means "not set"). */
+function isRegistryValue(read, saved) {
+  if (!read) return false;
+  if (saved === null || saved === undefined) return !read.exists;
+  return Boolean(read.exists) && JSON.stringify(read.value) === JSON.stringify(saved);
+}
+
 export async function applyTweak(
   tweakId,
   mode = 'recommended',
@@ -1449,6 +1536,7 @@ export async function applyTweak(
     explicitKind = undefined,
     explicitCompanions = undefined,
     legacyTargetOverride = undefined,
+    expectedAfter = undefined,
   } = {}
 ) {
   const tweak = CURATED_TWEAKS.find((t) => t.id === tweakId);
@@ -1545,54 +1633,21 @@ export async function applyTweak(
   // Read current state first for exact rollback fidelity (primary + all active companion keys)
   let beforeState = { exists: false, value: null, kind: null };
   let companionsBefore = [];
+  const readSpecs = [
+    { key: 'primary', path: primaryPath, name: primaryValueName },
+    ...companionOps.map((c, idx) => ({ key: `c${idx}`, path: c.registryPath, name: c.valueName })),
+  ];
   if (!skipAudit) {
-    const readSpecs = [
-      { key: 'primary', path: tweak.registryPath, name: tweak.valueName },
-      ...companionOps.map((c, idx) => ({ key: `c${idx}`, path: c.registryPath, name: c.valueName })),
-    ];
-    const readSpecsJson = escapePsSingleQuoted(JSON.stringify(readSpecs));
-    const readRes = await runPowerShellJson(
-      `
-      $specs = ConvertFrom-Json -InputObject '${readSpecsJson}'
-      $out = @(foreach ($s in $specs) {
-        $exists = $false; $val = $null; $kind = $null
-        if (Test-Path -LiteralPath $s.path) {
-          try {
-            $regItem = Get-Item -LiteralPath $s.path -ErrorAction Stop
-            if ($regItem.GetValueNames() -contains $s.name) {
-              $exists = $true
-              $val = $regItem.GetValue($s.name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-              $kind = $regItem.GetValueKind($s.name).ToString()
-              if ($kind -eq 'QWord' -and $null -ne $val) { $val = [string]$val }
-            }
-          } catch {
-            $item = Get-ItemProperty -LiteralPath $s.path -Name $s.name -ErrorAction SilentlyContinue
-            if ($null -ne $item) {
-              $exists = $true
-              $val = $item.($s.name)
-              if ($val -is [int64] -or $val -is [uint64]) {
-                $kind = 'QWord'
-                $val = [string]$val
-              }
-            }
-          }
-        }
-        [PSCustomObject]@{ key = $s.key; exists = $exists; value = $val; kind = $kind }
-      })
-      $out | ConvertTo-Json -Depth 4 -Compress
-      `,
-      { timeoutMs: 7000 }
-    );
-    if (!readRes.ok || !readRes.data) {
+    const read = await readRegistryValues(readSpecs);
+    if (!read.ok) {
       return {
         ok: false,
         error:
-          readRes.error ||
+          read.error ||
           `Could not safely read current registry value for "${tweak.title}" before applying tweak.`,
       };
     }
-    const readArr = Array.isArray(readRes.data) ? readRes.data : [readRes.data];
-    const readByKey = new Map(readArr.map((r) => [r.key, r]));
+    const readByKey = read.byKey;
     const primaryRead = readByKey.get('primary');
     if (
       !primaryRead ||
@@ -1629,6 +1684,34 @@ export async function applyTweak(
       : mode === 'recommended'
         ? tweak.recommendedValue
         : tweak.defaultValue;
+
+  // Before an undo: every value should still be what RigPulse left, or already be what it was before.
+  if (skipAudit && expectedAfter) {
+    const now = await readRegistryValues(readSpecs);
+    const left = [
+      expectedAfter.value,
+      ...companionOps.map(
+        (c) =>
+          (expectedAfter.companions ?? []).find(
+            (a) => a.registryPath === c.registryPath && a.valueName === c.valueName
+          )?.value
+      ),
+    ];
+    const restored = [targetValue, ...companionOps.map((c) => c.targetValue)];
+    const isKnown =
+      now.ok &&
+      readSpecs.every(({ key }, idx) => {
+        const read = now.byKey.get(key);
+        return isRegistryValue(read, left[idx]) || isRegistryValue(read, restored[idx]);
+      });
+    if (!isKnown) {
+      return {
+        ok: false,
+        needsConfirm: true,
+        error: `${now.ok ? `"${tweak.title}" has changed since.` : `RigPulse could not check what "${tweak.title}" is set to now.`} Undoing this puts back the setting from before RigPulse changed it.`,
+      };
+    }
+  }
 
   const writeSteps = [];
   const primaryWrite = buildSingleRegistryWriteBlock(
@@ -1706,17 +1789,21 @@ export async function applyTweak(
     writeScript = `${writeSteps.map((s) => s.write).join('\n')}\n'OK'`;
   }
 
-  const writeRes = await runPowerShell(writeScript, { timeoutMs: 8000 });
-  if (!writeRes.ok) {
-    return { ok: false, error: writeRes.stderr || 'Failed to update registry tweak.' };
-  }
+  const change = async () => {
+    const writeRes = await runPowerShell(writeScript, { timeoutMs: 8000 });
+    if (!writeRes.ok) {
+      return { ok: false, error: writeRes.stderr || 'Failed to update registry tweak.' };
+    }
+    return { ok: true, tweakId: tweak.id, value: targetValue, rebootRequired: tweak.rebootRequired };
+  };
+  if (skipAudit) return await change();
 
-  if (!skipAudit) {
-    const compNote =
-      companionOps.length > 0
-        ? ` + ${companionOps.map((c) => `${c.valueName}=${c.targetValue === null ? 'unset' : c.targetValue}`).join(', ')}`
-        : '';
-    await appendAuditEntry({
+  const compNote =
+    companionOps.length > 0
+      ? ` + ${companionOps.map((c) => `${c.valueName}=${c.targetValue === null ? 'unset' : c.targetValue}`).join(', ')}`
+      : '';
+  return await makeRecordedChange(
+    {
       category: 'tweak',
       action: mode === 'recommended' ? 'apply-tweak' : 'reset-tweak',
       target: tweak.id,
@@ -1742,10 +1829,16 @@ export async function applyTweak(
           : {}),
       },
       reversible: true,
-    });
-  }
-
-  return { ok: true, tweakId: tweak.id, value: targetValue, rebootRequired: tweak.rebootRequired };
+    },
+    {
+      change,
+      isUnchanged: async () => {
+        const now = await readRegistryValues(readSpecs);
+        const old = [beforeState, ...companionsBefore].map((b) => (b.exists ? b.value : null));
+        return now.ok && readSpecs.every(({ key }, idx) => isRegistryValue(now.byKey.get(key), old[idx]));
+      },
+    }
+  );
   } finally {
     inFlightTweaks.delete(tweak.id);
   }
@@ -1831,26 +1924,67 @@ export async function createRestorePoint(description = 'DGC_RigPulse Safety Chec
   return { ok: true, description, sequenceNumber: res.data.afterSeq };
 }
 
-export async function revertAuditAction(auditId) {
-  const cleanId = typeof auditId === 'string' ? auditId.trim() : '';
-  if (!cleanId) {
-    return { ok: false, error: 'Audit entry ID is required.' };
+/** Names the settings that a history entry touches. */
+function getAuditSettingKeys(entry) {
+  const before = entry.before ?? {};
+  switch (entry.action) {
+    case 'set-power-plan':
+      // Also tied to both plans, because undoing an unlock deletes the plan that it made.
+      return ['power-plan', `plan:${before.guid}`, `plan:${entry.after?.guid}`];
+    case 'unlock-ultimate-power':
+      return [`plan:${before.createdGuid}`];
+    case 'toggle-startup':
+      return [`startup:${before.scope}:${before.runKey}:${before.name}`.toLowerCase()];
+    case 'apply-tweak':
+    case 'reset-tweak':
+      return [`tweak:${before.tweakId}`];
+    case 'set-service-startup':
+      return [`service:${before.name}`.toLowerCase()];
+    case 'toggle-scheduled-task':
+      return [`task:${before.taskPath}${before.taskName}`.toLowerCase()];
+    case 'remove-defender-exclusion':
+      return [`exclusion:${before.type}:${before.value}`.toLowerCase()];
+    case 'toggle-firewall-rule':
+      return [`firewall:${before.name}`.toLowerCase()];
+    default:
+      return [];
   }
-  if (inFlightReverts.has(cleanId)) {
-    return { ok: false, error: 'This rollback action is already in progress.' };
-  }
-  inFlightReverts.add(cleanId);
+}
 
-  try {
-  const entry = await getAuditEntry(cleanId);
+/**
+ * Finds the changes made to the same setting after `entry` that have not been undone yet, newest
+ * first. Each one builds on the one before it, so they have to be undone in that order.
+ */
+export function findNewerChanges(entries, entry) {
+  const keys = new Set(getAuditSettingKeys(entry));
+  const newer = [];
+  // The history is saved newest first, so this walks from the entry up to the latest change.
+  for (let i = entries.findIndex((e) => e?.id === entry.id) - 1; i >= 0; i -= 1) {
+    const other = entries[i];
+    if (!other?.reversible || other.status === 'reverted') continue;
+    const otherKeys = getAuditSettingKeys(other);
+    if (!otherKeys.some((k) => keys.has(k))) continue;
+    otherKeys.forEach((k) => keys.add(k));
+    newer.unshift(other);
+  }
+  return newer;
+}
+
+/** Loads a history entry and checks that it may be undone here and now. */
+async function openAuditEntry(id) {
+  const entries = await readAuditEntries();
+  const entry = entries.find((e) => e.id === id);
   if (!entry) {
-    return { ok: false, error: 'Audit entry not found.' };
+    return { ok: false, unusable: true, error: 'Audit entry not found.' };
   }
   if (!entry.reversible) {
-    return { ok: false, error: 'This action is not automatically reversible.' };
+    return { ok: false, unusable: true, error: 'This action is not automatically reversible.' };
   }
   if (entry.status === 'reverted') {
-    return { ok: false, error: 'This action has already been reverted.' };
+    return { ok: false, unusable: true, error: 'This action has already been reverted.' };
+  }
+  if (isChangeInProgress(id)) {
+    return { ok: false, error: 'RigPulse is still making this change. Try again in a moment.' };
   }
 
   // When running elevated, verify cryptographic HMAC integrity of rollback entries so a
@@ -1870,19 +2004,36 @@ export async function revertAuditAction(auditId) {
   if (isAdmin) {
     const verified = await verifyAuditEntryIntegrity(entry);
     if (!verified.ok) {
-      return { ok: false, error: verified.error };
+      // Undone earlier, but the history could not be saved at that moment. Correct the list now.
+      if (verified.alreadyReverted) await markAuditReverted(id).catch(() => {});
+      return { ok: false, unusable: true, error: verified.error };
     }
   } else if (hasAuditIntegritySignature(entry)) {
     return {
       ok: false,
+      unusable: true,
       error:
         'This rollback entry was created with Administrator privileges. Relaunch DGC_RigPulse as Administrator to revert it safely.',
     };
   }
+  return { ok: true, entry, entries };
+}
 
+/** Puts back what `entry` changed. Unless forced, it first checks that nothing else changed it since. */
+async function restoreAuditEntry(entry, { force }) {
   let result;
   if (entry.action === 'set-power-plan' && entry.before?.guid) {
-    result = await setPowerPlan(entry.before.guid, { skipAudit: true });
+    result = await setPowerPlan(entry.before.guid, {
+      skipAudit: true,
+      expectedGuid: force ? null : entry.after?.guid,
+    });
+    if (result.notFound) {
+      return {
+        ok: false,
+        unusable: true,
+        error: `The power plan "${entry.before.name}" is no longer on this PC, so RigPulse can't switch back to it.`,
+      };
+    }
   } else if (entry.action === 'unlock-ultimate-power' && entry.before?.createdGuid) {
     const createdGuid = String(entry.before.createdGuid).toLowerCase();
     const prevGuid = entry.before.prevActiveGuid ? String(entry.before.prevActiveGuid).toLowerCase() : null;
@@ -1934,10 +2085,12 @@ export async function revertAuditAction(auditId) {
       legacyTargetOverride: isLegacyGameDvr
         ? { registryPath: 'HKCU:\\System\\GameConfigStore', valueName: 'GameDVR_Enabled' }
         : undefined,
+      expectedAfter: force ? undefined : entry.after,
     });
   } else if (entry.action === 'set-service-startup' && entry.before?.name && entry.before?.startType) {
     result = await setServiceStartupMode(entry.before.name, entry.before.startType, {
       skipAudit: true,
+      expectedStartType: force ? null : entry.after?.startType,
     });
   } else if (
     entry.action === 'toggle-scheduled-task' &&
@@ -1969,11 +2122,77 @@ export async function revertAuditAction(auditId) {
     return result;
   }
 
-  await markAuditReverted(cleanId, 'Reverted via DGC_RigPulse Rollback Center');
-  return { ok: true, revertedId: cleanId };
-  } finally {
-    inFlightReverts.delete(cleanId);
+  try {
+    await markAuditReverted(entry.id);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `The setting is back to how it was, but RigPulse could not mark it as undone in the history. ${describeSaveFailure(err)}`,
+    };
   }
+  return { ok: true, revertedId: entry.id };
+}
+
+async function withRevertLock(id, run) {
+  if (inFlightReverts.has(id)) {
+    return { ok: false, error: 'This rollback action is already in progress.' };
+  }
+  inFlightReverts.add(id);
+  try {
+    return await run();
+  } finally {
+    inFlightReverts.delete(id);
+  }
+}
+
+/**
+ * Undoes one change. If the same setting was changed again after it, by RigPulse or by anything
+ * else, the answer is `needsConfirm` with the reason, and nothing is undone until the call is
+ * repeated with `force`. RigPulse's own newer changes to the setting are then undone first.
+ */
+export async function revertAuditAction(auditId, { force = false } = {}) {
+  const cleanId = typeof auditId === 'string' ? auditId.trim() : '';
+  if (!cleanId) {
+    return { ok: false, error: 'Audit entry ID is required.' };
+  }
+
+  return withRevertLock(cleanId, async () => {
+    const opened = await openAuditEntry(cleanId);
+    if (!opened.ok) return opened;
+
+    const newer = findNewerChanges(opened.entries, opened.entry);
+    if (newer.length > 0 && !force) {
+      return {
+        ok: false,
+        needsConfirm: true,
+        newerCount: newer.length,
+        error:
+          newer.length === 1
+            ? `This setting was changed again later: ${newer[0].summary}. Undoing this one puts it back to how it was before both changes.`
+            : `This setting was changed ${newer.length} more times after this. Undoing this one puts it back to how it was before all of them.`,
+      };
+    }
+
+    const alsoRevertedIds = [];
+    for (const { id, summary } of newer) {
+      const step = await withRevertLock(id, async () => {
+        const newerOpened = await openAuditEntry(id);
+        return newerOpened.ok ? restoreAuditEntry(newerOpened.entry, { force: true }) : newerOpened;
+      });
+      if (step.ok) {
+        alsoRevertedIds.push(id);
+      } else if (!step.unusable) {
+        // Going on would leave the newer change listed as active, ready to undo this one again.
+        return {
+          ok: false,
+          error: `A newer change to the same setting has to be undone first, and that failed: ${summary}. ${step.error}`,
+        };
+      }
+    }
+
+    const result = await restoreAuditEntry(opened.entry, { force });
+    return result.ok ? { ...result, alsoRevertedIds } : result;
+  });
 }
 
 const MAX_CUSTOM_PROFILES = 20;
@@ -2309,6 +2528,8 @@ export async function applyOptimizerPreset(presetId, { hasBattery = false } = {}
           const sw = await setPowerPlan(chosen.guid);
           if (sw.ok) {
             powerPlanSwitched = chosen.name;
+          } else {
+            failed.push({ id: 'power-plan', title: `Power plan "${chosen.name}"`, error: sw.error });
           }
         }
       }
@@ -2363,6 +2584,7 @@ export async function revertAllAuditActions() {
         revertedCount: 0,
         failedCount: 0,
         skippedSecurityCount: skippedSecurityEntries.length,
+        leftAloneCount: 0,
         revertedIds: [],
         failures: [],
       };
@@ -2370,10 +2592,14 @@ export async function revertAllAuditActions() {
 
     const revertedIds = [];
     const failures = [];
+    let leftAloneCount = 0;
     for (const entry of revertible) {
       const res = await revertAuditAction(entry.id);
       if (res.ok) {
         revertedIds.push(entry.id);
+      } else if (res.needsConfirm) {
+        // Something else changed this setting since. Undo All doesn't overwrite that unasked.
+        leftAloneCount += 1;
       } else {
         failures.push({
           id: entry.id,
@@ -2391,6 +2617,7 @@ export async function revertAllAuditActions() {
       revertedCount: revertedIds.length,
       failedCount: failures.length,
       skippedSecurityCount: skippedSecurityEntries.length,
+      leftAloneCount,
       revertedIds,
       failures,
     };

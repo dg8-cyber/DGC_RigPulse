@@ -7,7 +7,7 @@ import {
   escapePsSingleQuoted,
   runPowerShellJson,
 } from './ps.mjs';
-import { appendAuditEntry } from './audit-store.mjs';
+import { makeRecordedChange } from './audit-store.mjs';
 
 const FILETIME_EPOCH_OFFSET = 116444736000000000n;
 const FILETIME_TICKS_PER_MS = 10000n;
@@ -1566,32 +1566,32 @@ export async function removeDefenderExclusion({ type, value } = {}, { skipAudit 
       };
     }
 
+    const isListed = (snapshot) =>
+      snapshot.exclusions.some(
+        (item) => item.type === cleanType && item.value.toLowerCase() === exactMatch.value.toLowerCase()
+      );
     const param = EXCLUSION_PARAM_MAP[cleanType];
     const escaped = escapePsSingleQuoted(exactMatch.value);
-    const script = `
+    const change = async () => {
+      const script = `
       $ErrorActionPreference = 'Stop'
       Remove-MpPreference ${param} '${escaped}'
       [PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress
     `;
+      const res = await runPowerShellJson(script, { timeoutMs: 12000 });
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: 500,
+          error:
+            res.error ||
+            'Windows Defender blocked removing this exclusion (it may be enforced by organization policy or Tamper Protection).',
+        };
+      }
 
-    const res = await runPowerShellJson(script, { timeoutMs: 12000 });
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: 500,
-        error:
-          res.error ||
-          'Windows Defender blocked removing this exclusion (it may be enforced by organization policy or Tamper Protection).',
-      };
-    }
-
-    // Confirm the exclusion was actually removed (Group Policy exclusions can silently persist after exit 0)
-    const afterCheck = await getDefenderExclusions();
-    if (afterCheck.ok) {
-      const stillPresent = afterCheck.exclusions.some(
-        (item) => item.type === cleanType && item.value.toLowerCase() === exactMatch.value.toLowerCase()
-      );
-      if (stillPresent) {
+      // Confirm the exclusion was actually removed (Group Policy exclusions can silently persist after exit 0)
+      const afterCheck = await getDefenderExclusions();
+      if (afterCheck.ok && isListed(afterCheck)) {
         return {
           ok: false,
           status: 500,
@@ -1599,10 +1599,15 @@ export async function removeDefenderExclusion({ type, value } = {}, { skipAudit 
             'Windows kept this exclusion active. It may be managed by Group Policy or Tamper Protection.',
         };
       }
-    }
+      return {
+        ok: true,
+        removed: { type: cleanType, value: exactMatch.value },
+      };
+    };
+    if (skipAudit) return await change();
 
-    if (!skipAudit) {
-      await appendAuditEntry({
+    return await makeRecordedChange(
+      {
         category: 'security',
         action: 'remove-defender-exclusion',
         target: `${cleanType}:${exactMatch.value}`,
@@ -1611,13 +1616,15 @@ export async function removeDefenderExclusion({ type, value } = {}, { skipAudit 
         after: { removed: true },
         reversible: true,
         details: exactMatch.reason,
-      });
-    }
-
-    return {
-      ok: true,
-      removed: { type: cleanType, value: exactMatch.value },
-    };
+      },
+      {
+        change,
+        isUnchanged: async () => {
+          const now = await getDefenderExclusions();
+          return now.ok && isListed(now);
+        },
+      }
+    );
   } finally {
     inFlightExclusionRemovals.delete(lockKey);
   }
@@ -2771,6 +2778,32 @@ export async function getFirewallAppRules() {
 
 const inFlightFirewallToggles = new Set();
 
+async function inspectFirewallRule(name) {
+  return runPowerShellJson(
+    `
+      $ErrorActionPreference = 'Stop'
+      $targetName = '${escapePsSingleQuoted(name)}'
+      $escapedWildcard = [System.Management.Automation.WildcardPattern]::Escape($targetName)
+      $r = Get-NetFirewallRule -Name $escapedWildcard -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      if (-not $r) { throw 'Firewall rule not found.' }
+      $af = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue | Select-Object -First 1
+      $prog = if ($af -and $af.Program) { [string]$af.Program } else { '' }
+      $expanded = if ($prog) { [Environment]::ExpandEnvironmentVariables($prog).Trim() } else { '' }
+      [PSCustomObject]@{
+        name = [string]$r.Name
+        displayName = if ($r.DisplayName) { [string]$r.DisplayName } else { [string]$r.Name }
+        group = if ($r.Group) { [string]$r.Group } else { '' }
+        direction = [string]$r.Direction
+        action = [string]$r.Action
+        enabled = ([string]$r.Enabled -eq 'True' -or [int]$r.Enabled -eq 1)
+        program = $prog
+        resolvedPath = if ($expanded -match '^[A-Za-z]:\\\\') { $expanded } else { '' }
+      } | ConvertTo-Json -Compress
+    `,
+    { timeoutMs: 12000 }
+  );
+}
+
 /**
  * Safely enables or disables a non-system inbound Windows Firewall app rule (Admin-only, reversible).
  */
@@ -2812,29 +2845,7 @@ export async function setFirewallAppRuleEnabled({ name, enabled } = {}, { skipAu
   inFlightFirewallToggles.add(lockKey);
 
   try {
-    const escaped = escapePsSingleQuoted(cleanName);
-    const inspectScript = `
-      $ErrorActionPreference = 'Stop'
-      $targetName = '${escaped}'
-      $escapedWildcard = [System.Management.Automation.WildcardPattern]::Escape($targetName)
-      $r = Get-NetFirewallRule -Name $escapedWildcard -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
-      if (-not $r) { throw 'Firewall rule not found.' }
-      $af = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue | Select-Object -First 1
-      $prog = if ($af -and $af.Program) { [string]$af.Program } else { '' }
-      $expanded = if ($prog) { [Environment]::ExpandEnvironmentVariables($prog).Trim() } else { '' }
-      [PSCustomObject]@{
-        name = [string]$r.Name
-        displayName = if ($r.DisplayName) { [string]$r.DisplayName } else { [string]$r.Name }
-        group = if ($r.Group) { [string]$r.Group } else { '' }
-        direction = [string]$r.Direction
-        action = [string]$r.Action
-        enabled = ([string]$r.Enabled -eq 'True' -or [int]$r.Enabled -eq 1)
-        program = $prog
-        resolvedPath = if ($expanded -match '^[A-Za-z]:\\\\') { $expanded } else { '' }
-      } | ConvertTo-Json -Compress
-    `;
-
-    const inspectRes = await runPowerShellJson(inspectScript, { timeoutMs: 12000 });
+    const inspectRes = await inspectFirewallRule(cleanName);
     if (!inspectRes.ok || !inspectRes.data?.name) {
       return {
         ok: false,
@@ -2891,28 +2902,35 @@ export async function setFirewallAppRuleEnabled({ name, enabled } = {}, { skipAu
       } | ConvertTo-Json -Compress
     `;
 
-    const toggleRes = await runPowerShellJson(toggleScript, { timeoutMs: 12000 });
-    if (!toggleRes.ok) {
-      return {
-        ok: false,
-        status: 500,
-        error:
-          toggleRes.error ||
-          'Windows blocked changing this firewall rule (it may be managed by Group Policy).',
-      };
-    }
+    const change = async () => {
+      const toggleRes = await runPowerShellJson(toggleScript, { timeoutMs: 12000 });
+      if (!toggleRes.ok) {
+        return {
+          ok: false,
+          status: 500,
+          error:
+            toggleRes.error ||
+            'Windows blocked changing this firewall rule (it may be managed by Group Policy).',
+        };
+      }
 
-    if (Boolean(toggleRes.data?.enabled) !== enabled) {
+      if (Boolean(toggleRes.data?.enabled) !== enabled) {
+        return {
+          ok: false,
+          status: 500,
+          error:
+            'Windows kept this firewall rule in its previous state. It may be enforced by organization policy.',
+        };
+      }
       return {
-        ok: false,
-        status: 500,
-        error:
-          'Windows kept this firewall rule in its previous state. It may be enforced by organization policy.',
+        ok: true,
+        rule: { name: live.name, displayName: live.displayName, enabled },
       };
-    }
+    };
+    if (skipAudit) return await change();
 
-    if (!skipAudit) {
-      await appendAuditEntry({
+    return await makeRecordedChange(
+      {
         category: 'security',
         action: 'toggle-firewall-rule',
         target: live.name,
@@ -2921,13 +2939,15 @@ export async function setFirewallAppRuleEnabled({ name, enabled } = {}, { skipAu
         after: { enabled },
         reversible: true,
         details: live.resolvedPath || live.program,
-      });
-    }
-
-    return {
-      ok: true,
-      rule: { name: live.name, displayName: live.displayName, enabled },
-    };
+      },
+      {
+        change,
+        isUnchanged: async () => {
+          const now = await inspectFirewallRule(live.name);
+          return Boolean(now.data?.name) && Boolean(now.data.enabled) === prevEnabled;
+        },
+      }
+    );
   } finally {
     inFlightFirewallToggles.delete(lockKey);
   }

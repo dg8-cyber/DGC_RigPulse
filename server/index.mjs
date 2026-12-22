@@ -74,7 +74,7 @@ import {
   scanWindowsUpdateDrivers,
   scanWingetUpgrades,
 } from './lib/drivers.mjs';
-import { getDataDir, readAuditEntries } from './lib/audit-store.mjs';
+import { getDataDir, isChangeInProgress, readAuditEntries } from './lib/audit-store.mjs';
 import { generateSystemHealthReport } from './lib/report.mjs';
 import {
   checkForUpdates,
@@ -1026,7 +1026,8 @@ export function createRigPulseServer(options = {}) {
 
         // Safety & Rollback
         if (method === 'GET' && pathname === '/api/safety/audit') {
-          const entries = await readAuditEntries();
+          // A change that is still being made is listed once its result is known.
+          const entries = (await readAuditEntries()).filter((e) => !isChangeInProgress(e?.id));
           return sendJson(res, 200, { ok: true, entries, dataDir: getDataDir() });
         }
 
@@ -1042,8 +1043,8 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'POST' && pathname === '/api/safety/revert') {
           const body = await readJsonBody(req);
-          const result = await revertAuditAction(body.id);
-          return sendJson(res, result.ok ? 200 : 400, result);
+          const result = await revertAuditAction(body.id, { force: body.force === true });
+          return sendJson(res, result.ok ? 200 : result.needsConfirm ? 409 : 400, result);
         }
 
         if (method === 'POST' && pathname === '/api/safety/revert-all') {

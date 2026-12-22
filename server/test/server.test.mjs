@@ -18,7 +18,6 @@ import {
   getTweaksStatus,
   getWindowsOsInfo,
   importCustomProfile,
-  parsePowerCfgDuplicateGuid,
   parsePowerCfgList,
   parseWindowsBuild,
   pickPreferredPowerPlan,
@@ -267,13 +266,6 @@ Name                           Id                                Version   VerfÃ
     assert.equal(evaluateTweakCompatibility(newsFeed, 17763).supported, false);
     assert.equal(evaluateTweakCompatibility(newsFeed, 19045).supported, true);
     assert.equal(evaluateTweakCompatibility(newsFeed, 22631).supported, false);
-
-    assert.equal(
-      parsePowerCfgDuplicateGuid(
-        'GUID des Energieschemas: 9c4f1d22-4a8e-4e9b-8f12-1234567890ab  (Ultimative Leistung)\r\n'
-      ),
-      '9c4f1d22-4a8e-4e9b-8f12-1234567890ab'
-    );
   });
 
   it('decodes UTF-16LE SFC buffers, strips progress spam, and classifies DISM/SFC results', () => {

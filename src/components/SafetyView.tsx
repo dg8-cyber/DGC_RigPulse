@@ -13,12 +13,13 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
-import { apiGet, apiPost } from '../lib/api';
+import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
 import type {
   AuditEntry,
   HealthReportExportResponse,
   RevertAllResult,
+  RevertResult,
   UpdaterStatus,
 } from '../types/rigpulse';
 
@@ -43,6 +44,11 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const [restoreDesc, setRestoreDesc] = useState('DGC_RigPulse Safety Checkpoint');
   const [creatingRestore, setCreatingRestore] = useState(false);
   const [revertingId, setRevertingId] = useState<string | null>(null);
+  const [undoPrompt, setUndoPrompt] = useState<{
+    id: string;
+    message: string;
+    newerCount: number;
+  } | null>(null);
   const [confirmRevertAll, setConfirmRevertAll] = useState(false);
   const [revertingAll, setRevertingAll] = useState(false);
   const [redactReport, setRedactReport] = useState(true);
@@ -407,18 +413,34 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     }
   }
 
-  async function handleRevert(entry: AuditEntry) {
+  async function handleRevert(entry: AuditEntry, force = false) {
     if (revertingId !== null || revertingAll || revertingRef.current) return;
     revertingRef.current = true;
     setConfirmRevertAll(false);
+    setUndoPrompt(null);
     setRevertingId(entry.id);
     setBanner(null);
     try {
-      await apiPost('/api/safety/revert', { id: entry.id });
+      const res = await apiPost<RevertResult>('/api/safety/revert', { id: entry.id, force });
       if (!mountedRef.current) return;
-      setBanner({ kind: 'ok', text: `Reverted: ${entry.summary}` });
+      const newer = res.alsoRevertedIds.length;
+      setBanner({
+        kind: 'ok',
+        text: `Reverted: ${entry.summary}${newer > 0 ? ` (and ${newer} newer change${newer === 1 ? '' : 's'} to the same setting)` : ''}`,
+      });
       await loadAudit();
     } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof ApiRequestError && err.payload?.needsConfirm === true) {
+        setUndoPrompt({
+          id: entry.id,
+          message: err.message,
+          newerCount: Number(err.payload.newerCount) || 0,
+        });
+        return;
+      }
+      // Newer changes to the same setting may have been undone before it failed.
+      if (force) await loadAudit();
       if (!mountedRef.current) return;
       setBanner({
         kind: 'err',
@@ -435,14 +457,19 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     revertingRef.current = true;
     setRevertingAll(true);
     setConfirmRevertAll(false);
+    setUndoPrompt(null);
     setBanner(null);
     try {
       const res = await apiPost<RevertAllResult>('/api/safety/revert-all', {});
       if (!mountedRef.current) return;
+      const leftAloneNote =
+        res.leftAloneCount > 0
+          ? ` ${res.leftAloneCount} left alone, because the setting has changed since. Use Undo next to ${res.leftAloneCount === 1 ? 'it' : 'each one'} if you still want to go back.`
+          : '';
       if (res.failedCount > 0) {
         setBanner({
           kind: 'err',
-          text: `Reverted ${res.revertedCount} of ${res.totalAttempted} action(s). ${res.failedCount} failed: ${res.failures[0]?.error || 'Check permissions.'}`,
+          text: `Reverted ${res.revertedCount} of ${res.totalAttempted} action(s). ${res.failedCount} failed: ${res.failures[0]?.error || 'Check permissions.'}${leftAloneNote}`,
         });
       } else {
         const skippedNote =
@@ -451,7 +478,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
             : '';
         setBanner({
           kind: 'ok',
-          text: `Reverted ${res.revertedCount} active RigPulse change${res.revertedCount === 1 ? '' : 's'}.${skippedNote}`,
+          text: `Reverted ${res.revertedCount} active RigPulse change${res.revertedCount === 1 ? '' : 's'}.${leftAloneNote}${skippedNote}`,
         });
       }
       await loadAudit();
@@ -975,6 +1002,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 const needsAdminToRevert =
                   SECURITY_INDIVIDUAL_REVERT_ACTIONS.has(entry.action) && !isAdmin;
                 const isBusy = revertingId === entry.id;
+                const prompt = undoPrompt?.id === entry.id ? undoPrompt : null;
                 return (
                   <div
                     key={entry.id}
@@ -997,11 +1025,53 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                             Restored
                           </span>
                         )}
+                        {entry.status === 'pending' && (
+                          <span className="font-semibold text-amber-strong dark:text-amber-accent">
+                            Not confirmed
+                          </span>
+                        )}
                       </div>
+                      {entry.status === 'pending' && canRevert && !prompt && (
+                        <p className="mt-1.5 text-xs text-ink-secondary">
+                          RigPulse could not confirm that this change went through. Undo makes sure
+                          the setting is back to how it was.
+                        </p>
+                      )}
+                      {prompt && (
+                        <p
+                          role="alert"
+                          className="mt-1.5 text-xs font-medium text-amber-strong dark:text-amber-accent"
+                        >
+                          {prompt.message}
+                        </p>
+                      )}
                     </div>
 
                     <div className="shrink-0">
-                      {canRevert ? (
+                      {prompt ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={revertingId !== null || revertingAll}
+                            onClick={() => void handleRevert(entry, true)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-accent/40 bg-amber-accent/10 px-2.5 py-1 text-xs font-semibold text-amber-strong transition-colors hover:bg-amber-accent/20 disabled:opacity-45 dark:text-amber-accent"
+                          >
+                            <RotateCcw size={12} />
+                            {prompt.newerCount === 0
+                              ? 'Undo Anyway'
+                              : prompt.newerCount === 1
+                                ? 'Undo Both'
+                                : `Undo All ${prompt.newerCount + 1}`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setUndoPrompt(null)}
+                            className="rounded-lg border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-secondary hover:text-ink"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : canRevert ? (
                         <button
                           type="button"
                           disabled={revertingId !== null || revertingAll || needsAdminToRevert}

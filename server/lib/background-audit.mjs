@@ -1,5 +1,5 @@
 import { checkIsAdmin, escapePsSingleQuoted, runPowerShell, runPowerShellJson } from './ps.mjs';
-import { appendAuditEntry } from './audit-store.mjs';
+import { makeRecordedChange } from './audit-store.mjs';
 
 const VALID_START_TYPES = new Set(['Automatic', 'Manual', 'Disabled']);
 const SERVICE_NAME_RE = /^[a-zA-Z0-9._\- ]{1,128}$/;
@@ -187,36 +187,10 @@ export async function getThirdPartyServices() {
   };
 }
 
-export async function setServiceStartupMode(serviceName, targetStartType, { skipAudit = false } = {}) {
-  const name = typeof serviceName === 'string' ? serviceName.trim() : '';
-  const startType = typeof targetStartType === 'string' ? targetStartType.trim() : '';
-
-  if (!name || !SERVICE_NAME_RE.test(name)) {
-    return { ok: false, error: 'Invalid Windows service name.' };
-  }
-  if (!VALID_START_TYPES.has(startType)) {
-    return { ok: false, error: 'Start type must be Automatic, Manual, or Disabled.' };
-  }
-
-  const lockKey = name.toLowerCase();
-  if (inFlightServices.has(lockKey)) {
-    return { ok: false, error: `Service "${name}" is already being updated.` };
-  }
-  inFlightServices.add(lockKey);
-
-  try {
-    const isAdmin = await checkIsAdmin();
-    if (!isAdmin) {
-      return {
-        ok: false,
-        error: 'Changing Windows service startup modes requires Administrator privileges.',
-      };
-    }
-
-    const safeName = escapePsSingleQuoted(name);
-    const inspectRes = await runPowerShellJson(
-      `
-      $svc = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '${safeName}' } | Select-Object -First 1
+async function inspectService(name) {
+  return runPowerShellJson(
+    `
+      $svc = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '${escapePsSingleQuoted(name)}' } | Select-Object -First 1
       if (-not $svc) {
         [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
         exit 0
@@ -242,9 +216,41 @@ export async function setServiceStartupMode(serviceName, targetStartType, { skip
         company = $company
       } | ConvertTo-Json -Compress
       `,
-      { timeoutMs: 8000 }
-    );
+    { timeoutMs: 8000 }
+  );
+}
 
+export async function setServiceStartupMode(
+  serviceName,
+  targetStartType,
+  { skipAudit = false, expectedStartType = null } = {}
+) {
+  const name = typeof serviceName === 'string' ? serviceName.trim() : '';
+  const startType = typeof targetStartType === 'string' ? targetStartType.trim() : '';
+
+  if (!name || !SERVICE_NAME_RE.test(name)) {
+    return { ok: false, error: 'Invalid Windows service name.' };
+  }
+  if (!VALID_START_TYPES.has(startType)) {
+    return { ok: false, error: 'Start type must be Automatic, Manual, or Disabled.' };
+  }
+
+  const lockKey = name.toLowerCase();
+  if (inFlightServices.has(lockKey)) {
+    return { ok: false, error: `Service "${name}" is already being updated.` };
+  }
+  inFlightServices.add(lockKey);
+
+  try {
+    const isAdmin = await checkIsAdmin();
+    if (!isAdmin) {
+      return {
+        ok: false,
+        error: 'Changing Windows service startup modes requires Administrator privileges.',
+      };
+    }
+
+    const inspectRes = await inspectService(name);
     if (!inspectRes.ok || !inspectRes.data) {
       return { ok: false, error: inspectRes.error || `Could not inspect service "${name}".` };
     }
@@ -263,30 +269,50 @@ export async function setServiceStartupMode(serviceName, targetStartType, { skip
       return { ok: true, name, startType, unchanged: true };
     }
 
-    const setRes = await runPowerShell(
-      `Set-Service -Name '${safeName}' -StartupType '${startType}' -ErrorAction Stop; 'OK'`,
-      { timeoutMs: 10000 }
-    );
-    if (!setRes.ok) {
+    const { name: serviceId, displayName } = inspectRes.data;
+    if (expectedStartType && beforeStartType !== expectedStartType) {
       return {
         ok: false,
-        error: setRes.stderr || `Failed to update startup type for "${name}".`,
+        needsConfirm: true,
+        error: `The service "${displayName}" has changed since. Its startup is now ${beforeStartType}. Undoing this sets it to ${startType}.`,
       };
     }
 
-    if (!skipAudit) {
-      await appendAuditEntry({
+    const change = async () => {
+      const setRes = await runPowerShell(
+        `Set-Service -Name '${escapePsSingleQuoted(name)}' -StartupType '${startType}' -ErrorAction Stop; 'OK'`,
+        { timeoutMs: 10000 }
+      );
+      if (!setRes.ok) {
+        return {
+          ok: false,
+          error: setRes.stderr || `Failed to update startup type for "${name}".`,
+        };
+      }
+      return { ok: true, name: serviceId, startType, beforeStartType };
+    };
+    if (skipAudit) return await change();
+
+    return await makeRecordedChange(
+      {
         category: 'service',
         action: 'set-service-startup',
-        target: inspectRes.data.name,
-        summary: `Changed service "${inspectRes.data.displayName}" startup: ${beforeStartType} -> ${startType}`,
-        before: { name: inspectRes.data.name, startType: beforeStartType },
-        after: { name: inspectRes.data.name, startType },
+        target: serviceId,
+        summary: `Changed service "${displayName}" startup: ${beforeStartType} -> ${startType}`,
+        before: { name: serviceId, startType: beforeStartType },
+        after: { name: serviceId, startType },
         reversible: true,
-      });
-    }
-
-    return { ok: true, name: inspectRes.data.name, startType, beforeStartType };
+      },
+      {
+        change,
+        isUnchanged: async () => {
+          const now = await inspectService(name);
+          return Boolean(
+            now.data?.found && normalizeServiceStartType(now.data.startMode) === beforeStartType
+          );
+        },
+      }
+    );
   } finally {
     inFlightServices.delete(lockKey);
   }
@@ -386,6 +412,25 @@ export async function getThirdPartyScheduledTasks() {
   };
 }
 
+async function inspectScheduledTask(taskPath, taskName) {
+  return runPowerShellJson(
+    `
+      $t = Get-ScheduledTask -TaskPath '${escapePsSingleQuoted(taskPath)}' -TaskName '${escapePsSingleQuoted(taskName)}' -ErrorAction SilentlyContinue
+      if (-not $t) {
+        [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
+        exit 0
+      }
+      [PSCustomObject]@{
+        found = $true
+        state = [string]$t.State
+      } | ConvertTo-Json -Compress
+      `,
+    { timeoutMs: 8000 }
+  );
+}
+
+const isTaskEnabled = (state) => String(state || '').toLowerCase() !== 'disabled';
+
 export async function toggleScheduledTask(
   { taskPath, taskName, enabled },
   { skipAudit = false } = {}
@@ -417,23 +462,7 @@ export async function toggleScheduledTask(
       };
     }
 
-    const safePath = escapePsSingleQuoted(cleanPath);
-    const safeName = escapePsSingleQuoted(cleanName);
-    const readRes = await runPowerShellJson(
-      `
-      $t = Get-ScheduledTask -TaskPath '${safePath}' -TaskName '${safeName}' -ErrorAction SilentlyContinue
-      if (-not $t) {
-        [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
-        exit 0
-      }
-      [PSCustomObject]@{
-        found = $true
-        state = [string]$t.State
-      } | ConvertTo-Json -Compress
-      `,
-      { timeoutMs: 8000 }
-    );
-
+    const readRes = await inspectScheduledTask(cleanPath, cleanName);
     if (!readRes.ok || !readRes.data) {
       return { ok: false, error: readRes.error || `Could not inspect scheduled task "${cleanName}".` };
     }
@@ -441,27 +470,31 @@ export async function toggleScheduledTask(
       return { ok: false, error: `Scheduled task "${cleanPath}${cleanName}" was not found.` };
     }
 
-    const wasEnabled = String(readRes.data.state || '').toLowerCase() !== 'disabled';
+    const wasEnabled = isTaskEnabled(readRes.data.state);
     if (wasEnabled === enabled) {
       return { ok: true, taskPath: cleanPath, taskName: cleanName, enabled, unchanged: true };
     }
 
     const cmdlet = enabled ? 'Enable-ScheduledTask' : 'Disable-ScheduledTask';
-    const toggleRes = await runPowerShell(
-      `${cmdlet} -TaskPath '${safePath}' -TaskName '${safeName}' -ErrorAction Stop | Out-Null; 'OK'`,
-      { timeoutMs: 10000 }
-    );
-    if (!toggleRes.ok) {
-      return {
-        ok: false,
-        error:
-          toggleRes.stderr ||
-          `Failed to ${enabled ? 'enable' : 'disable'} scheduled task "${cleanName}".`,
-      };
-    }
+    const change = async () => {
+      const toggleRes = await runPowerShell(
+        `${cmdlet} -TaskPath '${escapePsSingleQuoted(cleanPath)}' -TaskName '${escapePsSingleQuoted(cleanName)}' -ErrorAction Stop | Out-Null; 'OK'`,
+        { timeoutMs: 10000 }
+      );
+      if (!toggleRes.ok) {
+        return {
+          ok: false,
+          error:
+            toggleRes.stderr ||
+            `Failed to ${enabled ? 'enable' : 'disable'} scheduled task "${cleanName}".`,
+        };
+      }
+      return { ok: true, taskPath: cleanPath, taskName: cleanName, enabled };
+    };
+    if (skipAudit) return await change();
 
-    if (!skipAudit) {
-      await appendAuditEntry({
+    return await makeRecordedChange(
+      {
         category: 'task',
         action: 'toggle-scheduled-task',
         target: `${cleanPath}${cleanName}`,
@@ -469,10 +502,15 @@ export async function toggleScheduledTask(
         before: { taskPath: cleanPath, taskName: cleanName, enabled: wasEnabled },
         after: { taskPath: cleanPath, taskName: cleanName, enabled },
         reversible: true,
-      });
-    }
-
-    return { ok: true, taskPath: cleanPath, taskName: cleanName, enabled };
+      },
+      {
+        change,
+        isUnchanged: async () => {
+          const now = await inspectScheduledTask(cleanPath, cleanName);
+          return Boolean(now.data?.found) && isTaskEnabled(now.data.state) === wasEnabled;
+        },
+      }
+    );
   } finally {
     inFlightTasks.delete(lockKey);
   }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { checkIsAdmin, checkIsAdminStrict, escapePsSingleQuoted, runExe, runPowerShell } from './ps.mjs';
+import { checkIsAdminStrict, escapePsSingleQuoted, runExe, runPowerShell } from './ps.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
@@ -252,15 +252,15 @@ async function getAuditHmacKey() {
       await cacheAuditHmacKey(lockedKeyPath, key);
       return key;
     }
-    throw new Error(
-      `Corrupted or truncated audit-key.bin (${existing.length} bytes) at ${lockedKeyPath}; refusing weak HMAC key.`
-    );
+    // Cut short, for example by a full disk during the first save. A short key is never used, so
+    // replace it. Otherwise no change could be signed, and so none could be made, ever again.
+    await fs.unlink(lockedKeyPath);
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
   const key = crypto.randomBytes(32);
   try {
-    await fs.writeFile(lockedKeyPath, key, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(lockedKeyPath, key, { flag: 'wx', mode: 0o600, flush: true });
     await cacheAuditHmacKey(lockedKeyPath, key);
     return key;
   } catch (err) {
@@ -281,11 +281,16 @@ async function getAuditHmacKey() {
       await cacheAuditHmacKey(lockedKeyPath, existingKey);
       return existingKey;
     }
+    await fs.unlink(lockedKeyPath).catch(() => {});
     throw err;
   }
 }
 
-export function computeAuditRecordHmac(record, keyBuffer) {
+/**
+ * Signs what a history entry says as well as what it restores, so neither can be edited unnoticed.
+ * Version 1 (RigPulse 1.4.0 and earlier) left out the wording. It is only used to check old entries.
+ */
+export function computeAuditRecordHmac(record, keyBuffer, { version = 2 } = {}) {
   const canonical = JSON.stringify({
     id: record.id,
     timestamp: record.timestamp,
@@ -295,6 +300,9 @@ export function computeAuditRecordHmac(record, keyBuffer) {
     before: record.before ?? null,
     after: record.after ?? null,
     reversible: Boolean(record.reversible),
+    ...(version === 1
+      ? {}
+      : { version, summary: record.summary ?? '', details: record.details ?? null }),
   });
   return crypto.createHmac('sha256', keyBuffer).update(canonical, 'utf8').digest('hex');
 }
@@ -397,19 +405,22 @@ export async function verifyAuditEntryIntegrity(entry) {
     if (typeof entry.id === 'string' && revertedIds.has(entry.id)) {
       return {
         ok: false,
+        alreadyReverted: true,
         error: 'This rollback entry was already reverted and cannot be replayed.',
       };
     }
     const key = await getAuditHmacKey();
-    const expected = computeAuditRecordHmac(entry, key);
-    const match = crypto.timingSafeEqual(
-      Buffer.from(sig.toLowerCase(), 'utf8'),
-      Buffer.from(expected, 'utf8')
+    const match = [2, 1].some((version) =>
+      crypto.timingSafeEqual(
+        Buffer.from(sig.toLowerCase(), 'utf8'),
+        Buffer.from(computeAuditRecordHmac(entry, key, { version }), 'utf8')
+      )
     );
     if (!match) {
       return {
         ok: false,
-        error: 'Audit entry integrity check failed — refusing to revert modified rollback record.',
+        error:
+          'This history entry failed its integrity check, so RigPulse will not use it. It was edited outside RigPulse, or the signing key has been replaced since.',
       };
     }
     return { ok: true };
@@ -578,7 +589,10 @@ async function writeAuditEntries(entries) {
   await assertNotReparsePoint(AUDIT_FILE);
   const tempFile = `${AUDIT_FILE}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    await fs.writeFile(tempFile, JSON.stringify(entries, null, 2) + '\n', 'utf8');
+    await fs.writeFile(tempFile, JSON.stringify(entries, null, 2) + '\n', {
+      encoding: 'utf8',
+      flush: true,
+    });
     await renameWithRetry(tempFile, AUDIT_FILE);
   } catch (err) {
     await fs.unlink(tempFile).catch(() => {});
@@ -604,12 +618,14 @@ export function appendAuditEntry(entry) {
 
   const next = writeQueue.then(async () => {
     try {
-      if (await checkIsAdmin()) {
+      if (await checkIsAdminStrict()) {
         const key = await getAuditHmacKey();
         record.integrity = computeAuditRecordHmac(record, key);
       }
-    } catch {
-      // Non-admin or inaccessible ProgramData — leave unsigned for standard-user log
+    } catch (err) {
+      // An unsigned undo record would be refused later, so don't save one that looks usable.
+      // Log-only entries can't be undone anyway and are kept without a signature.
+      if (record.reversible) throw err;
     }
     const entries = await readAuditEntries({ insideWriteQueue: true });
     entries.unshift(record);
@@ -621,12 +637,80 @@ export function appendAuditEntry(entry) {
   return next;
 }
 
-export async function getAuditEntry(id) {
-  const entries = await readAuditEntries();
-  return entries.find((e) => e.id === id) ?? null;
+function rewriteAuditEntries(rewrite) {
+  const next = writeQueue.then(async () => {
+    const entries = await readAuditEntries({ insideWriteQueue: true });
+    await writeAuditEntries(rewrite(entries));
+  });
+  writeQueue = next.catch(() => {});
+  return next;
 }
 
-export function markAuditReverted(id, details = null) {
+const changesInProgress = new Set();
+
+/** True while RigPulse is still making the change that this history entry describes. */
+export function isChangeInProgress(id) {
+  return changesInProgress.has(id);
+}
+
+/** Says in plain words why the history could not be saved. */
+export function describeSaveFailure(err) {
+  if (err?.code === 'ENOSPC') {
+    return 'The disk is full. Free up some space, then try again.';
+  }
+  if (['EACCES', 'EPERM', 'EBUSY', 'EROFS'].includes(err?.code)) {
+    return `Windows did not let RigPulse write to ${err.path ? path.dirname(err.path) : DATA_DIR}.`;
+  }
+  return `Reason: ${err instanceof Error ? err.message : 'unknown error'}`;
+}
+
+/**
+ * Makes a change to Windows, but only after its undo record has been saved (and signed when
+ * elevated). If the record can't be saved, `change` never runs. If the change fails and
+ * `isUnchanged` confirms that the setting still has its old value, the record is taken out again.
+ * In any other case it stays, so that whatever did change can be undone.
+ */
+export async function makeRecordedChange(entry, { change, isUnchanged }) {
+  let record;
+  try {
+    record = await appendAuditEntry({ ...entry, status: 'pending' });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: `Nothing was changed, because RigPulse could not save how to undo it. ${describeSaveFailure(err)}`,
+    };
+  }
+
+  changesInProgress.add(record.id);
+  try {
+    let result;
+    try {
+      result = await change();
+    } catch (err) {
+      result = { ok: false, status: 500, error: err instanceof Error ? err.message : 'The change failed.' };
+    }
+    if (result.ok) {
+      // If this save fails the entry stays "pending", which can still be undone.
+      await rewriteAuditEntries((entries) =>
+        entries.map((e) => (e.id === record.id ? { ...e, status: 'applied' } : e))
+      ).catch(() => {});
+      return result;
+    }
+    if (await isUnchanged().catch(() => false)) {
+      await rewriteAuditEntries((entries) => entries.filter((e) => e.id !== record.id)).catch(() => {});
+      return result;
+    }
+    return {
+      ...result,
+      error: `${result.error} The setting may have changed anyway.${record.reversible ? ' You can put it back in Safety & Updates.' : ''}`,
+    };
+  } finally {
+    changesInProgress.delete(record.id);
+  }
+}
+
+export function markAuditReverted(id) {
   const next = writeQueue.then(async () => {
     const isAdmin = await checkIsAdminStrict();
     const entries = await readAuditEntries({ insideWriteQueue: true });
@@ -638,7 +722,6 @@ export function markAuditReverted(id, details = null) {
     if (target) {
       target.revertedAt = new Date().toISOString();
       target.status = 'reverted';
-      if (details) target.details = details;
       await writeAuditEntries(entries);
     }
   });

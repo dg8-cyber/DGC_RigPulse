@@ -264,12 +264,19 @@ export interface PresetApplyResult {
   rebootRequired: boolean;
 }
 
+export interface RevertResult {
+  ok: true;
+  revertedId: string;
+  alsoRevertedIds: string[];
+}
+
 export interface RevertAllResult {
   ok: true;
   totalAttempted: number;
   revertedCount: number;
   failedCount: number;
   skippedSecurityCount?: number;
+  leftAloneCount: number;
   revertedIds: string[];
   failures: Array<{ id: string; summary: string; error: string }>;
 }
@@ -624,7 +631,8 @@ export interface AuditEntry {
   after: Record<string, unknown> | null;
   reversible: boolean;
   revertedAt: string | null;
-  status: 'applied' | 'reverted' | 'failed';
+  // 'pending': saved before the change was made, but the result was never confirmed.
+  status: 'pending' | 'applied' | 'reverted' | 'failed';
   details: string | null;
 }
 
