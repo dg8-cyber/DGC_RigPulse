@@ -16,7 +16,7 @@ import {
 import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
-import { formatBytes, formatRelativeDate } from '../lib/format';
+import { formatBytes, formatRelativeDate, freeSpaceTone } from '../lib/format';
 import type {
   CleanerScanResult,
   CleanerTarget,
@@ -100,11 +100,17 @@ function buildPathBreadcrumbs(fullPath: string): Array<{ label: string; path: st
   return crumbs;
 }
 
-function freeSpaceBarColor(freePct: number): string {
-  if (freePct >= 50) return 'bg-emerald-accent';
-  if (freePct >= 20) return 'bg-amber-accent';
-  return 'bg-coral-accent';
-}
+const FREE_SPACE_BAR = {
+  emerald: 'bg-emerald-accent',
+  amber: 'bg-amber-accent',
+  coral: 'bg-coral-accent',
+} as const;
+
+const FREE_SPACE_TEXT = {
+  emerald: 'text-emerald-strong dark:text-emerald-accent',
+  amber: 'text-amber-strong dark:text-amber-accent',
+  coral: 'text-coral-accent',
+} as const;
 
 export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
   const personalOffReason = usePersonalOffReason();
@@ -921,7 +927,10 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
 
                         <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
                           <div
-                            className={cn('h-full rounded-full', freeSpaceBarColor(drive.freePct))}
+                            className={cn(
+                              'h-full rounded-full',
+                              FREE_SPACE_BAR[freeSpaceTone(drive.freePct)]
+                            )}
                             style={{ width: `${Math.min(100, Math.max(2, drive.usedPct))}%` }}
                           />
                         </div>
@@ -934,11 +943,7 @@ export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
                           <span
                             className={cn(
                               'font-semibold',
-                              drive.freePct < 20
-                                ? 'text-coral-accent'
-                                : drive.freePct < 50
-                                  ? 'text-amber-strong dark:text-amber-accent'
-                                  : 'text-emerald-strong dark:text-emerald-accent'
+                              FREE_SPACE_TEXT[freeSpaceTone(drive.freePct)]
                             )}
                           >
                             {formatBytes(drive.freeBytes, 1)} free

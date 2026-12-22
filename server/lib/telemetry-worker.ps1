@@ -125,7 +125,16 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
 
   $memPerf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -Property StandbyCacheNormalPriorityBytes,StandbyCacheCoreBytes,CommittedBytes,CommitLimit -ErrorAction SilentlyContinue | Select-Object -First 1
 
-  $diskRaw = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -Property DiskReadBytesPersec,DiskWriteBytesPersec,PercentDiskTime,Timestamp_Sys100NS -ErrorAction SilentlyContinue | Select-Object -First 1
+  # Idle time shows how busy a drive is. PercentDiskTime counts waiting requests instead, so it can pass 100 on a healthy drive.
+  $diskRows = @(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Property Name,DiskReadBytesPersec,DiskWriteBytesPersec,PercentIdleTime,PercentIdleTime_Base,Timestamp_Sys100NS -ErrorAction SilentlyContinue)
+  $diskRaw = $diskRows | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
+  $diskIdle = @($diskRows | Where-Object { $_.Name -ne '_Total' } | ForEach-Object {
+      [PSCustomObject]@{
+        name = [string]$_.Name
+        idle100ns = (ConvertTo-SafeInt64 $_.PercentIdleTime $true)
+        clock100ns = (ConvertTo-SafeInt64 $_.PercentIdleTime_Base $true)
+      }
+    })
   $netRaw = @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -Property Name,BytesReceivedPersec,BytesSentPersec,CurrentBandwidth,Timestamp_Sys100NS -ErrorAction SilentlyContinue |
     ForEach-Object {
       [PSCustomObject]@{
@@ -226,8 +235,8 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
       [PSCustomObject]@{
         readBytes = (ConvertTo-SafeInt64 $diskRaw.DiskReadBytesPersec)
         writeBytes = (ConvertTo-SafeInt64 $diskRaw.DiskWriteBytesPersec)
-        activeTime100ns = (ConvertTo-SafeInt64 $diskRaw.PercentDiskTime)
         timestamp100ns = (ConvertTo-SafeInt64 $diskRaw.Timestamp_Sys100NS)
+        drives = $diskIdle
       }
     } else { $null }
     networkIoRaw = $netRaw

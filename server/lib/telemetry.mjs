@@ -83,7 +83,7 @@ let cachedHeavy = {
     readBytesPerSec: 0,
     writeBytesPerSec: 0,
     totalBytesPerSec: 0,
-    activePct: 0,
+    activePct: null,
     sampledAt: null,
   },
   networkIo: {
@@ -467,13 +467,31 @@ function toValidTimestamp100ns(value) {
   return num === 0 ? 0 : num;
 }
 
+/** How much of the time the busiest drive was working, or null when Windows didn't report it. */
+function computeBusiestDrivePct(prevDrives, currDrives) {
+  const before = new Map((prevDrives ?? []).map((drive) => [drive.name, drive]));
+  let busiest = null;
+  for (const drive of currDrives ?? []) {
+    const prev = before.get(drive.name);
+    if (![drive.idle100ns, drive.clock100ns, prev?.idle100ns, prev?.clock100ns].every(Number.isFinite)) {
+      continue;
+    }
+    const idleTicks = drive.idle100ns - prev.idle100ns;
+    const clockTicks = drive.clock100ns - prev.clock100ns;
+    if (idleTicks < 0 || clockTicks <= 0) continue;
+    const busyPct = Math.max(0, Math.round(100 - (idleTicks / clockTicks) * 100));
+    busiest = Math.max(busiest ?? 0, busyPct);
+  }
+  return busiest;
+}
+
 export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISOString()) {
   if (!currRaw || !prevRaw) {
     return {
       readBytesPerSec: 0,
       writeBytesPerSec: 0,
       totalBytesPerSec: 0,
-      activePct: 0,
+      activePct: null,
       sampledAt,
     };
   }
@@ -485,7 +503,7 @@ export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISO
       readBytesPerSec: 0,
       writeBytesPerSec: 0,
       totalBytesPerSec: 0,
-      activePct: 0,
+      activePct: null,
       sampledAt,
     };
   }
@@ -496,27 +514,22 @@ export function computeDiskIoRate(prevRaw, currRaw, sampledAt = new Date().toISO
       readBytesPerSec: 0,
       writeBytesPerSec: 0,
       totalBytesPerSec: 0,
-      activePct: 0,
+      activePct: null,
       sampledAt,
     };
   }
 
   const readDelta = Math.max(0, toFiniteCounter(currRaw.readBytes) - toFiniteCounter(prevRaw.readBytes));
   const writeDelta = Math.max(0, toFiniteCounter(currRaw.writeBytes) - toFiniteCounter(prevRaw.writeBytes));
-  const activeDelta = Math.max(
-    0,
-    toFiniteCounter(currRaw.activeTime100ns) - toFiniteCounter(prevRaw.activeTime100ns)
-  );
 
   const readBytesPerSec = Math.round(readDelta / deltaSec);
   const writeBytesPerSec = Math.round(writeDelta / deltaSec);
-  const activePct = Math.max(0, Math.min(100, Math.round((activeDelta / deltaTicks) * 100)));
 
   return {
     readBytesPerSec,
     writeBytesPerSec,
     totalBytesPerSec: readBytesPerSec + writeBytesPerSec,
-    activePct,
+    activePct: computeBusiestDrivePct(prevRaw.drives, currRaw.drives),
     sampledAt,
   };
 }

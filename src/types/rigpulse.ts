@@ -72,7 +72,8 @@ export interface DiskIoMetrics {
   readBytesPerSec: number;
   writeBytesPerSec: number;
   totalBytesPerSec: number;
-  activePct: number;
+  /** How much of the time the busiest drive was working. Null until it has been measured. */
+  activePct: number | null;
   sampledAt: string | null;
 }
 

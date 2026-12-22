@@ -520,6 +520,11 @@ describe('DGC_RigPulse local API security & routes', () => {
       assert.ok(sample.disks.length > 0, 'Expected at least one local disk volume');
       assert.ok(sample.diskIo && typeof sample.diskIo.totalBytesPerSec === 'number');
       assert.ok(sample.networkIo && typeof sample.networkIo.totalBitsPerSec === 'number');
+
+      // Disk activity is what happened between two readings
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const { activePct } = (await refreshHeavyMetrics()).diskIo;
+      assert.ok(Number.isInteger(activePct) && activePct >= 0 && activePct <= 100, `Disk activity: ${activePct}`);
     } finally {
       stopTelemetryWorker();
     }
@@ -529,24 +534,48 @@ describe('DGC_RigPulse local API security & routes', () => {
     const t0 = 1_000_000_000;
     const t1 = t0 + 2 * 10_000_000; // +2.0s in 100ns ticks
 
+    const drive = (name, idle100ns, clock100ns) => ({ name, idle100ns, clock100ns });
     const diskRate = computeDiskIoRate(
-      { readBytes: 100_000_000, writeBytes: 50_000_000, activeTime100ns: 10_000_000, timestamp100ns: t0 },
-      { readBytes: 140_000_000, writeBytes: 70_000_000, activeTime100ns: 18_000_000, timestamp100ns: t1 },
+      {
+        readBytes: 100_000_000,
+        writeBytes: 50_000_000,
+        timestamp100ns: t0,
+        drives: [drive('0 C:', 5_000_000, t0), drive('1 D:', 7_000_000, t0)],
+      },
+      {
+        readBytes: 140_000_000,
+        writeBytes: 70_000_000,
+        timestamp100ns: t1,
+        drives: [drive('0 C:', 24_000_000, t1), drive('1 D:', 19_000_000, t1)],
+      },
       '2026-12-19T13:00:00.000Z'
     );
     assert.equal(diskRate.readBytesPerSec, 20_000_000);
     assert.equal(diskRate.writeBytesPerSec, 10_000_000);
     assert.equal(diskRate.totalBytesPerSec, 30_000_000);
+    // C: was idle for 95% of the time and D: for 60%, so the busiest drive was busy for 40%
     assert.equal(diskRate.activePct, 40);
 
-    // Clamps multi-disk _Total active time to 100% and never emits negatives on counter reset
+    const busyPct = (before, after) =>
+      computeDiskIoRate(
+        { readBytes: 0, writeBytes: 0, timestamp100ns: t0, drives: before },
+        { readBytes: 0, writeBytes: 0, timestamp100ns: t1, drives: after }
+      ).activePct;
+    assert.equal(busyPct([drive('0 C:', 500, t0)], [drive('0 C:', 500, t1)]), 100);
+    assert.equal(busyPct([drive('0 C:', 0, t0)], [drive('0 C:', 20_000_100, t1)]), 0);
+    // Unknown is not the same as idle
+    assert.equal(busyPct([], [drive('1 E:', 500, t1)]), null);
+    assert.equal(busyPct([drive('0 C:', null, null)], [drive('0 C:', 500, t1)]), null);
+    assert.equal(busyPct([drive('0 C:', 900, t0)], [drive('0 C:', 100, t1)]), null);
+
+    // Never emits negatives on counter reset
     const diskReset = computeDiskIoRate(
-      { readBytes: 900_000, writeBytes: 900_000, activeTime100ns: 0, timestamp100ns: t0 },
-      { readBytes: 100_000, writeBytes: 100_000, activeTime100ns: 60_000_000, timestamp100ns: t1 }
+      { readBytes: 900_000, writeBytes: 900_000, timestamp100ns: t0 },
+      { readBytes: 100_000, writeBytes: 100_000, timestamp100ns: t1 }
     );
     assert.equal(diskReset.readBytesPerSec, 0);
     assert.equal(diskReset.writeBytesPerSec, 0);
-    assert.equal(diskReset.activePct, 100);
+    assert.equal(diskReset.activePct, null);
 
     const netRate = computeNetworkIoRate(
       [
@@ -1124,8 +1153,8 @@ describe('DGC_RigPulse local API security & routes', () => {
 
     // 5. Telemetry, SMART, diagnostics & drivers edge-case regressions
     const diskRate = computeDiskIoRate(
-      { readBytes: 0, writeBytes: 0, activeTime100ns: 0, timestamp100ns: 0 },
-      { readBytes: 'bad', writeBytes: 2048, activeTime100ns: 0, timestamp100ns: 10_000_000 }
+      { readBytes: 0, writeBytes: 0, timestamp100ns: 0 },
+      { readBytes: 'bad', writeBytes: 2048, timestamp100ns: 10_000_000 }
     );
     assert.equal(diskRate.readBytesPerSec, 0);
     assert.equal(diskRate.writeBytesPerSec, 2048);
@@ -1667,8 +1696,8 @@ describe('DGC_RigPulse local API security & routes', () => {
     assert.equal(isVirtualNetworkAdapter('Intel(R) Ethernet Controller I225-V'), false);
 
     const nullTsDisk = computeDiskIoRate(
-      { readBytes: 0, writeBytes: 0, percentDiskTime: 0, timestamp100ns: null },
-      { readBytes: 1000, writeBytes: 500, percentDiskTime: 5000000, timestamp100ns: 10_000_000 }
+      { readBytes: 0, writeBytes: 0, timestamp100ns: null },
+      { readBytes: 1000, writeBytes: 500, timestamp100ns: 10_000_000 }
     );
     assert.equal(nullTsDisk.readBytesPerSec, 0);
     assert.equal(nullTsDisk.writeBytesPerSec, 0);

@@ -16,6 +16,12 @@ export function formatBytes(bytes: number | null | undefined, decimals = 1): str
   return `${val.toFixed(idx === 0 ? 0 : safeDecimals)} ${units[idx]}`;
 }
 
+/** Amber below 20% free. Red below 10%, which is also where File Explorer turns the bar red. */
+export function freeSpaceTone(freePct: number): 'emerald' | 'amber' | 'coral' {
+  if (freePct < 10) return 'coral';
+  return freePct < 20 ? 'amber' : 'emerald';
+}
+
 export function formatTransferRate(bytesPerSec: number | null | undefined): string {
   if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec)) {
     return '—';

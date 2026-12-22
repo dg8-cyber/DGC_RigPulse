@@ -68,32 +68,23 @@ export const Sparkline = memo(function Sparkline({
 });
 
 interface RadialGaugeProps {
-  /** 0-100 health/headroom score (Emerald >= 50, Amber 20-49, Coral < 20) */
-  score: number;
+  /** 0-100, or null while there is nothing to show yet */
+  percent: number | null;
   label: string;
-  sublabel?: string;
+  tone: keyof typeof STROKE_MAP;
   size?: number;
 }
 
 export const RadialGauge = memo(function RadialGauge({
-  score,
+  percent,
   label,
-  sublabel,
+  tone,
   size = 104,
 }: RadialGaugeProps) {
-  const safeScore = Number.isFinite(score) ? score : 0;
-  const clamped = Math.max(0, Math.min(100, Math.round(safeScore)));
+  const filled = percent === null ? 0 : Math.max(0, Math.min(100, Math.round(percent)));
   const r = 42;
   const circ = 2 * Math.PI * r;
-  const dashOffset = circ * (1 - clamped / 100);
-
-  // Unified Gauge Scale: Emerald >= 50%, Amber 20-49%, Coral < 20%
-  const strokeClass =
-    clamped >= 50
-      ? 'stroke-emerald-accent'
-      : clamped >= 20
-        ? 'stroke-amber-accent'
-        : 'stroke-coral-accent';
+  const dashOffset = circ * (1 - filled / 100);
 
   return (
     <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
@@ -103,7 +94,7 @@ export const RadialGauge = memo(function RadialGauge({
         width={size}
         height={size}
         shapeRendering="geometricPrecision"
-        aria-label={`${label}: ${clamped}%`}
+        aria-label={percent === null ? `${label}: not measured yet` : `${label}: ${filled}%`}
       >
         <circle
           cx="50"
@@ -119,9 +110,9 @@ export const RadialGauge = memo(function RadialGauge({
           cy="50"
           r={r}
           fill="none"
-          className={cn(strokeClass, 'transition-[stroke-dashoffset] duration-300 ease-out')}
+          className={cn(STROKE_MAP[tone], 'transition-[stroke-dashoffset] duration-300 ease-out')}
           strokeWidth="8"
-          strokeLinecap="round"
+          strokeLinecap={filled > 0 ? 'round' : 'butt'}
           strokeDasharray={circ}
           strokeDashoffset={dashOffset}
           transform="rotate(-90 50 50)"
@@ -129,10 +120,10 @@ export const RadialGauge = memo(function RadialGauge({
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
         <span className="font-display text-2xl font-bold numeric-kpi text-on-anchor">
-          {clamped}%
+          {percent === null ? '—' : `${filled}%`}
         </span>
         <span className="mt-0.5 text-[10px] font-medium uppercase tracking-wider text-on-anchor-muted">
-          {sublabel || label}
+          {label}
         </span>
       </div>
     </div>

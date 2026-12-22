@@ -25,6 +25,7 @@ import {
   formatLinkSpeed,
   formatTransferRate,
   formatUptime,
+  freeSpaceTone,
 } from '../lib/format';
 import { useTelemetry } from '../lib/useTelemetry';
 import type { NavSection, SystemProfile } from '../types/rigpulse';
@@ -103,16 +104,15 @@ export function OverviewView({
   const isDisconnected = Boolean(connectionError || appConnectionError);
   const cpuPct = telemetry?.cpu.totalPct ?? 0;
   const ramPct = telemetry?.memory.usedPct ?? 0;
-  // Headroom score: 100 = completely idle, drops smoothly under sustained CPU/RAM saturation
-  const headroomScore = Math.max(0, Math.min(100, Math.round(100 - (cpuPct * 0.55 + ramPct * 0.45))));
 
   const cpuTone = cpuPct >= 85 ? 'coral' : cpuPct >= 60 ? 'amber' : 'emerald';
   const ramTone = ramPct >= 88 ? 'coral' : ramPct >= 70 ? 'amber' : 'emerald';
 
-  const diskActivePct = telemetry?.diskIo?.activePct ?? 0;
+  const diskActivePct = telemetry?.diskIo?.activePct ?? null;
   const diskIoPeak = diskIoHistory.reduce((m, v) => (v > m ? v : m), 0);
   const diskSparkMax = Math.max(10 * 1024 * 1024, Math.ceil(diskIoPeak * 1.15));
-  const diskTone = diskActivePct >= 85 ? 'coral' : diskActivePct >= 60 ? 'amber' : 'emerald';
+  const diskTone =
+    diskActivePct === null || diskActivePct < 60 ? 'emerald' : diskActivePct < 85 ? 'amber' : 'coral';
 
   const netTotalBps = telemetry?.networkIo?.totalBitsPerSec ?? 0;
   const netLinkBps = telemetry?.networkIo?.linkSpeedBps ?? 0;
@@ -121,6 +121,7 @@ export function OverviewView({
   const netSatRatio = netLinkBps > 0 ? netTotalBps / netLinkBps : 0;
   const netTone = netSatRatio >= 0.85 ? 'coral' : netSatRatio >= 0.6 ? 'amber' : 'emerald';
 
+  const runningAppCount = telemetry?.processes?.length ?? 0;
   const visibleProcesses = useMemo(() => {
     const raw = telemetry?.processes ?? [];
     const q = processQuery.trim().toLowerCase();
@@ -336,14 +337,14 @@ export function OverviewView({
             </div>
           </div>
 
-          {/* Right Free Capacity Gauge */}
+          {/* Free memory gauge */}
           <div className="flex shrink-0 items-center gap-5 rounded-2xl bg-anchor-subtle px-5 py-4">
-            <RadialGauge score={headroomScore} label="Free Capacity" sublabel="Capacity" />
+            <RadialGauge percent={telemetry ? 100 - ramPct : null} label="RAM free" tone={ramTone} />
             <div className="flex flex-col gap-2 text-xs">
               <div>
-                <div className="text-on-anchor-muted">Logical Cores</div>
+                <div className="text-on-anchor-muted">Cores / Threads</div>
                 <div className="font-mono text-sm font-semibold text-on-anchor numeric-table">
-                  {profile ? `${profile.cpuCores}C / ${profile.cpuThreads}T` : '—'}
+                  {profile ? `${profile.cpuCores} / ${profile.cpuThreads}` : '—'}
                 </div>
               </div>
               <div>
@@ -435,7 +436,7 @@ export function OverviewView({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-ink-muted">
                 <MemoryStick size={14} strokeWidth={1.9} className="shrink-0" />
-                Memory Pressure
+                Memory Use
               </div>
               <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
                 {ramPct}%
@@ -454,7 +455,7 @@ export function OverviewView({
 
           <div className="mt-4 grid grid-cols-3 gap-3 border-t border-border pt-3 text-xs">
             <div>
-              <div className="text-ink-muted">Available Free</div>
+              <div className="text-ink-muted">Free</div>
               <div className="mt-0.5 font-mono font-semibold text-ink numeric-table">
                 {formatBytes(telemetry?.memory.freeBytes)}
               </div>
@@ -532,23 +533,28 @@ export function OverviewView({
         </article>
       </section>
 
-      {/* Live I/O Throughput Strip: Disk I/O + Network Throughput */}
+      {/* Live disk and network traffic */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Disk I/O Throughput Card */}
+        {/* Disk Activity Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
                 <ArrowUpDown size={14} strokeWidth={1.9} className="shrink-0" />
-                Disk I/O Throughput
+                Disk Activity
               </div>
               <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
                 {formatTransferRate(telemetry?.diskIo?.totalBytesPerSec ?? 0)}
               </div>
             </div>
-            <span className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table">
-              {diskActivePct}% Active
-            </span>
+            {diskActivePct !== null && (
+              <span
+                title="How much of the time your busiest drive was working"
+                className="shrink-0 whitespace-nowrap rounded-lg bg-elevated px-2.5 py-1 font-mono text-[11px] font-medium text-ink-secondary numeric-table"
+              >
+                {diskActivePct}% Busy
+              </span>
+            )}
           </div>
 
           <div className="mt-4">
@@ -579,13 +585,13 @@ export function OverviewView({
           </div>
         </article>
 
-        {/* Network Throughput Card */}
+        {/* Network Activity Card */}
         <article className="surface-card-crafted flex min-w-0 flex-col justify-between rounded-[20px] p-5">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-ink-muted">
                 <Network size={14} strokeWidth={1.9} className="shrink-0" />
-                Network Throughput
+                Network Activity
               </div>
               <div className="mt-2 font-display text-3xl font-bold text-ink numeric-kpi">
                 {formatBitrate(netTotalBps)}
@@ -661,7 +667,8 @@ export function OverviewView({
             <div>
               <h2 className="font-display text-base font-bold text-ink">Running Apps</h2>
               <p className="text-xs text-ink-muted">
-                Essential Windows system processes are protected and cannot be closed here.
+                Lists the {runningAppCount > 0 && `${runningAppCount} `}apps that use the most memory
+                right now. The ones that Windows needs can&apos;t be closed here.
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -675,7 +682,7 @@ export function OverviewView({
                   aria-label="Filter running apps"
                   value={processQuery}
                   onChange={(e) => setProcessQuery(e.target.value)}
-                  placeholder="Filter name or ID..."
+                  placeholder="Filter this list..."
                   className="w-full rounded-lg border border-border bg-elevated py-1.5 pr-2.5 pl-7 text-xs text-ink placeholder:text-ink-muted"
                 />
               </div>
@@ -766,7 +773,8 @@ export function OverviewView({
                 ) : visibleProcesses.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-ink-muted">
-                      No running apps match the current filter.
+                      No app in this list matches. The list only covers the apps that use the most
+                      memory.
                     </td>
                   </tr>
                 ) : (
@@ -929,12 +937,7 @@ export function OverviewView({
                 const freePct =
                   disk.totalBytes > 0 ? Math.round((disk.freeBytes / disk.totalBytes) * 100) : 0;
                 const usedPct = 100 - freePct;
-                const barClass =
-                  freePct >= 50
-                    ? 'bg-emerald-accent'
-                    : freePct >= 20
-                      ? 'bg-amber-accent'
-                      : 'bg-coral-accent';
+                const tone = freeSpaceTone(freePct);
 
                 return (
                   <div key={disk.drive} className="rounded-xl border border-border bg-elevated p-3.5">
@@ -955,7 +958,11 @@ export function OverviewView({
                       <div
                         className={cn(
                           'h-full w-full origin-left rounded-full transition-transform duration-300',
-                          barClass
+                          tone === 'coral'
+                            ? 'bg-coral-accent'
+                            : tone === 'amber'
+                              ? 'bg-amber-accent'
+                              : 'bg-emerald-accent'
                         )}
                         style={{ transform: `scaleX(${Math.max(0, Math.min(1, usedPct / 100))})` }}
                       />
