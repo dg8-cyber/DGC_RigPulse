@@ -371,9 +371,9 @@ export function formatHealthReportMarkdown(report) {
   if (report.integrity || report.network) {
     lines.push(`## System Integrity & Network`);
     if (report.integrity?.pendingReboot) {
-      lines.push(
-        `- **Pending Windows Reboot:** ${report.integrity.pendingReboot.rebootPending ? 'Yes' : 'No'}`
-      );
+      const { rebootPending } = report.integrity.pendingReboot;
+      const rebootText = rebootPending ? 'Yes' : rebootPending === false ? 'No' : 'Could not check';
+      lines.push(`- **Pending Windows Reboot:** ${rebootText}`);
     }
     if (report.network?.tcp) {
       lines.push(

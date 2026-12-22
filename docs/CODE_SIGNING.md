@@ -8,16 +8,19 @@ This document defines the official build provenance, privacy guarantee, verifica
 
 ## 1. Privacy Policy
 
-**This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.**
+**This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it, apart from one automatic update check that is on by default and can be turned off.**
 
 Specifically:
 - DGC_RigPulse binds strictly to loopback (`127.0.0.1`), collects zero telemetry, assigns no machine or user identifiers, and transmits no hardware inventory, diagnostics, or audit history off the local machine.
-- Outbound network requests occur **only** when explicitly initiated or opted in by the user:
-  - Clicking **Check for Updates** or keeping the opt-in *"Check GitHub Releases automatically on launch"* toggle enabled (read-only HTTPS request to `api.github.com` for release metadata; can be disabled in **Safety & Updates** for fully offline/air-gapped operation).
+- **One request happens automatically.** When you open the app, or open **Safety & Updates** more than 15 minutes after the last check, it asks `api.github.com` for the latest release details (read-only HTTPS). The request contains the app version and no user or machine identifiers. As with any web request, GitHub can see the PC's public IP address. This check is on by default. To turn it off for fully offline/air-gapped operation, untick *"Check for app updates automatically when RigPulse opens"* in **Safety & Updates**.
+- Every other outbound request starts with a click by the user:
+  - **Check for Updates** and **Download & Install** in Safety & Updates (GitHub Releases).
   - Running official Microsoft **Windows Update (WHQL)** scans via Windows' built-in `Microsoft.Update.Session` COM API.
-  - Running official Microsoft **Winget** upgrade/install/uninstall actions.
-  - Clicking **Run Live Probe** in Network Diagnostics (user-initiated LAN gateway / public DNS latency checks).
-  - Opening official hardware vendor support URLs in the user's browser.
+  - Running official Microsoft **Winget** scan/upgrade/install/uninstall actions.
+  - **Run Quick Scan** and **Update Virus List** in Security (Windows Defender talks to Microsoft according to the PC's Windows Security settings).
+  - **Repair Windows Image** in Diagnostics (Windows downloads healthy replacement files via Windows Update).
+  - **Test Connection Quality** in Diagnostics (LAN gateway / public DNS latency checks).
+  - Opening a link in the user's browser, such as an official hardware vendor support page.
 
 ---
 

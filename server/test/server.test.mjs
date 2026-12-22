@@ -2,6 +2,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   CURATED_TWEAKS,
@@ -47,6 +48,7 @@ import {
   isValidIpv4,
   isWildcardIp,
   normalizeActiveSocketsSnapshot,
+  normalizePendingReboot,
   normalizeReliabilityDays,
   normalizeReliabilitySnapshot,
   normalizeTcpState,
@@ -63,6 +65,7 @@ import {
   buildSecurityCheckup,
   classifyDefenderExclusion,
   decodeAvProductState,
+  describeDefenderActionResult,
   filetimeToIso,
   formatPrivacyAppName,
   isProtectedFirewallRule,
@@ -4200,5 +4203,127 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+describe('DGC_RigPulse only claims what it has checked', () => {
+  it('reports Quick Scan results the way Microsoft documents the MpCmdRun exit codes', () => {
+    const quickScan = (exitCode, extra = {}) =>
+      describeDefenderActionResult({ actionId: 'quick-scan', exitCode, ...extra });
+
+    // Code 2 = not removed, action needed, or the scan failed. It must never sound like good news.
+    const codeTwo = quickScan(2, { detectionsDuringScan: 0 });
+    assert.equal(codeTwo.outcome, 'needs-attention');
+    assert.match(codeTwo.summary, /needs your attention/);
+    assert.match(codeTwo.summary, /Open Windows Security/);
+    assert.doesNotMatch(codeTwo.summary, /handled|no threats/i);
+
+    // Code 0 = nothing found, or found and removed. Only the threat history can tell which.
+    assert.deepEqual(quickScan(0, { detectionsDuringScan: 0 }), {
+      outcome: 'clean',
+      summary: 'Quick Scan finished. No threats found.',
+    });
+    assert.match(quickScan(0, { detectionsDuringScan: 1 }).summary, /caught 1 threat and/);
+    assert.match(quickScan(0, { detectionsDuringScan: 3 }).summary, /caught 3 threats and/);
+    const historyUnreadable = quickScan(0);
+    assert.equal(historyUnreadable.outcome, 'clean');
+    assert.match(historyUnreadable.summary, /could not read the threat history/);
+    assert.doesNotMatch(historyUnreadable.summary, /no threats/i);
+
+    assert.equal(quickScan(5, { lastOutputLine: 'Access denied.' }).outcome, 'error');
+    assert.match(quickScan(5, { lastOutputLine: 'Access denied.' }).summary, /Access denied\./);
+    assert.match(quickScan(null).summary, /exited with code unknown/);
+
+    // For a definition update, code 2 is simply a failed update.
+    assert.deepEqual(describeDefenderActionResult({ actionId: 'update-definitions', exitCode: 0 }), {
+      outcome: 'clean',
+      summary: 'Virus definitions are up to date.',
+    });
+    assert.equal(
+      describeDefenderActionResult({ actionId: 'update-definitions', exitCode: 2 }).outcome,
+      'error'
+    );
+  });
+
+  it('tells "waiting for activation" and "can\'t be encrypted" apart from "encrypting"', () => {
+    const encryption = (bitlocker) =>
+      buildSecurityCheckup({ bitlocker: { driveLetter: 'C:', ...bitlocker } }).checks.find(
+        (check) => check.id === 'encryption'
+      );
+
+    assert.match(encryption({ shellCode: 3 }).headline, /currently encrypting/);
+    assert.match(encryption({ conversionStatus: 2 }).headline, /currently encrypting/);
+
+    const waiting = encryption({ protectionStatus: 0, conversionStatus: 1, shellCode: 8 });
+    assert.equal(waiting.status, 'attention');
+    assert.match(waiting.headline, /waiting to activate/);
+    assert.match(waiting.explanation, /Microsoft account/);
+
+    const notEncryptable = encryption({ protectionStatus: 0, conversionStatus: 0, shellCode: 7 });
+    assert.equal(notEncryptable.status, 'attention');
+    assert.match(notEncryptable.headline, /can't encrypt C:/);
+    assert.doesNotMatch(notEncryptable.explanation, /Microsoft account/);
+  });
+
+  it('keeps a failed pending-restart check separate from "no restart needed"', () => {
+    const unknown = {
+      rebootPending: null,
+      cbsPending: null,
+      windowsUpdatePending: null,
+      pendingFileRenames: null,
+    };
+    assert.deepEqual(normalizePendingReboot({ ok: false, data: null }), unknown);
+    assert.deepEqual(normalizePendingReboot({ ok: true, data: null }), unknown);
+
+    const updateWaiting = {
+      rebootPending: true,
+      cbsPending: false,
+      windowsUpdatePending: true,
+      pendingFileRenames: false,
+    };
+    assert.deepEqual(normalizePendingReboot({ ok: true, data: updateWaiting }), updateWaiting);
+
+    const reportLine = (pendingReboot) =>
+      formatHealthReportMarkdown(sanitizeHealthReport({ integrity: { pendingReboot } }))
+        .split('\n')
+        .find((line) => line.includes('Pending Windows Reboot'));
+    assert.match(reportLine(unknown), /Could not check$/);
+    assert.match(reportLine(updateWaiting), /Yes$/);
+    assert.match(reportLine({ ...updateWaiting, rebootPending: false }), /No$/);
+  });
+
+  it('uses no undefined names in any server or script file', async () => {
+    const { default: ts } = await import('typescript');
+    const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const files = ['server', 'scripts'].flatMap((folder) =>
+      ts.sys.readDirectory(path.join(projectRoot, folder), ['.mjs'])
+    );
+    assert.ok(files.some((file) => file.endsWith('updater.mjs')));
+
+    const program = ts.createProgram(files, {
+      allowJs: true,
+      checkJs: true,
+      noEmit: true,
+      skipLibCheck: true,
+      target: ts.ScriptTarget.ESNext,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      lib: ['lib.esnext.d.ts'],
+      typeRoots: [path.join(projectRoot, 'node_modules/@types')],
+      types: ['node'],
+    });
+    // "Cannot find name", the same with a suggestion, and "No value exists in scope for the shorthand property".
+    const undefinedNameCodes = new Set([2304, 2552, 18004]);
+    const problems = files.flatMap((file) =>
+      program
+        .getSemanticDiagnostics(program.getSourceFile(file))
+        .filter((diagnostic) => undefinedNameCodes.has(diagnostic.code))
+        .map((diagnostic) => {
+          const { line } = ts.getLineAndCharacterOfPosition(diagnostic.file, diagnostic.start);
+          const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ');
+          return `${path.relative(projectRoot, file)}:${line + 1} ${message}`;
+        })
+    );
+    assert.deepEqual(problems, []);
   });
 });

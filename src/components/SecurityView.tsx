@@ -681,6 +681,9 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
     }
   }, [tab, loadCheckup, loadThreats, loadFirewallRules, loadExclusions, loadPrivacy]);
 
+  const scanNeedsAction =
+    scanStatus?.outcome === 'needs-attention' || scanStatus?.outcome === 'error';
+
   const isActiveLoading =
     (tab === 'checkup' && checkupLoading) ||
     (tab === 'threats' && threatsLoading) ||
@@ -1132,7 +1135,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
 
             {scanStatus && scanStatus.outcome !== 'idle' && (
               <div
-                role={scanStatus.outcome === 'error' ? 'alert' : 'status'}
+                role={scanNeedsAction ? 'alert' : 'status'}
                 className={cn(
                   'mt-4 rounded-2xl border p-4',
                   scanStatus.outcome === 'running'
@@ -1147,15 +1150,15 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                     {scanStatus.running ? (
                       <RefreshCw
                         size={15}
-                        className="animate-spin text-amber-strong dark:text-amber-accent"
+                        className="shrink-0 animate-spin text-amber-strong dark:text-amber-accent"
                       />
                     ) : scanStatus.outcome === 'clean' ? (
                       <CheckCircle2
                         size={15}
-                        className="text-emerald-strong dark:text-emerald-accent"
+                        className="shrink-0 text-emerald-strong dark:text-emerald-accent"
                       />
                     ) : (
-                      <AlertTriangle size={15} className="text-coral-accent" />
+                      <AlertTriangle size={15} className="shrink-0 text-coral-accent" />
                     )}
                     <span>{scanStatus.summary}</span>
                   </div>
@@ -1169,6 +1172,17 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                   <pre className="mt-2.5 max-h-32 overflow-y-auto rounded-xl border border-border bg-card p-3 font-mono text-[11.5px] leading-relaxed text-ink-secondary">
                     {scanStatus.outputLines.slice(-8).join('\n')}
                   </pre>
+                )}
+                {scanNeedsAction && (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenSetting('virus-protection')}
+                    disabled={openingSettingId === 'virus-protection'}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-[12px] font-semibold text-ink transition-colors hover:bg-sunken disabled:opacity-60"
+                  >
+                    <ExternalLink size={13} />
+                    Open Windows Security
+                  </button>
                 )}
               </div>
             )}

@@ -679,8 +679,8 @@ export function buildSecurityCheckup(raw = {}, { isAdmin = false } = {}) {
   let encDetail = 'Open Windows Device Encryption settings to check BitLocker status.';
   const encBadges = [];
 
-  // Shell System.Volume.BitLockerProtection codes:
-  // 1=On, 2=Off, 3=Encrypting, 4=Decrypting, 5=Suspended, 6=Locked, 7=WaitingForActivation, 8=Encrypting
+  // Shell System.Volume.BitLockerProtection codes (Microsoft does not document them; these match Windows' own property list):
+  // 1=On, 2=Off, 3=Encrypting, 4=Decrypting, 5=Suspended, 6=Locked, 7=NotEncryptable, 8=WaitingForActivation
   if (blProtection === 1 || blShellCode === 1) {
     encStatus = 'protected';
     encHeadline = `System drive (${systemDrive}) is encrypted`;
@@ -691,16 +691,22 @@ export function buildSecurityCheckup(raw = {}, { isAdmin = false } = {}) {
     encHeadline = `Drive encryption on ${systemDrive} is paused`;
     encDetail = 'BitLocker protection is currently suspended. Resume protection in Windows settings.';
     encBadges.push({ label: `${systemDrive} Paused`, tone: 'warn' });
-  } else if (blConversion === 2 || blShellCode === 3 || blShellCode === 8) {
+  } else if (blConversion === 2 || blShellCode === 3) {
     encStatus = 'attention';
     encHeadline = `Drive ${systemDrive} is currently encrypting`;
     encDetail = 'Encryption is still in progress and will finish automatically in the background.';
     encBadges.push({ label: 'Encrypting...', tone: 'warn' });
-  } else if (blShellCode === 7) {
+  } else if (blShellCode === 8) {
     encStatus = 'attention';
     encHeadline = `Device encryption on ${systemDrive} is waiting to activate`;
     encDetail = 'Sign in with a Microsoft account or back up your recovery key to finish turning on protection.';
     encBadges.push({ label: 'Waiting for Key Backup', tone: 'warn' });
+  } else if (blShellCode === 7) {
+    encStatus = 'attention';
+    encHeadline = `Windows can't encrypt ${systemDrive} on this PC`;
+    encDetail =
+      'Your files are not encrypted, so someone who takes this PC could read them. Some Windows Home and older PCs do not offer drive encryption.';
+    encBadges.push({ label: `${systemDrive} Not Encrypted`, tone: 'warn' });
   } else if (blProtection === 0 || blShellCode === 2 || blShellCode === 4) {
     encStatus = 'attention';
     encHeadline = `System drive (${systemDrive}) is not encrypted`;
@@ -2222,6 +2228,79 @@ export function getDefenderActionStatus() {
   };
 }
 
+/**
+ * Turns a finished Windows Defender command into a plain-English result.
+ *
+ * Microsoft documents the MpCmdRun.exe scan codes as:
+ *   0 = no malware was found, or it was found and removed, and nothing more is needed
+ *   2 = malware was found and not removed, or the user still has to act, or the scan itself failed
+ *
+ * `detectionsDuringScan` is how many threats Defender recorded while the scan ran, or null when the
+ * threat history could not be read. A failed lookup must never be reported as "no threats found".
+ */
+export function describeDefenderActionResult({
+  actionId,
+  exitCode,
+  detectionsDuringScan = null,
+  lastOutputLine = '',
+}) {
+  const { label } = ALLOWED_DEFENDER_ACTIONS[actionId];
+  const isScan = actionId === 'quick-scan';
+
+  if (exitCode === 0 && !isScan) {
+    return { outcome: 'clean', summary: 'Virus definitions are up to date.' };
+  }
+  if (exitCode === 0 && detectionsDuringScan === null) {
+    return {
+      outcome: 'clean',
+      summary:
+        "Quick Scan finished. Windows Defender says nothing needs your attention, but RigPulse could not read the threat history, so it can't tell whether something was found and removed.",
+    };
+  }
+  if (exitCode === 0 && detectionsDuringScan > 0) {
+    const threats = detectionsDuringScan === 1 ? '1 threat' : `${detectionsDuringScan} threats`;
+    return {
+      outcome: 'clean',
+      summary: `Quick Scan finished. Windows Defender caught ${threats} and says nothing more is needed. Details are listed below.`,
+    };
+  }
+  if (exitCode === 0) {
+    return { outcome: 'clean', summary: 'Quick Scan finished. No threats found.' };
+  }
+  if (exitCode === 2 && isScan) {
+    return {
+      outcome: 'needs-attention',
+      summary:
+        'Quick Scan needs your attention. Windows Defender found something it could not fully remove, or the scan ran into a problem. Open Windows Security to see what to do next.',
+    };
+  }
+  return {
+    outcome: 'error',
+    summary: lastOutputLine
+      ? `${label} did not finish cleanly: ${lastOutputLine}`
+      : `${label} exited with code ${exitCode ?? 'unknown'}. Open Windows Security to check Defender status.`,
+  };
+}
+
+/**
+ * Counts the threats Windows Defender recorded since a scan started (null = history could not be read).
+ */
+async function countDetectionsSince(startedAtIso) {
+  // 'Stop' also covers a missing Defender module, which would otherwise be counted as zero threats.
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $since = ([datetime]'${escapePsSingleQuoted(startedAtIso)}').ToUniversalTime()
+    $recent = @(Get-MpThreatDetection | Where-Object {
+      ($_.InitialDetectionTime -and ([datetime]$_.InitialDetectionTime).ToUniversalTime() -ge $since) -or
+      ($_.LastThreatStatusChangeTime -and ([datetime]$_.LastThreatStatusChangeTime).ToUniversalTime() -ge $since)
+    })
+    [PSCustomObject]@{ count = $recent.Count } | ConvertTo-Json -Compress
+  `;
+  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  const count = res.ok ? res.data?.count : null;
+  return Number.isInteger(count) ? count : null;
+}
+
 export function startDefenderAction(actionId) {
   const cleanId = typeof actionId === 'string' ? actionId.trim().toLowerCase() : '';
   const def = Object.prototype.hasOwnProperty.call(ALLOWED_DEFENDER_ACTIONS, cleanId)
@@ -2270,7 +2349,6 @@ export function startDefenderAction(actionId) {
   };
 
   let settled = false;
-  let timedOut = false;
   let partialLine = '';
   let child = null;
 
@@ -2314,7 +2392,6 @@ export function startDefenderAction(actionId) {
   };
 
   const timer = setTimeout(() => {
-    timedOut = true;
     try {
       if (child && !child.killed) {
         child.kill();
@@ -2344,36 +2421,25 @@ export function startDefenderAction(actionId) {
         exitCode: null,
       });
     });
-    child.once('close', (code) => {
-      if (timedOut) return;
+    child.once('close', async (code) => {
+      if (settled) return;
+      clearTimeout(timer);
       flushPartialLine();
-      if (code === 0) {
-        finalize({
-          outcome: 'clean',
-          summary:
-            cleanId === 'quick-scan'
-              ? 'Quick Scan finished — no threats found.'
-              : 'Virus definitions are up to date.',
-          exitCode: 0,
-        });
-      } else if (cleanId === 'quick-scan' && code === 2) {
-        finalize({
-          outcome: 'threats-found',
-          summary:
-            'Quick Scan found a threat and Windows Defender handled it. Review Threat History below or open Windows Security.',
-          exitCode: 2,
-        });
-      } else {
-        const lastLine =
-          defenderActionState.outputLines[defenderActionState.outputLines.length - 1] || '';
-        finalize({
-          outcome: 'error',
-          summary: lastLine
-            ? `${def.label} did not finish cleanly: ${lastLine}`
-            : `${def.label} exited with code ${code ?? 'unknown'}. Open Windows Security to check Defender status.`,
-          exitCode: typeof code === 'number' ? code : null,
-        });
+      let detectionsDuringScan = null;
+      if (cleanId === 'quick-scan' && code === 0) {
+        // Code 0 also covers threats that were found and removed, so check before saying "none found".
+        defenderActionState.summary = 'Scan finished. Checking what Windows Defender found...';
+        detectionsDuringScan = await countDetectionsSince(defenderActionState.startedAt);
       }
+      finalize({
+        ...describeDefenderActionResult({
+          actionId: cleanId,
+          exitCode: code,
+          detectionsDuringScan,
+          lastOutputLine: defenderActionState.outputLines.at(-1),
+        }),
+        exitCode: typeof code === 'number' ? code : null,
+      });
     });
   } catch (err) {
     finalize({

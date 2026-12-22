@@ -302,11 +302,12 @@ export interface IntegrityOverview {
   ok: true;
   isAdmin: boolean;
   osInfo: WindowsOsInfo;
+  /** Each value is null when Windows could not be checked. */
   pendingReboot: {
-    rebootPending: boolean;
-    cbsPending: boolean;
-    windowsUpdatePending: boolean;
-    pendingFileRenames: boolean;
+    rebootPending: boolean | null;
+    cbsPending: boolean | null;
+    windowsUpdatePending: boolean | null;
+    pendingFileRenames: boolean | null;
   };
   runningJob: { actionId: string; startedAt: string } | null;
   actions: IntegrityActionItem[];
@@ -952,7 +953,7 @@ export interface DefenderActionStatus {
   label: string | null;
   startedAt: string | null;
   finishedAt: string | null;
-  outcome: 'idle' | 'running' | 'clean' | 'threats-found' | 'error';
+  outcome: 'idle' | 'running' | 'clean' | 'needs-attention' | 'error';
   summary: string | null;
   exitCode: number | null;
   outputLines: string[];

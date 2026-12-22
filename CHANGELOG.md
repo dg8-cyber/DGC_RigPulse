@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Update Check Described Accurately** (`README.md`, `SECURITY.md`, `docs/CODE_SIGNING.md`): The documents called the automatic update check "opt-in", but it is on by default. They now say so, explain when it runs, what it sends, and how to turn it off, and list the actions that go online after a click. The app's behavior is unchanged.
+
+### Fixed
+- **Quick Scan Results Match Windows Defender** (`SecurityView`, `server/lib/security.mjs`): Exit code `2` was shown as "found a threat and Windows Defender handled it", although Microsoft documents it as *not* removed, action needed, or a failed scan. It now reads "needs your attention" with an **Open Windows Security** button. After exit code `0`, RigPulse checks the threat history before saying "No threats found", and says so if threats were caught or the history could not be read.
+- **No More Unchecked "Up to date" Card** (`DiagnosticsView`, `server/lib/diagnostics.mjs`, `server/lib/report.mjs`): **Windows Update State** only looked for a pending restart, so a PC that was months behind still showed "Up to date". The card is now **Restart Needed for Updates** (Yes / No). When Windows cannot be read, both restart cards and the exported Health Report say "Could not check" instead of "Clear", "Up to date" or "No".
+- **BitLocker Status Codes** (`server/lib/security.mjs`): A drive waiting for activation (`8`) was described as "currently encrypting", and a drive Windows can't encrypt (`7`) was told to sign in with a Microsoft account. Both now get the right explanation.
+- **Updater Can Close a Stuck Old Version** (`server/lib/updater.mjs`): A missing `runPowerShell` import meant the updater could never confirm the old background service's start time, so a stuck one was never closed before the new version was installed. Added a test that catches undefined names in all server and script files.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

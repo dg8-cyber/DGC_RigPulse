@@ -461,6 +461,20 @@ async function runWindowsTool(exe, args, { timeoutMs = 120_000 } = {}) {
   }
 }
 
+/**
+ * Keeps "could not check" (null) apart from "no restart needed" (false).
+ */
+export function normalizePendingReboot(result) {
+  const data = result?.ok && result.data ? result.data : {};
+  const flag = (value) => (typeof value === 'boolean' ? value : null);
+  return {
+    rebootPending: flag(data.rebootPending),
+    cbsPending: flag(data.cbsPending),
+    windowsUpdatePending: flag(data.windowsUpdatePending),
+    pendingFileRenames: flag(data.pendingFileRenames),
+  };
+}
+
 export async function checkPendingReboot() {
   const script = `
     $cbs = Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending'
@@ -477,16 +491,7 @@ export async function checkPendingReboot() {
       pendingFileRenames = [bool]$pfr
     } | ConvertTo-Json -Compress
   `;
-  const res = await runPowerShellJson(script, { timeoutMs: 8000 });
-  if (!res.ok || !res.data) {
-    return {
-      rebootPending: false,
-      cbsPending: false,
-      windowsUpdatePending: false,
-      pendingFileRenames: false,
-    };
-  }
-  return res.data;
+  return normalizePendingReboot(await runPowerShellJson(script, { timeoutMs: 8000 }));
 }
 
 export async function getIntegrityOverview() {

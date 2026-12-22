@@ -818,13 +818,15 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                   >
                     {integrity.pendingReboot.cbsPending || integrity.pendingReboot.rebootPending
                       ? 'Restart needed'
-                      : 'Clear'}
+                      : integrity.pendingReboot.rebootPending === null
+                        ? 'Could not check'
+                        : 'Clear'}
                   </span>
                 </div>
               </div>
 
               <div className="surface-card-crafted rounded-[20px] p-4">
-                <div className="text-xs font-medium text-ink-muted">Windows Update State</div>
+                <div className="text-xs font-medium text-ink-muted">Restart Needed for Updates</div>
                 <div className="mt-1.5">
                   <span
                     className={cn(
@@ -834,7 +836,11 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                         : 'text-ink'
                     )}
                   >
-                    {integrity.pendingReboot.windowsUpdatePending ? 'Update waiting' : 'Up to date'}
+                    {integrity.pendingReboot.windowsUpdatePending === null
+                      ? 'Could not check'
+                      : integrity.pendingReboot.windowsUpdatePending
+                        ? 'Yes'
+                        : 'No'}
                   </span>
                 </div>
               </div>
