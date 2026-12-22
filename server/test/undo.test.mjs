@@ -145,9 +145,9 @@ win.runPowerShell = async (script) => {
   if (has('ConvertFrom-Json')) {
     const specs = JSON.parse(script.match(/-InputObject '(.+)'/)[1]);
     return answer(
-      specs.map(({ key, path: regPath, name }) => {
+      specs.map(({ id, key, path: regPath, name }) => {
         const value = win.registry[`${regPath}\\${name}`];
-        return { key, exists: value !== undefined, value: value ?? null, kind: 'DWord' };
+        return { id, key, exists: value !== undefined, value: value ?? null, kind: 'DWord' };
       })
     );
   }
@@ -187,10 +187,13 @@ const keyFile = path.join(adminDir, 'audit-key.bin');
 process.env.DGC_RIGPULSE_DATA_DIR = dataDir;
 process.env.DGC_RIGPULSE_ADMIN_DIR = adminDir;
 const realRelease = os.release;
-os.release = () => '10.0.26100';
 
 const {
+  CURATED_TWEAKS,
+  OPTIMIZER_PRESETS,
+  applyOptimizerPreset,
   applyTweak,
+  evaluateTweakCompatibility,
   revertAllAuditActions,
   revertAuditAction,
   setPowerPlan,
@@ -267,6 +270,7 @@ async function useProgramData() {
 
 async function startFresh() {
   fs.writeFile = realWriteFile;
+  os.release = () => '10.0.26100';
   Object.defineProperty(process, 'platform', realPlatform);
   process.env.ProgramData = realProgramData;
   resetWindows();
@@ -444,7 +448,7 @@ describe('Undo', () => {
     await setPowerPlan(SAVER);
     await applyTweak('game-mode', 'recommended');
     await applyTweak('game-mode', 'default');
-    assert.equal(win.registry[GAME_MODE], 0);
+    assert.equal(win.registry[GAME_MODE], undefined);
 
     const [newestTweak] = await readAuditEntries();
     assert.equal((await revertAuditAction(newestTweak.id)).ok, true);
@@ -455,6 +459,55 @@ describe('Undo', () => {
     assert.equal(all.failedCount + all.leftAloneCount, 0);
     assert.equal(win.activePlan, BALANCED);
     assert.deepEqual(win.registry, {});
+  });
+
+  it('restores the Windows default, and undo brings back what the person had', async () => {
+    for (const tweak of CURATED_TWEAKS.filter((t) => evaluateTweakCompatibility(t, 26100).supported)) {
+      const valueOf = ({ registryPath, valueName }) => win.registry[`${registryPath}\\${valueName}`];
+      const values = [tweak, ...(tweak.companionValues ?? [])];
+      for (const { registryPath, valueName } of values) win.registry[`${registryPath}\\${valueName}`] = 7;
+      await applyTweak(tweak.id, 'recommended');
+      assert.deepEqual(values.map(valueOf), values.map((v) => v.recommendedValue), tweak.id);
+      await applyTweak(tweak.id, 'default');
+      assert.deepEqual(values.map(valueOf), values.map((v) => v.defaultValue ?? undefined), tweak.id);
+      assert.equal((await revertAllAuditActions()).revertedCount, 2);
+      assert.ok(values.every((v) => valueOf(v) === 7), tweak.id);
+    }
+  });
+
+  it('applies a profile without switching on what Windows already does', async () => {
+    const applied = await applyOptimizerPreset('gaming-low-latency');
+    assert.equal(applied.failed.length, 0);
+    assert.deepEqual(applied.alreadyOptimized.map((t) => t.id), ['game-mode']);
+    assert.equal(win.registry[GAME_MODE], undefined);
+    await revertAllAuditActions();
+    assert.deepEqual(win.registry, {});
+    assert.equal(win.activePlan, BALANCED);
+
+    // Someone who turned it off gets it turned on.
+    win.registry[GAME_MODE] = 0;
+    await applyOptimizerPreset('gaming-low-latency');
+    assert.equal(win.registry[GAME_MODE], 1);
+  });
+
+  it('says how to do it yourself when Windows protects a setting', async () => {
+    os.release = () => '10.0.19045';
+    win.failure = 'clean';
+    const refused = await applyTweak('win10-news-interests');
+    assert.match(refused.error, /^Windows protects this setting .*right-click the taskbar/);
+    assert.deepEqual(await readAuditEntries(), []);
+
+    // Applied before Windows started to protect it.
+    win.failure = null;
+    assert.equal((await applyTweak('win10-news-interests')).ok, true);
+    win.failure = 'clean';
+    const [entry] = await readAuditEntries();
+    assert.equal((await revertAuditAction(entry.id)).error, refused.error);
+    assert.equal((await readAuditEntries())[0].status, 'applied');
+
+    // A profile must not contain a change that is known to be refused.
+    const refusable = new Set(CURATED_TWEAKS.filter((t) => t.refusedHelp).map((t) => t.id));
+    assert.deepEqual(OPTIMIZER_PRESETS.flatMap((p) => p.tweakIds.filter((id) => refusable.has(id))), []);
   });
 
   it('stops when a newer change to the same setting cannot be undone first', async () => {

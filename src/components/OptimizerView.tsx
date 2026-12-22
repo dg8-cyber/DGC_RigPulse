@@ -359,7 +359,9 @@ export function OptimizerView({
       setBanner({
         kind: 'ok',
         text:
-          `${mode === 'recommended' ? 'Applied' : 'Reset'} "${tweak.title}" (saved in Safety & Updates).` +
+          (mode === 'recommended'
+            ? `Applied "${tweak.title}" (saved in Safety & Updates).`
+            : `"${tweak.title}" is back to the Windows default. If you had set it yourself before, Undo in Safety & Updates brings that back.`) +
           (res.rebootRequired ? ' Restart required to take full effect.' : ''),
       });
       await loadAll();
@@ -1401,11 +1403,11 @@ export function OptimizerView({
                         </span>
                       ) : tweak.isOptimized ? (
                         <span className="rounded-md bg-emerald-strong px-2 py-0.5 text-[10.5px] font-semibold text-white dark:bg-emerald-accent dark:text-anchor">
-                          Optimized
+                          {tweak.exists ? 'Optimized' : 'On by Default'}
                         </span>
                       ) : (
                         <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">
-                          Default / Unset
+                          Not Applied
                         </span>
                       )}
                       {tweak.risk === 'moderate' && (
@@ -1464,6 +1466,9 @@ export function OptimizerView({
                       <span>
                         Target: <strong className="text-ink">{tweak.recommendedLabel}</strong>
                       </span>
+                      <span>
+                        Windows default: <strong className="text-ink">{tweak.defaultLabel}</strong>
+                      </span>
                     </div>
                     {tweak.companionStates && tweak.companionStates.length > 0 && (
                       <div className="mt-1.5 space-y-0.5 border-t border-border/70 pt-1.5 text-[10.5px] text-ink-muted">
@@ -1509,6 +1514,10 @@ export function OptimizerView({
                     {osGated ? (
                       <span className="rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-muted">
                         Not Applicable
+                      </span>
+                    ) : tweak.isOptimized && !tweak.exists ? (
+                      <span className="rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink-muted">
+                        Nothing to Change
                       </span>
                     ) : tweak.isOptimized ? (
                       <button

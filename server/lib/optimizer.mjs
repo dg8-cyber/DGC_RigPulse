@@ -78,7 +78,6 @@ export const OPTIMIZER_PRESETS = [
       'power-throttling',
       'win11-taskbar-end-task',
       'win11-start-recommendations',
-      'win10-news-interests',
     ],
     preferredPlan: 'high',
     recommendedForBattery: false,
@@ -96,7 +95,6 @@ export const OPTIMIZER_PRESETS = [
       'background-apps',
       'delivery-opt',
       'win11-start-recommendations',
-      'win10-news-interests',
     ],
     preferredPlan: 'balanced',
     recommendedForBattery: true,
@@ -216,6 +214,10 @@ export function evaluateTweakCompatibility(tweak, osBuild = parseWindowsBuild())
   return { supported: true, unsupportedReason: null };
 }
 
+/**
+ * `defaultValue: null` removes the value, so that Windows decides again. That is used wherever a
+ * clean Windows has no value of its own. `onByDefault` marks a tweak that Windows already does then.
+ */
 export const CURATED_TWEAKS = [
   {
     id: 'game-mode',
@@ -227,13 +229,14 @@ export const CURATED_TWEAKS = [
     minBuild: 15063,
     osSupportLabel: 'Win10 / Win11',
     description:
-      'Prioritizes foreground graphics/compute workloads and suppresses Windows Update driver restarts during active sessions.',
+      'Prioritizes foreground graphics/compute workloads and suppresses Windows Update driver restarts during active sessions. Windows has this on by default.',
     registryPath: 'HKCU:\\Software\\Microsoft\\GameBar',
     valueName: 'AutoGameModeEnabled',
     recommendedValue: 1,
-    defaultValue: 0,
-    recommendedLabel: 'Enabled (1)',
-    defaultLabel: 'Disabled (0)',
+    defaultValue: null,
+    onByDefault: true,
+    recommendedLabel: 'On (1)',
+    defaultLabel: 'On (no value)',
   },
   {
     id: 'game-dvr',
@@ -303,7 +306,7 @@ export const CURATED_TWEAKS = [
     recommendedValue: 1,
     defaultValue: null,
     recommendedLabel: 'Local Only (1)',
-    defaultLabel: 'Windows Default (Policy Removed)',
+    defaultLabel: 'Web Results On (no policy)',
   },
   {
     id: 'background-apps',
@@ -319,9 +322,9 @@ export const CURATED_TWEAKS = [
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications',
     valueName: 'GlobalUserDisabled',
     recommendedValue: 1,
-    defaultValue: 0,
+    defaultValue: null,
     recommendedLabel: 'Restricted (1)',
-    defaultLabel: 'Allowed (0)',
+    defaultLabel: 'Allowed (no value)',
   },
   {
     id: 'hw-gpu-scheduling',
@@ -337,9 +340,9 @@ export const CURATED_TWEAKS = [
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers',
     valueName: 'HwSchMode',
     recommendedValue: 2,
-    defaultValue: 1,
-    recommendedLabel: 'Enabled (2)',
-    defaultLabel: 'Standard (1)',
+    defaultValue: null,
+    recommendedLabel: 'On (2)',
+    defaultLabel: 'Windows Decides (no value)',
   },
   {
     id: 'delivery-opt',
@@ -357,7 +360,7 @@ export const CURATED_TWEAKS = [
     recommendedValue: 0,
     defaultValue: null,
     recommendedLabel: 'HTTP Only (0)',
-    defaultLabel: 'Windows Default (Policy Removed)',
+    defaultLabel: 'Windows Decides (no policy)',
   },
   {
     id: 'fast-startup-off',
@@ -392,9 +395,9 @@ export const CURATED_TWEAKS = [
     registryPath: 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling',
     valueName: 'PowerThrottlingOff',
     recommendedValue: 1,
-    defaultValue: 0,
+    defaultValue: null,
     recommendedLabel: 'No Throttling (1)',
-    defaultLabel: 'Windows Default (0)',
+    defaultLabel: 'Throttling On (no value)',
   },
   {
     id: 'win11-taskbar-end-task',
@@ -411,9 +414,9 @@ export const CURATED_TWEAKS = [
       'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings',
     valueName: 'TaskbarEndTask',
     recommendedValue: 1,
-    defaultValue: 0,
-    recommendedLabel: 'Enabled (1)',
-    defaultLabel: 'Disabled (0)',
+    defaultValue: null,
+    recommendedLabel: 'On (1)',
+    defaultLabel: 'Off (no value)',
   },
   {
     id: 'win11-start-recommendations',
@@ -422,16 +425,16 @@ export const CURATED_TWEAKS = [
     risk: 'safe',
     requiresAdmin: false,
     rebootRequired: false,
-    minBuild: 22000,
-    osSupportLabel: 'Windows 11',
+    minBuild: 22621,
+    osSupportLabel: 'Windows 11 22H2+',
     description:
       'Turns off promotional tips, Store app recommendations, and account nudges inside the Windows 11 Start Menu.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced',
     valueName: 'Start_IrisRecommendations',
     recommendedValue: 0,
-    defaultValue: 1,
+    defaultValue: null,
     recommendedLabel: 'Off (0)',
-    defaultLabel: 'On (1)',
+    defaultLabel: 'On (no value)',
   },
   {
     id: 'win10-news-interests',
@@ -444,13 +447,15 @@ export const CURATED_TWEAKS = [
     maxBuild: 21999,
     osSupportLabel: 'Windows 10 (1903–22H2)',
     description:
-      'Turns off the Windows 10 taskbar News & Interests widget to eliminate background WebView feed polling and taskbar clutter.',
+      'Turns off the Windows 10 taskbar News & Interests widget to eliminate background WebView feed polling and taskbar clutter. Updated versions of Windows 10 may only let you do this yourself.',
     registryPath: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Feeds',
     valueName: 'ShellFeedsTaskbarViewMode',
     recommendedValue: 2,
     defaultValue: 0,
     recommendedLabel: 'Hidden (2)',
     defaultLabel: 'Shown (0)',
+    refusedHelp:
+      'Windows protects this setting and did not let RigPulse change it. You can do it yourself: right-click the taskbar, choose "News and interests", then "Turn off". To bring it back, choose "Show icon and text" there.',
   },
 ];
 
@@ -1259,8 +1264,9 @@ function normalizeDetectedRegistryValue(detected, expectedKind = 'DWord') {
 export function evaluateTweakRegistryState(tweak, primaryDetected, companionDetectedMap, { isAdmin = false } = {}) {
   const expectedKind = tweak.registryKind || 'DWord';
   const primary = normalizeDetectedRegistryValue(primaryDetected, expectedKind);
-  let isOptimized =
-    primary.exists && primary.kindMatches && primary.currentValue === tweak.recommendedValue;
+  let isOptimized = primary.exists
+    ? primary.kindMatches && primary.currentValue === tweak.recommendedValue
+    : Boolean(tweak.onByDefault);
 
   const companionStates = (tweak.companionValues || []).map((c, idx) => {
     const det = companionDetectedMap?.get(`${tweak.id}::c${idx}`) ?? null;
@@ -1792,7 +1798,10 @@ export async function applyTweak(
   const change = async () => {
     const writeRes = await runPowerShell(writeScript, { timeoutMs: 8000 });
     if (!writeRes.ok) {
-      return { ok: false, error: writeRes.stderr || 'Failed to update registry tweak.' };
+      return {
+        ok: false,
+        error: tweak.refusedHelp || writeRes.stderr || 'Failed to update registry tweak.',
+      };
     }
     return { ok: true, tweakId: tweak.id, value: targetValue, rebootRequired: tweak.rebootRequired };
   };

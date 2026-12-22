@@ -228,6 +228,7 @@ export interface CuratedTweak {
   defaultLabel: string;
   currentValue: number | null;
   exists: boolean;
+  // Also true without a value of its own, when that is what Windows does by default.
   isOptimized: boolean;
   companionStates?: CuratedTweakCompanionState[];
   supported: boolean;

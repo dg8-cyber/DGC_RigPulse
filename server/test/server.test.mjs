@@ -262,6 +262,11 @@ Name                           Id                                Version   VerfÃ
     assert.equal(evaluateTweakCompatibility(endTask, 22000).supported, false);
     assert.equal(evaluateTweakCompatibility(endTask, 22621).supported, true);
 
+    // Windows 11 21H2 (build 22000) never got this setting.
+    const startTips = CURATED_TWEAKS.find((t) => t.id === 'win11-start-recommendations');
+    assert.equal(evaluateTweakCompatibility(startTips, 22000).supported, false);
+    assert.equal(evaluateTweakCompatibility(startTips, 22621).supported, true);
+
     const newsFeed = CURATED_TWEAKS.find((t) => t.id === 'win10-news-interests');
     assert.equal(evaluateTweakCompatibility(newsFeed, 17763).supported, false);
     assert.equal(evaluateTweakCompatibility(newsFeed, 19045).supported, true);
