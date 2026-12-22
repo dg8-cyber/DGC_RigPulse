@@ -159,6 +159,7 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
         exclusions: raw.security.exclusions
           ? {
               requiresAdmin: Boolean(raw.security.exclusions.requiresAdmin),
+              hiddenByPolicy: Boolean(raw.security.exclusions.hiddenByPolicy),
               totalCount: Number(raw.security.exclusions.totalCount) || 0,
               highRiskCount: Number(raw.security.exclusions.highRiskCount) || 0,
               reviewCount: Number(raw.security.exclusions.reviewCount) || 0,
@@ -330,6 +331,8 @@ export function formatHealthReportMarkdown(report) {
       const ex = report.security.exclusions;
       if (ex.requiresAdmin) {
         lines.push(`- **Windows Defender Exclusions:** Administrator permission required to inspect`);
+      } else if (ex.hiddenByPolicy) {
+        lines.push(`- **Windows Defender Exclusions:** Could not be checked, because a Windows policy hides the list`);
       } else {
         lines.push(
           `- **Windows Defender Exclusions:** ${ex.totalCount} total (${ex.highRiskCount} high-risk, ${ex.reviewCount} to review)`
@@ -368,11 +371,11 @@ export function formatHealthReportMarkdown(report) {
     const ds = report.drivers.summary;
     lines.push(`## Driver Health Summary`);
     lines.push(
-      `- **Total Signed Drivers Audited:** ${ds.total} (Healthy: ${ds.healthy}, Aging: ${ds.aging}, Unsigned: ${ds.unsigned}, Errors: ${ds.errors})`
+      `- **Total Signed Drivers Audited:** ${ds.total} (Healthy: ${ds.healthy}, Aging: ${ds.aging}, Unsigned: ${ds.unsigned}, Errors: ${ds.errors ?? 'could not be checked'})`
     );
     if (report.drivers.problems?.length > 0) {
       for (const p of report.drivers.problems.slice(0, 10)) {
-        lines.push(`- **Problem Device:** ${p.deviceName} (Code ${p.errorCode})`);
+        lines.push(`- **Problem Device:** ${p.deviceName} (Code ${p.errorCode}): ${p.meaning}`);
       }
     }
     lines.push('');
@@ -509,6 +512,7 @@ export async function generateSystemHealthReport({
             exclusions: securityExclusionsData
               ? {
                   requiresAdmin: Boolean(securityExclusionsData.requiresAdmin),
+                  hiddenByPolicy: Boolean(securityExclusionsData.hiddenByPolicy),
                   totalCount: securityExclusionsData.summary?.totalCount ?? 0,
                   highRiskCount: securityExclusionsData.summary?.highRiskCount ?? 0,
                   reviewCount: securityExclusionsData.summary?.reviewCount ?? 0,

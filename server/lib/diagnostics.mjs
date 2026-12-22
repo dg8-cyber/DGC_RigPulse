@@ -104,7 +104,7 @@ export const NETWORK_ACTIONS = [
     requiresAdmin: true,
     rebootRequired: true,
     description:
-      'Restores the Windows Sockets LSP catalog to a clean default state to resolve broken VPN/proxy hooks or socket errors (reboot required).',
+      'Resets the Winsock catalog, the part of Windows that apps use to go online, and removes add-ons that other programs put there. Does not change Wi-Fi, IP, DNS, VPN or proxy settings. Cannot be undone (reboot required).',
     exe: 'netsh.exe',
     args: ['winsock', 'reset'],
     timeoutMs: 15_000,
@@ -1209,8 +1209,24 @@ export function classifyReliabilityEvent(raw) {
   return null;
 }
 
-export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = [] } = {}) {
+const RELIABILITY_LOG_LABELS = {
+  'bsod-power': 'blue screens and sudden shutdowns',
+  'app-crash': 'app crashes',
+  'driver-hw': 'graphics, drive and hardware errors',
+};
+
+/**
+ * `unreadable` lists the event categories whose Windows log could not be read. An unreadable log must
+ * never be reported as "no crashes".
+ */
+export function normalizeReliabilitySnapshot(
+  rawEvents,
+  { days = 7, minidumps = [], minidumpsReadable = true, unreadable: rawUnreadable = [] } = {}
+) {
   const safeDays = normalizeReliabilityDays(days);
+  const unreadable = Object.keys(RELIABILITY_LOG_LABELS).filter((category) =>
+    rawUnreadable.includes(category)
+  );
   const events = [];
   const seenIds = new Set();
 
@@ -1263,6 +1279,10 @@ export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = 
     (e) => e.category === 'driver-hw' && e.severity === 'critical'
   );
   const cappedEvents = events.slice(0, 100);
+  const unreadableText =
+    unreadable.length === Object.keys(RELIABILITY_LOG_LABELS).length
+      ? 'the Windows crash logs'
+      : `the log entries for ${unreadable.map((category) => RELIABILITY_LOG_LABELS[category]).join(' or ')}`;
   let status = 'stable';
   let verdict = `No crashes, unexpected shutdowns, or hardware resets in the last ${safeDays} day${safeDays === 1 ? '' : 's'}.`;
 
@@ -1279,10 +1299,18 @@ export function normalizeReliabilitySnapshot(rawEvents, { days = 7, minidumps = 
     if (appCrashCount > 0) parts.push(`${appCrashCount} app crash/hang`);
     if (driverHardwareCount > 0) parts.push(`${driverHardwareCount} driver/disk reset`);
     verdict = `${parts.join(' and ')} logged in the last ${safeDays} day${safeDays === 1 ? '' : 's'}.`;
+  } else if (unreadable.length > 0) {
+    status = 'unknown';
+    verdict = `RigPulse could not read ${unreadableText}, so it can't say whether this PC had problems in the last ${safeDays} day${safeDays === 1 ? '' : 's'}.`;
+  }
+  if (unreadable.length > 0 && status !== 'unknown') {
+    verdict += ` There may be more, because RigPulse could not read ${unreadableText}.`;
   }
 
   return {
     days: safeDays,
+    unreadable,
+    minidumpsReadable: Boolean(minidumpsReadable),
     summary: {
       totalEvents: events.length,
       bsodPowerCount,
@@ -1304,15 +1332,20 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
   // Filter by BOTH Provider[@Name] and EventID in XPath so noisy unrelated providers
   // sharing IDs 18/19/129/153/1000/1001/1002 never exhaust -MaxEvents and drop real crashes.
   // XPath -FilterXml also gracefully ignores providers not registered on a given machine.
+  // Each kind of event is asked for separately, with its own -MaxEvents, so a flood of drive warnings can't
+  // hide a blue screen and one failed query is reported on its own. Keep the groups small: Windows rejects
+  // a query with more than about 20 names or IDs side by side.
   const script = `
     $since = (Get-Date).AddDays(-${safeDays})
     $events = New-Object System.Collections.Generic.List[object]
+    $unreadable = New-Object System.Collections.Generic.List[string]
 
-    function Add-XmlLogEvents([string]$logName, [string]$xpath, [int]$maxCount) {
+    function Add-XmlLogEvents([string]$category, [string]$logName, [string]$rules, [int]$maxCount) {
       try {
+        $xpath = "*[System[TimeCreated[timediff(@SystemTime) &lt;= ${windowMs}] and ($rules)]]"
         $xml = "<QueryList><Query Id='0' Path='$logName'><Select Path='$logName'>$xpath</Select></Query></QueryList>"
-        $raw = Get-WinEvent -FilterXml $xml -MaxEvents $maxCount -ErrorAction Stop
-        foreach ($ev in $raw) {
+        Get-WinEvent -FilterXml $xml -MaxEvents $maxCount -ErrorAction Stop | ForEach-Object {
+          $ev = $_
           $propVals = @()
           if ($ev.Properties) {
             foreach ($p in $ev.Properties) {
@@ -1332,31 +1365,31 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
           })
         }
       } catch {
-        # No matching events or log unavailable — continue cleanly
+        # Only "no matching events" means the log was read and is empty. Anything else is a failed check.
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { $unreadable.Add($category) }
       }
     }
 
-    $sysXpath = "*[System[TimeCreated[timediff(@SystemTime) &lt;= ${windowMs}] and (" +
-      "(Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or " +
+    $shutdownRules = "(Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or " +
       "(Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting' or @Name='BugCheck'] and EventID=1001) or " +
-      "(Provider[@Name='EventLog'] and EventID=6008) or " +
-      "(Provider[@Name='Display' or @Name='nvlddmkm' or @Name='amdwddmg' or @Name='amdkmdag' or @Name='igfx' or @Name='igdkmdn64'] and EventID=4101) or " +
-      "(Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (EventID=18 or EventID=19)) or " +
-      "(Provider[@Name='disk' or @Name='Disk' or @Name='stornvme' or @Name='storahci' or @Name='nvme' or @Name='Ntfs' or @Name='Microsoft-Windows-Ntfs' or @Name='partmgr' or @Name='volmgr' or @Name='spaceport'] and (EventID=7 or EventID=51 or EventID=129 or EventID=153))" +
-      ")]]"
-    $appXpath = "*[System[TimeCreated[timediff(@SystemTime) &lt;= ${windowMs}] and (" +
-      "(Provider[@Name='Application Error'] and EventID=1000) or " +
-      "(Provider[@Name='Application Hang'] and EventID=1002)" +
-      ")]]"
+      "(Provider[@Name='EventLog'] and EventID=6008)"
+    $hardwareRules = "(Provider[@Name='Display' or @Name='nvlddmkm' or @Name='amdwddmg' or @Name='amdkmdag' or @Name='igfx' or @Name='igdkmdn64'] and EventID=4101) or " +
+      "(Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (EventID=18 or EventID=19))"
+    $driveRules = "Provider[@Name='disk' or @Name='Disk' or @Name='stornvme' or @Name='storahci' or @Name='nvme' or @Name='Ntfs' or @Name='Microsoft-Windows-Ntfs' or @Name='partmgr' or @Name='volmgr' or @Name='spaceport'] and (EventID=7 or EventID=51 or EventID=129 or EventID=153)"
+    $appRules = "(Provider[@Name='Application Error'] and EventID=1000) or " +
+      "(Provider[@Name='Application Hang'] and EventID=1002)"
 
-    Add-XmlLogEvents 'System' $sysXpath 80
-    Add-XmlLogEvents 'Application' $appXpath 80
+    Add-XmlLogEvents 'bsod-power' 'System' $shutdownRules 80
+    Add-XmlLogEvents 'driver-hw' 'System' $hardwareRules 80
+    Add-XmlLogEvents 'driver-hw' 'System' $driveRules 80
+    Add-XmlLogEvents 'app-crash' 'Application' $appRules 80
 
     $dumps = @()
+    $dumpsReadable = $true
     $dumpDir = Join-Path $env:SystemRoot 'Minidump'
-    if (Test-Path -LiteralPath $dumpDir) {
-      try {
-        $dumps = @(Get-ChildItem -LiteralPath $dumpDir -Filter '*.dmp' -File -ErrorAction SilentlyContinue |
+    try {
+      if (Test-Path -LiteralPath $dumpDir -ErrorAction Stop) {
+        $dumps = @(Get-ChildItem -LiteralPath $dumpDir -Filter '*.dmp' -File -ErrorAction Stop |
           Where-Object { $_.LastWriteTime -ge $since } |
           Sort-Object LastWriteTime -Descending |
           Select-Object -First 20 |
@@ -1367,12 +1400,14 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
               sizeBytes = [int64]$_.Length
             }
           })
-      } catch {}
-    }
+      }
+    } catch { $dumpsReadable = $false }
 
     [PSCustomObject]@{
       events = $events
+      unreadable = $unreadable
       minidumps = $dumps
+      minidumpsReadable = $dumpsReadable
     } | ConvertTo-Json -Depth 5 -Compress
   `;
 
@@ -1398,7 +1433,13 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
   const normalized = normalizeReliabilitySnapshot(rawEvents, {
     days: safeDays,
     minidumps: rawDumps,
+    minidumpsReadable: res.data.minidumpsReadable !== false,
+    unreadable: [].concat(res.data.unreadable ?? []),
   });
+  const { summary, unreadable } = normalized;
+  if (summary.status === 'unknown' && unreadable.length === Object.keys(RELIABILITY_LOG_LABELS).length) {
+    return { ok: false, error: summary.verdict };
+  }
 
   return {
     ok: true,

@@ -294,6 +294,15 @@ export function hasUsefulHardwareData(data) {
   );
 }
 
+/**
+ * While Windows uses virtualization itself, for example for Memory Integrity, the processor reports it as
+ * off. A running hypervisor means it is on. Null when Windows did not give both answers.
+ */
+export function isVirtualizationEnabled({ virtualizationFirmwareEnabled, hypervisorPresent }) {
+  if (virtualizationFirmwareEnabled || hypervisorPresent) return true;
+  return virtualizationFirmwareEnabled === false && hypervisorPresent === false ? false : null;
+}
+
 export async function getHardwareInventory(forceRefresh = false) {
   if (cachedHardware && !forceRefresh) return cachedHardware;
   if (hardwareInFlight && !forceRefresh) return hardwareInFlight;
@@ -505,7 +514,8 @@ export async function getHardwareInventory(forceRefresh = false) {
         maxClockMhz = $cpu.MaxClockSpeed
         l2CacheKb = $cpu.L2CacheSize
         l3CacheKb = $cpu.L3CacheSize
-        virtualizationEnabled = [bool]$cpu.VirtualizationFirmwareEnabled
+        virtualizationFirmwareEnabled = $cpu.VirtualizationFirmwareEnabled
+        hypervisorPresent = $cs.HypervisorPresent
       }
       motherboard = [PSCustomObject]@{
         manufacturer = $board.Manufacturer
@@ -598,7 +608,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         maxClockMhz: data.cpu?.maxClockMhz || os.cpus()[0]?.speed || 0,
         l2CacheKb: data.cpu?.l2CacheKb ?? null,
         l3CacheKb: data.cpu?.l3CacheKb ?? null,
-        virtualizationEnabled: Boolean(data.cpu?.virtualizationEnabled),
+        virtualizationEnabled: isVirtualizationEnabled(data.cpu ?? {}),
       },
       motherboard: isPlainObject(data.motherboard)
         ? { ...data.motherboard, biosDate: normalizeDateString(data.motherboard.biosDate) }

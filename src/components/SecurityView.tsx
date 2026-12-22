@@ -126,6 +126,22 @@ function exclusionTypeLabel(type: DefenderExclusionType): string {
   }
 }
 
+/** Names every outcome, so an allowed or ignored threat is never counted as handled. */
+function describeThreatCounts(summary: DefenderThreatHistorySnapshot['summary']): string {
+  if (summary.totalDetections === 0) return 'none recorded';
+  if (summary.handledCount === summary.totalDetections) return 'all blocked or removed';
+  return [
+    { count: summary.activeCount, text: summary.activeCount === 1 ? 'needs attention' : 'need attention' },
+    { count: summary.allowedCount, text: 'allowed' },
+    { count: summary.ignoredCount, text: 'with no action taken' },
+    { count: summary.unknownCount, text: 'with an unknown result' },
+    { count: summary.handledCount, text: 'blocked or removed' },
+  ]
+    .filter(({ count }) => count > 0)
+    .map(({ count, text }) => `${count} ${text}`)
+    .join(', ');
+}
+
 function capabilityIcon(cap: PrivacyCapabilityId) {
   switch (cap) {
     case 'camera':
@@ -1258,9 +1274,9 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                     Recorded Threat History
                   </div>
                   <div className="mt-1.5 flex items-baseline gap-2">
-                    {!threats.defenderAvailable ? (
+                    {!threats.defenderAvailable || !threats.historyReadable ? (
                       <span className="font-display text-[19px] font-bold text-ink">
-                        Unavailable
+                        {threats.defenderAvailable ? 'Could not check' : 'Unavailable'}
                       </span>
                     ) : (
                       <>
@@ -1268,9 +1284,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                           {threats.summary.totalDetections}
                         </span>
                         <span className="text-[12.5px] font-medium text-ink-secondary">
-                          {threats.summary.activeCount > 0
-                            ? `${threats.summary.activeCount} active`
-                            : 'all blocked or handled'}
+                          {describeThreatCounts(threats.summary)}
                         </span>
                       </>
                     )}
@@ -1278,7 +1292,9 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                   <div className="mt-1 text-[12px] text-ink-secondary">
                     {!threats.defenderAvailable
                       ? 'Another antivirus may be managing threat protection on this PC'
-                      : 'Shows items Windows Defender caught or quarantined on this PC'}
+                      : threats.historyReadable
+                        ? 'Everything Windows Defender has detected on this PC'
+                        : 'Windows did not hand over its threat history'}
                   </div>
                 </div>
               </div>
@@ -1288,11 +1304,11 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="font-display text-[16px] font-bold text-ink">
-                      Recent Blocked & Quarantined Items
+                      Threats Found by Windows Defender
                     </h3>
                     <p className="mt-0.5 text-[12.5px] text-ink-secondary">
-                      Past detections handled by Windows Defender stay listed here for your records
-                      even after they are removed.
+                      Past detections stay listed here for your records. Anything that may still be on
+                      this PC comes first.
                     </p>
                   </div>
                   <button
@@ -1319,6 +1335,27 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                       antivirus app, check its built-in history or open Windows Security.
                     </p>
                   </div>
+                ) : !threats.historyReadable && threats.detections.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-border bg-elevated p-8 text-center">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-accent/35 bg-card text-amber-strong dark:text-amber-accent">
+                      <AlertTriangle size={22} />
+                    </div>
+                    <div className="font-display text-[15px] font-bold text-ink">
+                      Could Not Read Threat History
+                    </div>
+                    <p className="max-w-md text-[12.5px] text-ink-secondary">
+                      Windows did not hand over its threat history, so RigPulse can&apos;t say whether
+                      anything was found. Try again, or check Protection History in Windows Security.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void loadThreats()}
+                      disabled={threatsLoading}
+                      className="rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white disabled:opacity-60 dark:bg-emerald-accent dark:text-anchor"
+                    >
+                      Try Again
+                    </button>
+                  </div>
                 ) : threats.detections.length === 0 ? (
                   <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-border bg-elevated p-8 text-center">
                     <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-accent text-white dark:text-anchor">
@@ -1334,6 +1371,11 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2.5">
+                    {!threats.historyReadable && (
+                      <p className="text-[12.5px] font-medium text-amber-strong dark:text-amber-accent">
+                        Some records could not be read, so this list may be incomplete.
+                      </p>
+                    )}
                     {threats.detections.map((item) => (
                       <div
                         key={item.id}
@@ -1344,9 +1386,11 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                             <span
                               className={cn(
                                 'rounded-md px-2 py-0.5 text-[11px] font-bold',
-                                item.isActive
+                                item.outcome === 'attention'
                                   ? 'bg-coral-strong text-white'
-                                  : 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                                  : item.outcome === 'handled'
+                                    ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
+                                    : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                               )}
                             >
                               {item.actionLabel}
@@ -1377,6 +1421,10 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                           )}
                         </div>
 
+                        {item.actionNote && (
+                          <p className="text-[12.5px] text-ink-secondary">{item.actionNote}</p>
+                        )}
+
                         {item.resources.length > 0 && (
                           <div className="flex flex-col gap-1">
                             {item.resources.map((res, idx) => (
@@ -1396,6 +1444,12 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                         )}
                       </div>
                     ))}
+                    {threats.summary.totalDetections > threats.detections.length && (
+                      <p className="text-[12.5px] text-ink-muted">
+                        Showing {threats.detections.length} of {threats.summary.totalDetections}. Open
+                        Protection History to see the rest.
+                      </p>
+                    )}
                   </div>
                 )}
               </section>
@@ -1788,17 +1842,44 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                 Open Virus & Threat Protection
               </button>
             </div>
-          ) : exclusions && exclusions.summary.totalCount === 0 ? (
+          ) : exclusions?.hiddenByPolicy ? (
             <div className="surface-card-crafted flex flex-col items-center gap-3 rounded-[20px] p-10 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-accent text-white dark:text-anchor">
-                <CheckCircle2 size={24} />
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-accent/30 bg-elevated text-amber-strong dark:text-amber-accent">
+                <Lock size={22} />
               </div>
               <h3 className="font-display text-[17px] font-bold text-ink">
-                No Hidden Antivirus Exclusions Found
+                Windows Is Hiding the Exclusion List
+              </h3>
+              <p className="max-w-lg text-[13.5px] leading-relaxed text-ink-secondary">
+                A Windows policy on this PC hides Defender exclusions, even from administrators, so
+                RigPulse can&apos;t say whether anything is being skipped. Companies set this on work
+                PCs. If nobody set it on purpose here, run a full scan in Windows Security.
+              </p>
+            </div>
+          ) : exclusions && exclusions.summary.totalCount === 0 ? (
+            <div className="surface-card-crafted flex flex-col items-center gap-3 rounded-[20px] p-10 text-center">
+              <div
+                className={cn(
+                  'flex h-12 w-12 items-center justify-center rounded-2xl',
+                  exclusions.realTimeEnabled
+                    ? 'bg-emerald-accent text-white dark:text-anchor'
+                    : 'border border-amber-accent/30 bg-elevated text-amber-strong dark:text-amber-accent'
+                )}
+              >
+                {exclusions.realTimeEnabled ? <CheckCircle2 size={24} /> : <AlertTriangle size={22} />}
+              </div>
+              <h3 className="font-display text-[17px] font-bold text-ink">
+                {exclusions.realTimeEnabled === false
+                  ? 'No Exclusions, but Real-Time Protection Is Off'
+                  : 'No Hidden Antivirus Exclusions Found'}
               </h3>
               <p className="max-w-md text-[13.5px] text-ink-secondary">
-                Windows Defender has zero skipped folders, file types, apps, or IP addresses. Every
-                location on your PC is being scanned normally.
+                Windows Defender has zero skipped folders, file types, apps, or IP addresses.{' '}
+                {exclusions.realTimeEnabled
+                  ? 'Every location on your PC is being scanned normally.'
+                  : exclusions.realTimeEnabled === false
+                    ? 'But it is not watching this PC right now. If another antivirus is protecting it, that is fine. If not, turn real-time protection on in Windows Security.'
+                    : "RigPulse could not check whether real-time protection is on, so it can't say that everything is being scanned."}
               </p>
             </div>
           ) : exclusions ? (

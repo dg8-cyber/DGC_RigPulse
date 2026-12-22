@@ -50,6 +50,7 @@ export async function runWinget(args, options) {
   if (started) return res;
   return {
     ok: false,
+    notStarted: true,
     stdout: '',
     stderr:
       'RigPulse could not start winget, the app installer of Windows, from the folder that Windows protects. You can still update your apps yourself: open PowerShell from the Start menu and type "winget upgrade --all".',

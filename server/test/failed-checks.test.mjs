@@ -1,0 +1,312 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+
+// A check that fails must never look like good news. The app's real code runs here, but `win` answers in
+// place of PowerShell and winget. The last tests use the real PowerShell, with one Windows command broken.
+const win = { isAdmin: true, answer: null, winget: null, brokenCommand: null };
+globalThis.fakeWindows = win;
+registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith('/server/lib/ps.mjs')) return nextLoad(url, context);
+    return {
+      format: 'module',
+      shortCircuit: true,
+      source: `
+        import { runPowerShellJson as realPowerShellJson } from '${url}?real';
+        export * from '${url}?real';
+        const win = globalThis.fakeWindows;
+        export const runExe = async () => win.winget;
+        export const runPowerShellJson = async (script, options) =>
+          win.brokenCommand
+            ? realPowerShellJson(win.brokenCommand + '\\n' + script, options)
+            : { ok: true, data: win.answer, error: null };
+        export const checkIsAdmin = async () => win.isAdmin;
+        export const checkIsAdminStrict = async () => win.isAdmin;
+      `,
+    };
+  },
+});
+
+const { getReliabilityDiagnostics } = await import('../lib/diagnostics.mjs');
+const { getDefenderExclusions, getDefenderThreatHistory } = await import('../lib/security.mjs');
+const { getDriverInventory, scanWingetUpgrades } = await import('../lib/drivers.mjs');
+const { isVirtualizationEnabled } = await import('../lib/hardware.mjs');
+const { formatHealthReportMarkdown, sanitizeHealthReport } = await import('../lib/report.mjs');
+
+describe('A failed check is never shown as good news', () => {
+  it('Crash History says which logs it could not read', async () => {
+    const crash = {
+      recordId: 1,
+      logName: 'Application',
+      eventId: 1000,
+      provider: 'Application Error',
+      timestamp: '2026-12-20T10:00:00.000Z',
+      properties: ['game.exe', '1.0', '', 'game.dll', '1.0', '', 'c0000005'],
+      message: '',
+    };
+    const check = (data) => {
+      win.answer = { events: [], unreadable: [], minidumps: [], minidumpsReadable: true, ...data };
+      return getReliabilityDiagnostics({ days: 7 });
+    };
+
+    const readable = await check({});
+    assert.equal(readable.summary.status, 'stable');
+    assert.match(readable.summary.verdict, /^No crashes/);
+
+    const partly = await check({ unreadable: ['bsod-power'], minidumpsReadable: false });
+    assert.equal(partly.summary.status, 'unknown');
+    assert.deepEqual(partly.unreadable, ['bsod-power']);
+    assert.equal(partly.minidumpsReadable, false);
+    assert.match(partly.summary.verdict, /could not read .*blue screens/);
+
+    const partlyWithCrash = await check({ events: [crash], unreadable: ['bsod-power', 'driver-hw', 'driver-hw'] });
+    assert.equal(partlyWithCrash.summary.status, 'attention');
+    assert.deepEqual(partlyWithCrash.unreadable, ['bsod-power', 'driver-hw']);
+    assert.match(partlyWithCrash.summary.verdict, /1 app crash.*There may be more/);
+
+    const nothing = await check({ unreadable: ['bsod-power', 'driver-hw', 'app-crash'] });
+    assert.equal(nothing.ok, false);
+    assert.match(nothing.error, /could not read the Windows crash logs/);
+  });
+
+  it('Threat History only calls a threat handled when Windows says it is', async () => {
+    const cases = [
+      // ThreatStatusID, CleaningActionID, ActionSuccess, IsActive, outcome, label
+      [2, 1, true, false, 'handled', 'Cleaned'],
+      [3, 2, true, false, 'handled', 'Quarantined'],
+      [4, 3, true, false, 'handled', 'Removed'],
+      [6, 10, true, false, 'handled', 'Blocked'],
+      [0, 2, true, false, 'handled', 'Quarantined'],
+      [5, 6, true, true, 'allowed', 'Allowed'],
+      [7, 9, true, false, 'allowed', 'Restored'],
+      [0, 9, true, false, 'ignored', 'No Action Taken'],
+      [1, 9, false, false, 'ignored', 'No Action Taken'],
+      [0, 8, true, false, 'unknown', 'Result Unknown'],
+      [42, 2, true, false, 'unknown', 'Result Unknown'],
+      [1, 9, true, true, 'attention', 'Needs Attention'], // the first half minute after Windows catches a file
+      [1, 2, true, false, 'attention', 'Needs Attention'],
+      [3, 2, false, false, 'attention', 'Needs Attention'],
+      [3, 2, true, true, 'attention', 'Needs Attention'],
+      [103, 2, true, false, 'attention', 'Needs Attention'],
+    ];
+    win.answer = {
+      defenderAvailable: true,
+      historyReadable: true,
+      status: {},
+      threats: cases.map(([, , , isActive], i) => ({ threatId: `${i}`, threatName: `Threat ${i}`, isActive })),
+      detections: cases.map(([statusId, cleaningActionId, actionSuccess], i) => ({
+        detectionId: `${i}`,
+        threatId: `${i}`,
+        statusId,
+        cleaningActionId,
+        actionSuccess,
+        initialDetectionTime: `2026-12-01T10:00:${10 + i}.000Z`,
+      })),
+    };
+    const history = await getDefenderThreatHistory();
+    assert.deepEqual(
+      history.detections
+        .toSorted((a, b) => a.id - b.id)
+        .map(({ outcome, actionLabel, actionNote }) => [outcome, actionLabel, Boolean(actionNote)]),
+      cases.map(([, , , , outcome, label]) => [outcome, label, outcome !== 'handled'])
+    );
+    assert.deepEqual(history.summary, {
+      totalDetections: 16,
+      activeCount: 5,
+      allowedCount: 2,
+      ignoredCount: 2,
+      unknownCount: 2,
+      handledCount: 5,
+    });
+    // What may still be on the PC comes first.
+    assert.deepEqual(
+      history.detections.map(({ outcome }) => outcome === 'attention' || outcome === 'handled' ? outcome : 'other'),
+      [...Array(5).fill('attention'), ...Array(6).fill('other'), ...Array(5).fill('handled')]
+    );
+
+    win.answer = { defenderAvailable: true, historyReadable: false, status: {}, threats: [], detections: [] };
+    assert.equal((await getDefenderThreatHistory()).historyReadable, false);
+  });
+
+  it('Antivirus Exclusions tells a hidden list and switched-off protection from "no exclusions"', async () => {
+    const check = (list, realTimeProtectionEnabled = true) => {
+      win.answer = { paths: list, extensions: list, processes: list, ips: list, realTimeProtectionEnabled };
+      return getDefenderExclusions();
+    };
+
+    for (const [answer, expected] of [
+      [true, true],
+      [false, false],
+      [null, null],
+    ]) {
+      const none = await check([], answer);
+      assert.equal(none.summary.totalCount, 0);
+      assert.equal(none.hiddenByPolicy, false);
+      assert.equal(none.realTimeEnabled, expected);
+    }
+
+    for (const sentence of [
+      'N/A: Administrators are not allowed to view exclusions',
+      'Administratoren dürfen Ausschlüsse nicht anzeigen', // the same answer in another language
+    ]) {
+      const hidden = await check([sentence]);
+      assert.equal(hidden.hiddenByPolicy, true);
+      assert.equal(hidden.requiresAdmin, false);
+      assert.deepEqual(hidden.exclusions, []);
+    }
+
+    win.answer = null;
+    assert.equal((await getDefenderExclusions()).ok, false);
+
+    win.isAdmin = false;
+    const standardUser = await getDefenderExclusions();
+    win.isAdmin = true;
+    assert.equal(standardUser.requiresAdmin, true);
+    assert.equal(standardUser.hiddenByPolicy, false);
+  });
+
+  it('App Updates only says "no updates" when winget clearly did', async () => {
+    const NOTHING = 'No installed package found matching input criteria.';
+    const TABLE = [
+      'Name                 Id                      Version Available',
+      '--------------------------------------------------------------',
+    ];
+    win.isAdmin = false; // an administrator's winget is first looked up in a protected folder
+    const check = async (lines, exitCode = 0) => {
+      win.winget = {
+        ok: exitCode === 0,
+        exitCode,
+        stdout: ['   - ', '  ███████▒▒▒  1024 KB / 4.10 MB\r  ██████████  100%', '', ...lines].join('\r\n'),
+        stderr: exitCode === 0 ? '' : 'Command failed: winget upgrade --source winget',
+      };
+      const res = await scanWingetUpgrades();
+      assert.equal(res.wingetAvailable, true);
+      return res;
+    };
+    const isNone = async (...args) => {
+      const res = await check(...args);
+      assert.equal(res.ok, true, res.error);
+      assert.deepEqual(res.upgrades, []);
+    };
+    const isError = async (pattern, ...args) => {
+      const res = await check(...args);
+      assert.equal(res.ok, false);
+      assert.match(res.error, pattern);
+    };
+
+    await isNone([NOTHING]);
+    await isNone(['Es wurde kein installiertes Paket gefunden, das den Eingabekriterien entspricht.'], 0x8a150014);
+    await isNone([NOTHING, '3 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.']);
+
+    await isError(/no clear answer/, []);
+    // What winget answers without a connection.
+    await isError(/no clear answer.*Failed in attempting/, ['Failed in attempting to update the source: winget', NOTHING], 0x8a150014);
+    await isError(/no clear answer.*0x8a15000f/, ['0x8a15000f : Data required by the source is missing'], 0x8a15000f);
+    await isError(/no clear answer/, [NOTHING], 0x8a15000f);
+    await isError(/found updates/, ['Naam Iets', '--------------------', '7-Zip 7zip.7zip']);
+    await isError(/found updates/, [...TABLE, 'A very long app      Some.Very.Long.Package… 1.0     2.0', '1 upgrades available.']);
+
+    const mixed = await check([
+      ...TABLE,
+      'A very long app      Some.Very.Long.Package… 1.0     2.0',
+      '7-Zip                7zip.7zip               24.07   24.09',
+      '2 upgrades available.',
+    ]);
+    assert.deepEqual(mixed.upgrades.map(({ id }) => id), ['7zip.7zip']);
+    assert.equal(mixed.unreadableCount, 1);
+
+    win.isAdmin = true;
+    win.answer = { appsFolder: 'C:\\Program Files\\WindowsApps', installed: true, folder: 'C:\\Elsewhere' };
+    const notStarted = await scanWingetUpgrades();
+    assert.equal(notStarted.ok, false);
+    assert.match(notStarted.error, /^RigPulse could not start winget/);
+  });
+
+  it('Drivers names every faulty device, and says when Windows would not list them', async () => {
+    const check = async (problems) => {
+      win.answer = { drivers: [], problems };
+      return getDriverInventory();
+    };
+
+    const faulty = await check([
+      { deviceName: 'USB Camera', deviceId: 'USB\\VID_1&PID_2\\3', errorCode: 43, status: 'Error' },
+      { deviceName: null, deviceId: 'PCI\\VEN_1&DEV_2\\3', errorCode: 28, status: 'Error' },
+      { deviceName: 'Odd Device', deviceId: 'ROOT\\ODD\\0000', errorCode: 999, status: 'Error' },
+    ]);
+    assert.equal(faulty.summary.errors, 3);
+    assert.deepEqual(
+      faulty.problems.map(({ deviceName, meaning }) => [deviceName, meaning]),
+      [
+        ['USB Camera', 'It reported a fault, so Windows stopped it.'],
+        ['Unknown device', 'It has no driver.'],
+        ['Odd Device', 'Windows reports a problem with it.'],
+      ]
+    );
+    assert.ok(faulty.problems.every(({ nextStep }) => nextStep));
+
+    assert.equal((await check([])).summary.errors, 0);
+    const unknown = await check(null);
+    assert.equal(unknown.summary.errors, null);
+
+    const report = (drivers) => formatHealthReportMarkdown(sanitizeHealthReport({ drivers }));
+    assert.match(report(faulty), /USB device .* \(Code 43\): It reported a fault/); // the report hides given names
+    assert.match(report(unknown), /Errors: could not be checked/);
+  });
+
+  it('Virtualization counts as on while Windows itself is using it', () => {
+    const check = (virtualizationFirmwareEnabled, hypervisorPresent) =>
+      isVirtualizationEnabled({ virtualizationFirmwareEnabled, hypervisorPresent });
+    assert.equal(check(true, false), true);
+    assert.equal(check(false, true), true);
+    assert.equal(check(false, false), false);
+    assert.equal(check(false, null), null);
+    assert.equal(check(null, false), null);
+  });
+});
+
+describe('A broken Windows command is noticed', { skip: process.platform !== 'win32' }, () => {
+  // Reads this PC through the real PowerShell and changes nothing. The function gets called instead of the
+  // Windows command with the same name, and passes on everything it does not break.
+  const breakWhen = (command, module, parameters, condition) =>
+    `function ${command} { [CmdletBinding()] param(${parameters}) if (${condition}) { throw 'Access is denied.' } ${module}\\${command} @PSBoundParameters }`;
+  const withBroken = async (command, run) => {
+    win.brokenCommand = command;
+    try {
+      return await run();
+    } finally {
+      win.brokenCommand = null;
+    }
+  };
+  const breakEvents = (condition) =>
+    breakWhen('Get-WinEvent', 'Microsoft.PowerShell.Diagnostics', '[xml]$FilterXml, [int]$MaxEvents', condition);
+
+  it('Crash History', async () => {
+    const check = (condition) => withBroken(breakEvents(condition), () => getReliabilityDiagnostics({ days: 7 }));
+
+    // Nothing broken: an empty log is read as empty, not as unreadable.
+    assert.deepEqual((await check('$false')).unreadable, []);
+    assert.deepEqual((await check("$FilterXml.OuterXml -match 'Application Error'")).unreadable, ['app-crash']);
+    assert.equal((await check('$true')).ok, false);
+  });
+
+  it('Threat History', async () => {
+    // Load the module first, or Windows puts its own command back over this one.
+    const history = await withBroken(
+      "Import-Module Defender; function Get-MpThreatDetection { throw 'Access is denied.' }",
+      () => getDefenderThreatHistory()
+    );
+    assert.equal(history.historyReadable, false);
+  });
+
+  it('Device errors', async () => {
+    const check = (condition) =>
+      withBroken(
+        breakWhen('Get-CimInstance', 'CimCmdlets', '[Parameter(Position = 0)][string]$ClassName, [string]$Filter', condition),
+        () => getDriverInventory()
+      );
+    const inventory = await check('$false');
+    assert.equal(inventory.summary.errors, inventory.problems.length);
+    assert.equal((await check("$ClassName -eq 'Win32_PnPEntity'")).summary.errors, null);
+  });
+});

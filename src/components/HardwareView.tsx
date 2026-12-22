@@ -304,10 +304,18 @@ export function HardwareView() {
                   <div
                     className={cn(
                       'mt-1 whitespace-nowrap font-mono text-[13px] font-bold 2xl:text-sm',
-                      state.data.cpu.virtualizationEnabled ? 'text-emerald-400' : 'text-amber-400'
+                      state.data.cpu.virtualizationEnabled === null
+                        ? 'text-on-anchor'
+                        : state.data.cpu.virtualizationEnabled
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'
                     )}
                   >
-                    {state.data.cpu.virtualizationEnabled ? 'Enabled' : 'Disabled'}
+                    {state.data.cpu.virtualizationEnabled === null
+                      ? '—'
+                      : state.data.cpu.virtualizationEnabled
+                        ? 'Enabled'
+                        : 'Disabled'}
                   </div>
                 </div>
               </div>

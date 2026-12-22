@@ -136,7 +136,7 @@ function describeUnnamedDevice(bus, model) {
   return 'Device';
 }
 
-export function redactProblemDevice({ deviceName, deviceId, errorCode, status }) {
+export function redactProblemDevice({ deviceName, deviceId, errorCode, status, meaning, nextStep }) {
   const parts = String(deviceId || '').split('\\');
   const [bus, model = ''] = parts.map((part) => part.toUpperCase());
   const hasMakerName =
@@ -151,6 +151,8 @@ export function redactProblemDevice({ deviceName, deviceId, errorCode, status })
     deviceId: safeId,
     errorCode,
     status,
+    meaning,
+    nextStep,
   };
 }
 

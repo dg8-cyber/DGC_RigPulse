@@ -15,7 +15,9 @@ const FILETIME_TICKS_PER_MS = 10000n;
 const MIN_VALID_UNIX_MS = Date.UTC(2015, 0, 1);
 const MAX_FUTURE_DRIFT_MS = 365 * 24 * 60 * 60 * 1000;
 const UINT32_MAX_SENTINEL = 4294967295;
-const DEFENDER_ADMIN_SENTINEL_RE = /^n\/a:\s*must be an administrator/i;
+// Windows answers "N/A: Must be an administrator to view exclusions" to standard users, and "N/A:
+// Administrators are not allowed to view exclusions" when a policy hides the list from everyone.
+const DEFENDER_HIDDEN_LIST_RE = /^n\/a:/i;
 
 const EXCLUSION_TYPES = new Set(['path', 'extension', 'process', 'ip']);
 
@@ -1020,7 +1022,11 @@ export function normalizeDefenderExclusions(raw = {}, { isAdmin = false } = {}) 
     { type: 'ip', values: toArray(raw.ips) },
   ];
 
-  let blockedByAdmin = false;
+  // In other languages the sentence differs, but it is still the same single text in all four lists.
+  const sameTextEverywhere = buckets.every(
+    ({ values }) => values.length === 1 && values[0] === buckets[0].values[0]
+  );
+  let listHidden = false;
   const seen = new Set();
   const exclusions = [];
 
@@ -1029,8 +1035,8 @@ export function normalizeDefenderExclusions(raw = {}, { isAdmin = false } = {}) 
       if (typeof rawVal !== 'string') continue;
       const val = rawVal.trim();
       if (!val) continue;
-      if (DEFENDER_ADMIN_SENTINEL_RE.test(val)) {
-        blockedByAdmin = true;
+      if (sameTextEverywhere || DEFENDER_HIDDEN_LIST_RE.test(val)) {
+        listHidden = true;
         continue;
       }
       const dedupeKey = `${bucket.type}:${val.toLowerCase()}`;
@@ -1058,7 +1064,7 @@ export function normalizeDefenderExclusions(raw = {}, { isAdmin = false } = {}) 
       a.value.localeCompare(b.value)
   );
 
-  if (isAdmin && !blockedByAdmin && exclusions.length === 0 && Boolean(raw.accessDenied)) {
+  if (isAdmin && !listHidden && exclusions.length === 0 && Boolean(raw.accessDenied)) {
     return {
       ok: false,
       error:
@@ -1067,7 +1073,7 @@ export function normalizeDefenderExclusions(raw = {}, { isAdmin = false } = {}) 
     };
   }
 
-  const requiresAdmin = blockedByAdmin || (!isAdmin && exclusions.length === 0 && Boolean(raw.accessDenied));
+  const requiresAdmin = !isAdmin && (listHidden || (exclusions.length === 0 && Boolean(raw.accessDenied)));
   const highRiskCount = exclusions.filter((e) => e.risk === 'high').length;
   const reviewCount = exclusions.length - highRiskCount;
 
@@ -1076,6 +1082,8 @@ export function normalizeDefenderExclusions(raw = {}, { isAdmin = false } = {}) 
     scannedAt: new Date().toISOString(),
     isAdmin: Boolean(isAdmin),
     requiresAdmin,
+    hiddenByPolicy: Boolean(isAdmin) && listHidden,
+    realTimeEnabled: toBooleanOrNull(raw.realTimeProtectionEnabled),
     summary: {
       totalCount: exclusions.length,
       highRiskCount,
@@ -1471,10 +1479,14 @@ export async function getDefenderExclusions() {
 
   const script = `
     $ErrorActionPreference = 'Stop'
+    $realTime = $null
+    try { $realTime = (Get-MpComputerStatus).RealTimeProtectionEnabled } catch {}
     try {
       $pref = Get-MpPreference
+      if (-not $pref) { throw 'Windows Defender did not return its settings.' }
       [PSCustomObject]@{
         accessDenied = $false
+        realTimeProtectionEnabled = $realTime
         paths = @($pref.ExclusionPath | Where-Object { $_ })
         extensions = @($pref.ExclusionExtension | Where-Object { $_ })
         processes = @($pref.ExclusionProcess | Where-Object { $_ })
@@ -1493,13 +1505,13 @@ export async function getDefenderExclusions() {
   `;
 
   const res = await runPowerShellJson(script, { timeoutMs: 12000 });
-  if (!res.ok) {
+  if (!res.ok || !res.data) {
     return {
       ok: false,
       error: res.error || 'Could not read Windows Defender exclusions.',
     };
   }
-  return normalizeDefenderExclusions(res.data || {}, { isAdmin: true });
+  return normalizeDefenderExclusions(res.data, { isAdmin: true });
 }
 
 const EXCLUSION_PARAM_MAP = {
@@ -1955,15 +1967,71 @@ const THREAT_SEVERITY_MAP = {
   5: { level: 'severe', label: 'Severe' },
 };
 
-const THREAT_ACTION_MAP = {
-  1: { outcome: 'cleaned', label: 'Cleaned' },
-  2: { outcome: 'quarantined', label: 'Quarantined' },
-  3: { outcome: 'removed', label: 'Removed' },
-  6: { outcome: 'allowed', label: 'Allowed' },
-  8: { outcome: 'custom', label: 'User Action' },
-  9: { outcome: 'clean', label: 'No Action Needed' },
-  10: { outcome: 'blocked', label: 'Blocked' },
+// Only the "handled" outcome may be shown as safe. The note says what the others mean for this PC.
+const THREAT_RESULTS = {
+  cleaned: { outcome: 'handled', label: 'Cleaned', note: null },
+  quarantined: { outcome: 'handled', label: 'Quarantined', note: null },
+  removed: { outcome: 'handled', label: 'Removed', note: null },
+  blocked: { outcome: 'handled', label: 'Blocked', note: null },
+  attention: {
+    outcome: 'attention',
+    label: 'Needs Attention',
+    note: 'Windows Defender has not finished dealing with this. Refresh in a minute, and if this stays, open Windows Security to see what it recommends.',
+  },
+  allowed: {
+    outcome: 'allowed',
+    label: 'Allowed',
+    note: 'This was allowed to stay, so Windows Defender does not block it. Only keep it if you trust it.',
+  },
+  restored: {
+    outcome: 'allowed',
+    label: 'Restored',
+    note: 'This was taken back out of quarantine, so it may be on this PC again. Only keep it if you trust it.',
+  },
+  ignored: {
+    outcome: 'ignored',
+    label: 'No Action Taken',
+    note: 'Windows Defender found this but did nothing about it, so it may still be on this PC.',
+  },
+  unknown: {
+    outcome: 'unknown',
+    label: 'Result Unknown',
+    note: 'Windows did not say what happened to this. Look it up in Protection History.',
+  },
 };
+
+// ThreatStatusID is what became of the threat. 7 is not in Microsoft's list, but it is what Windows records
+// after a file is restored from quarantine. 100 and higher are actions that failed.
+const THREAT_STATUS_RESULTS = {
+  2: 'cleaned',
+  3: 'quarantined',
+  4: 'removed',
+  5: 'allowed',
+  6: 'blocked',
+  7: 'restored',
+};
+
+// CleaningActionID is what Windows Defender tried to do. It only decides when there is no status.
+const THREAT_ACTION_RESULTS = {
+  1: 'cleaned',
+  2: 'quarantined',
+  3: 'removed',
+  6: 'allowed',
+  9: 'ignored',
+  10: 'blocked',
+};
+
+function resolveThreatResult({ statusId, actionId, actionSuccess, isActive }) {
+  let key;
+  if (statusId === 0) key = THREAT_ACTION_RESULTS[actionId] || 'unknown';
+  else if (statusId === 1) key = actionId === 9 ? 'ignored' : 'attention';
+  else if (statusId >= 100) key = 'attention';
+  else key = THREAT_STATUS_RESULTS[statusId] || 'unknown';
+
+  const result = THREAT_RESULTS[key];
+  const actionFailed = !actionSuccess && actionId !== 9 && actionId !== 6;
+  return result.outcome !== 'allowed' && (isActive || actionFailed) ? THREAT_RESULTS.attention : result;
+}
 
 function cleanThreatResource(rawRes) {
   if (typeof rawRes !== 'string') return null;
@@ -2021,11 +2089,14 @@ export function normalizeThreatHistory(raw = {}) {
     seenIds.add(id);
 
     const sevId = Number(d.severityId) || catalog?.severityId || 0;
-    const sevInfo = THREAT_SEVERITY_MAP[sevId] || { level: 'unknown', label: 'Info' };
-    const actionId = Number(d.cleaningActionId) || 0;
-    const actionInfo = THREAT_ACTION_MAP[actionId] || { outcome: 'handled', label: 'Handled' };
+    const sevInfo = THREAT_SEVERITY_MAP[sevId] || { level: 'unknown', label: 'Severity Unknown' };
     const actionSuccess = d.actionSuccess !== false;
-    const isActive = Boolean(catalog?.isActive) || (!actionSuccess && actionId !== 9 && actionId !== 6);
+    const result = resolveThreatResult({
+      statusId: Number(d.statusId) || 0,
+      actionId: Number(d.cleaningActionId) || 0,
+      actionSuccess,
+      isActive: Boolean(catalog?.isActive),
+    });
 
     const resources = toArray(d.resources)
       .map(cleanThreatResource)
@@ -2049,9 +2120,11 @@ export function normalizeThreatHistory(raw = {}) {
       threatName,
       severity: sevInfo.level,
       severityLabel: sevInfo.label,
-      actionLabel: isActive ? 'Needs Attention' : actionInfo.label,
+      outcome: result.outcome,
+      actionLabel: result.label,
+      actionNote: result.note,
       actionSuccess,
-      isActive,
+      isActive: result.outcome === 'attention',
       detectedAt,
       remediatedAt,
       processName,
@@ -2059,20 +2132,24 @@ export function normalizeThreatHistory(raw = {}) {
     });
   }
 
+  // Anything that may still be on this PC comes first, so the cap below never hides it behind handled items.
+  const outcomeOrder = { attention: 0, allowed: 1, ignored: 1, unknown: 1, handled: 2 };
   detections.sort((a, b) => {
-    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    if (outcomeOrder[a.outcome] !== outcomeOrder[b.outcome]) {
+      return outcomeOrder[a.outcome] - outcomeOrder[b.outcome];
+    }
     const aMs = a.detectedAt ? Date.parse(a.detectedAt) : 0;
     const bMs = b.detectedAt ? Date.parse(b.detectedAt) : 0;
     return bMs - aMs;
   });
 
-  const activeCount = detections.filter((d) => d.isActive).length;
-  const blockedOrRemovedCount = detections.length - activeCount;
+  const countOf = (outcome) => detections.filter((d) => d.outcome === outcome).length;
 
   return {
     ok: true,
     scannedAt: new Date().toISOString(),
     defenderAvailable,
+    historyReadable: raw.historyReadable !== false,
     status: {
       antivirusEnabled: toBooleanOrNull(status.antivirusEnabled),
       realTimeEnabled: toBooleanOrNull(status.realTimeProtectionEnabled),
@@ -2089,8 +2166,11 @@ export function normalizeThreatHistory(raw = {}) {
     },
     summary: {
       totalDetections: detections.length,
-      activeCount,
-      blockedOrRemovedCount,
+      activeCount: countOf('attention'),
+      allowedCount: countOf('allowed'),
+      ignoredCount: countOf('ignored'),
+      unknownCount: countOf('unknown'),
+      handledCount: countOf('handled'),
     },
     detections: detections.slice(0, 40),
   };
@@ -2151,8 +2231,9 @@ export async function getDefenderThreatHistory() {
     } catch {}
 
     $dets = @()
+    $historyReadable = $false
     try {
-      $rawDets = @(Get-MpThreatDetection -ErrorAction Stop | Sort-Object InitialDetectionTime -Descending | Select-Object -First 40)
+      $rawDets = @(Get-MpThreatDetection -ErrorAction Stop | Sort-Object InitialDetectionTime -Descending | Select-Object -First 200)
       foreach ($d in $rawDets) {
         $resList = @()
         foreach ($r in @($d.Resources | Select-Object -First 3)) {
@@ -2165,6 +2246,7 @@ export async function getDefenderThreatHistory() {
         $dets += [PSCustomObject]@{
           detectionId = if ($d.DetectionID) { [string]$d.DetectionID } else { $null }
           threatId = if ($null -ne $d.ThreatID) { [string]$d.ThreatID } else { $null }
+          statusId = if ($null -ne $d.ThreatStatusID) { [int]$d.ThreatStatusID } else { 0 }
           cleaningActionId = if ($null -ne $d.CleaningActionID) { [int]$d.CleaningActionID } else { 0 }
           actionSuccess = [bool]$d.ActionSuccess
           processName = if ($d.ProcessName) { [string]$d.ProcessName } else { $null }
@@ -2174,10 +2256,12 @@ export async function getDefenderThreatHistory() {
           resources = $resList
         }
       }
+      $historyReadable = $true
     } catch {}
 
     [PSCustomObject]@{
       defenderAvailable = $available
+      historyReadable = $historyReadable
       status = $st
       threats = $threats
       detections = $dets

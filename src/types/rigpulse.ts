@@ -449,13 +449,16 @@ export interface ReliabilitySnapshot {
   ok: true;
   scannedAt: string;
   days: number;
+  /** Event categories whose Windows log could not be read. Their counts are not a real zero. */
+  unreadable: ReliabilityCategory[];
+  minidumpsReadable: boolean;
   summary: {
     totalEvents: number;
     bsodPowerCount: number;
     appCrashCount: number;
     driverHardwareCount: number;
     minidumpCount: number;
-    status: 'stable' | 'attention' | 'critical';
+    status: 'stable' | 'attention' | 'critical' | 'unknown';
     verdict: string;
     topCrashingApps: Array<{ name: string; count: number }>;
   };
@@ -607,13 +610,16 @@ export interface DriverInventoryResult {
     healthy: number;
     aging: number;
     unsigned: number;
-    errors: number;
+    /** Null when Windows would not say which devices have errors. */
+    errors: number | null;
   };
   problems: Array<{
     deviceName: string;
     deviceId: string;
     errorCode: number;
     status: string;
+    meaning: string;
+    nextStep: string;
   }>;
   drivers: DriverEntry[];
   vendorLinks: VendorLink[];
@@ -707,7 +713,8 @@ export interface HardwareInventory {
     maxClockMhz: number;
     l2CacheKb: number | null;
     l3CacheKb: number | null;
-    virtualizationEnabled: boolean;
+    /** Null when Windows did not say. */
+    virtualizationEnabled: boolean | null;
   };
   motherboard: {
     manufacturer?: string;
@@ -875,6 +882,10 @@ export interface DefenderExclusionsSnapshot {
   scannedAt: string;
   isAdmin: boolean;
   requiresAdmin: boolean;
+  /** A Windows policy hides the list even from administrators. */
+  hiddenByPolicy: boolean;
+  /** Null when RigPulse could not check whether real-time protection is on. */
+  realTimeEnabled: boolean | null;
   summary: {
     totalCount: number;
     highRiskCount: number;
@@ -942,7 +953,10 @@ export interface DefenderThreatDetectionItem {
   threatName: string;
   severity: 'low' | 'moderate' | 'high' | 'severe' | 'unknown';
   severityLabel: string;
+  /** Only "handled" means the threat is gone or blocked. */
+  outcome: 'attention' | 'allowed' | 'ignored' | 'unknown' | 'handled';
   actionLabel: string;
+  actionNote: string | null;
   actionSuccess: boolean;
   isActive: boolean;
   detectedAt: string | null;
@@ -955,6 +969,8 @@ export interface DefenderThreatHistorySnapshot {
   ok: true;
   scannedAt: string;
   defenderAvailable: boolean;
+  /** False when Windows would not hand over its threat history. An empty list then means nothing. */
+  historyReadable: boolean;
   status: {
     antivirusEnabled: boolean | null;
     realTimeEnabled: boolean | null;
@@ -969,7 +985,10 @@ export interface DefenderThreatHistorySnapshot {
   summary: {
     totalDetections: number;
     activeCount: number;
-    blockedOrRemovedCount: number;
+    allowedCount: number;
+    ignoredCount: number;
+    unknownCount: number;
+    handledCount: number;
   };
   detections: DefenderThreatDetectionItem[];
 }

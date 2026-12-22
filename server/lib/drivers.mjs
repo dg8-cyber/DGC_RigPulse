@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { checkIsAdminStrict, runExe, runPowerShellJson, windowsProgram } from './ps.mjs';
 import { getPersonalFeaturesBlock } from './account-context.mjs';
+import { describeDeviceProblem } from './device-problems.mjs';
 import {
   appendAuditEntry,
   assertNotReparsePoint,
@@ -102,15 +103,18 @@ export async function getDriverInventory() {
         }
       })
 
-    $problems = @(Get-CimInstance Win32_PnPEntity -Filter "ConfigManagerErrorCode != 0" -ErrorAction SilentlyContinue |
-      ForEach-Object {
-        [PSCustomObject]@{
-          deviceName = $_.Name
-          deviceId = $_.PNPDeviceID
-          errorCode = [int]$_.ConfigManagerErrorCode
-          status = $_.Status
-        }
-      })
+    $problems = $null
+    try {
+      $problems = @(Get-CimInstance Win32_PnPEntity -Filter "ConfigManagerErrorCode != 0" -ErrorAction Stop |
+        ForEach-Object {
+          [PSCustomObject]@{
+            deviceName = $_.Name
+            deviceId = $_.PNPDeviceID
+            errorCode = [int]$_.ConfigManagerErrorCode
+            status = $_.Status
+          }
+        })
+    } catch {}
 
     [PSCustomObject]@{
       drivers = $signed
@@ -128,11 +132,11 @@ export async function getDriverInventory() {
     : res.data.drivers
       ? [res.data.drivers]
       : [];
-  const problems = Array.isArray(res.data.problems)
-    ? res.data.problems
-    : res.data.problems
-      ? [res.data.problems]
-      : [];
+  const problems = [].concat(res.data.problems ?? []).map((p) => ({
+    ...p,
+    deviceName: String(p.deviceName || '').trim() || 'Unknown device',
+    ...describeDeviceProblem(p.errorCode),
+  }));
   const problemById = new Map(
     problems
       .filter((p) => p?.deviceId)
@@ -212,7 +216,8 @@ export async function getDriverInventory() {
     healthy: enriched.filter((d) => d.health === 'healthy').length,
     aging: enriched.filter((d) => d.health === 'aging').length,
     unsigned: enriched.filter((d) => d.health === 'unsigned').length,
-    errors: Math.max(enriched.filter((d) => d.health === 'error').length, problems.length),
+    // Null when Windows would not say which devices have errors. That is not the same as none.
+    errors: res.data.problems ? problems.length : null,
   };
 
   return {
@@ -458,18 +463,27 @@ function inferSrcColFromLastCol(header, multiSpaceCols, rawLines, sepIdx, availC
  * Parses `winget upgrade` fixed-width table output cleanly across Windows locales.
  */
 export function parseWingetUpgradeOutput(stdout) {
+  return readWingetUpgradeTable(stdout).items;
+}
+
+/**
+ * winget only prints a table when there are updates, so a table without readable rows is never "no updates".
+ */
+function readWingetUpgradeTable(stdout) {
   const rawLines = String(stdout || '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
     .map((l) => l.trimEnd());
 
+  const items = [];
+  let unreadableCount = 0;
   const sepIdx = rawLines.findIndex((l) => /^-{10,}$/.test(l.trim()));
-  if (sepIdx <= 0) return [];
+  if (sepIdx < 0) return { hasTable: false, items, unreadableCount };
 
   let headerIdx = sepIdx - 1;
   while (headerIdx >= 0 && !rawLines[headerIdx].trim()) headerIdx -= 1;
-  if (headerIdx < 0) return [];
+  if (headerIdx < 0) return { hasTable: true, items, unreadableCount };
   const header = rawLines[headerIdx];
 
   const namePos = findWordBoundaryPos(header, 'Name', 0);
@@ -499,7 +513,7 @@ export function parseWingetUpgradeOutput(stdout) {
       /\bVersion\b/.test(header) &&
       /\bAvailable\b/.test(header)
     ) {
-      return [];
+      return { hasTable: true, items, unreadableCount };
     }
     const multiSpaceCols = [...header.matchAll(/\S+(?: \S+)*/g)];
     if (multiSpaceCols.length === 5) {
@@ -558,10 +572,11 @@ export function parseWingetUpgradeOutput(stdout) {
     }
   }
 
-  if (idCol <= 0 || verCol <= idCol || availCol <= verCol) return [];
+  if (idCol <= 0 || verCol <= idCol || availCol <= verCol) {
+    return { hasTable: true, items, unreadableCount };
+  }
 
   const headerTrimmed = header.trim();
-  const items = [];
   for (let i = sepIdx + 1; i < rawLines.length; i += 1) {
     const line = rawLines[i];
     const trimmed = line.trim();
@@ -596,7 +611,11 @@ export function parseWingetUpgradeOutput(stdout) {
         : sliceByDisplayWidth(line, availCol).trim();
     const source = srcCol > availCol ? sliceByDisplayWidth(line, srcCol).trim() : 'winget';
 
-    if (!id || !availableVersion || !WINGET_ID_REGEX.test(id)) continue;
+    // winget cuts long IDs short with "…", and those can't be used to update the app.
+    if (!id || !availableVersion || !WINGET_ID_REGEX.test(id)) {
+      unreadableCount += 1;
+      continue;
+    }
 
     const lowerId = id.toLowerCase();
     const lowerName = name.toLowerCase();
@@ -632,7 +651,48 @@ export function parseWingetUpgradeOutput(stdout) {
     });
   }
 
-  return items;
+  return { hasTable: true, items, unreadableCount };
+}
+
+// How winget exits when it could check: normally, "nothing installed that it knows", and "nothing newer".
+const WINGET_CHECKED_CODES = new Set([0, 0x8a150014, 0x8a15002b]);
+const WINGET_PROGRESS_RE =
+  /^[\s\\|/\-\u2580-\u259f]*(?:[\d.,]+\s*(?:%|[KMGT]?B)(?:\s*\/\s*[\d.,]+\s*[KMGT]?B)?)?$/i;
+
+/**
+ * Turns winget's answer into a list of updates, or into an error when it is not clear what the answer was.
+ * Without a connection winget can end with the same code and sentence as when it finds nothing, and only
+ * warns about it first. So "no updates" takes exactly one sentence, in any language, and no table.
+ */
+export function readWingetUpgradeAnswer(res) {
+  if (res.notStarted) return { ok: false, error: res.stderr };
+  const { hasTable, items, unreadableCount } = readWingetUpgradeTable(res.stdout);
+  const upgrades = items.filter((item) => !item.source || item.source.toLowerCase() === 'winget');
+  if (upgrades.length > 0) {
+    return { ok: true, upgrades, unreadableCount: unreadableCount + items.length - upgrades.length };
+  }
+  if (hasTable) {
+    return {
+      ok: false,
+      error:
+        'Winget, the Microsoft app updater, found updates, but RigPulse could not read its list. To see them, open PowerShell from the Start menu and type "winget upgrade".',
+    };
+  }
+
+  // Lines with a number only count the apps winget skipped, unless the number is an error code.
+  const sentences = String(res.stdout || '')
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter((line) => !WINGET_PROGRESS_RE.test(line))
+    .filter((line) => !/\d/.test(line) || /0x[0-9a-f]{8}/i.test(line));
+  if (sentences.length === 1 && WINGET_CHECKED_CODES.has(Number(res.exitCode) >>> 0)) {
+    return { ok: true, upgrades: [], unreadableCount: 0 };
+  }
+  const said = sentences.map((line) => `"${line}"`).join(' ').slice(0, 300);
+  return {
+    ok: false,
+    error: `Winget, the Microsoft app updater, gave no clear answer, so RigPulse can't say whether your apps are up to date. Check your internet connection and try again.${said ? ` Winget said: ${said}` : ''}`,
+  };
 }
 
 /**
@@ -682,30 +742,11 @@ export async function scanWingetUpgrades() {
     };
   }
 
-  // winget returns non-zero in some cases even with valid output or "no update found"
-  const items = parseWingetUpgradeOutput(res.stdout).filter(
-    (item) => !item.source || item.source.toLowerCase() === 'winget'
-  );
-  const unsignedCode = Number.isFinite(Number(res.exitCode)) ? Number(res.exitCode) >>> 0 : 0;
-  const isNoUpdates =
-    unsignedCode === 0x8a15002b ||
-    /no (?:installed package|applicable update|available upgrade) found/i.test(errText);
-  if (!res.ok && items.length === 0 && !isNoUpdates) {
-    return {
-      ok: false,
-      wingetAvailable: true,
-      error: [res.stderr, res.stdout].filter(Boolean).join('\n').trim() || 'winget upgrade scan failed.',
-      upgrades: [],
-      runningJob: getActiveWingetJob(),
-    };
-  }
-
   return {
-    ok: true,
     wingetAvailable: true,
     scannedAt: new Date().toISOString(),
-    upgrades: items,
     runningJob: getActiveWingetJob(),
+    ...readWingetUpgradeAnswer(res),
   };
 }
 

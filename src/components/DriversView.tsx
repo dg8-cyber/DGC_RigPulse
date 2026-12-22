@@ -76,7 +76,12 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
     | { status: 'loading' }
     | { status: 'unavailable'; installUrl: string }
     | { status: 'error'; error: string }
-    | { status: 'ready'; upgrades: WingetUpgradeItem[]; scannedAt: string }
+    | {
+        status: 'ready';
+        upgrades: WingetUpgradeItem[];
+        unreadableCount: number;
+        scannedAt: string;
+      }
   >({ status: 'idle' });
 
   const [upgradingId, setUpgradingId] = useState<string | null>(null);
@@ -238,6 +243,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         wingetAvailable?: boolean;
         installUrl?: string;
         upgrades: WingetUpgradeItem[];
+        unreadableCount: number;
         scannedAt: string;
         runningJob?: { action: string; packageId: string; startedAt: string } | null;
       }>('/api/drivers/winget', controller.signal);
@@ -253,7 +259,12 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
         });
         return;
       }
-      setWingetState({ status: 'ready', upgrades: res.upgrades, scannedAt: res.scannedAt });
+      setWingetState({
+        status: 'ready',
+        upgrades: res.upgrades,
+        unreadableCount: res.unreadableCount,
+        scannedAt: res.scannedAt,
+      });
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
       setWingetState({
@@ -491,10 +502,10 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
               <div
                 className={cn(
                   'mt-1.5 font-display text-2xl font-bold numeric-kpi',
-                  invState.data.summary.errors > 0 ? 'text-coral-accent' : 'text-ink-muted'
+                  invState.data.summary.errors ? 'text-coral-accent' : 'text-ink-muted'
                 )}
               >
-                {invState.data.summary.errors}
+                {invState.data.summary.errors ?? '—'}
               </div>
             </div>
           </div>
@@ -613,6 +624,37 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       </div>
 
       {/* Sub-Tab Content */}
+      {subTab === 'inventory' && invState.status === 'ready' && invState.data.summary.errors !== 0 && (
+        <section className="surface-card-crafted rounded-[20px] p-5">
+          <h2 className="font-display text-sm font-bold text-ink">
+            {invState.data.summary.errors === null
+              ? 'Could Not Check for Device Errors'
+              : `Devices With Errors (${invState.data.summary.errors})`}
+          </h2>
+          <p className="mt-1 text-xs text-ink-secondary">
+            {invState.data.summary.errors === null
+              ? "Windows did not say which devices have errors, so some may be missing here. Refresh to try again."
+              : 'To open one, right-click the Start button and choose Device Manager.'}
+          </p>
+          {invState.data.problems.map((p) => (
+            <div key={p.deviceId} className="mt-3 border-t border-border pt-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-display text-sm font-semibold text-ink">{p.deviceName}</span>
+                <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white">
+                  Code {p.errorCode}
+                </span>
+                {p.deviceName === 'Unknown device' && (
+                  <span className="font-mono text-[11px] break-all text-ink-muted">{p.deviceId}</span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-ink-secondary">
+                {p.meaning} {p.nextStep}
+              </p>
+            </div>
+          ))}
+        </section>
+      )}
+
       {subTab === 'inventory' && (
         <section className="surface-card-crafted overflow-hidden rounded-[20px]">
           {invState.status === 'loading' ? (
@@ -897,7 +939,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             </div>
           ) : wingetState.status === 'error' ? (
             <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
-              <p className="text-sm font-medium text-coral-accent">{wingetState.error}</p>
+              <p className="max-w-xl text-sm font-medium text-coral-accent">{wingetState.error}</p>
               <button
                 type="button"
                 onClick={() => void handleScanWinget()}
@@ -910,11 +952,11 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
           ) : wingetState.upgrades.length === 0 ? (
             <div className="flex flex-col items-center gap-2.5 py-10 text-center">
               <CheckCircle2 size={28} className="text-emerald-strong dark:text-emerald-accent" />
-              <div className="font-display text-base font-bold text-ink">
-                {personalOffReason
-                  ? 'Apps Installed for Everyone Are Up to Date'
-                  : 'All Apps Are Up to Date'}
-              </div>
+              <div className="font-display text-base font-bold text-ink">No App Updates Found</div>
+              <p className="max-w-md text-xs text-ink-secondary">
+                This covers the apps in Microsoft&apos;s catalog (winget). Other apps have to be
+                updated from inside the app or on its website.
+              </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5 text-[11px] text-ink-muted">
                 <span>Checked {formatRelativeDate(wingetState.scannedAt)}</span>
                 <button
@@ -950,6 +992,15 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                   Check again
                 </button>
               </div>
+
+              {wingetState.unreadableCount > 0 && (
+                <p className="text-xs font-medium text-amber-strong dark:text-amber-accent">
+                  {wingetState.unreadableCount} more update
+                  {wingetState.unreadableCount === 1 ? ' is' : 's are'} available, but RigPulse could not
+                  read the details. To see them, open PowerShell from the Start menu and type
+                  &quot;winget upgrade&quot;.
+                </p>
+              )}
 
               <div className="divide-y divide-border">
                 {wingetState.upgrades.map((pkg, idx) => {

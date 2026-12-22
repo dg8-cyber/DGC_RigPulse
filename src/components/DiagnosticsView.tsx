@@ -94,10 +94,10 @@ const NETWORK_ACTION_COPY: Record<
     buttonLabel: 'Flush Cache',
   },
   'reset-winsock': {
-    title: 'Reset Network Settings',
+    title: 'Reset App Connections (Winsock)',
     description:
-      'Restores Windows network settings to default to fix broken VPNs, proxies, or stubborn connection errors (restart required).',
-    buttonLabel: 'Reset Network',
+      'Resets the part of Windows that apps use to go online. It removes add-ons that VPNs, antivirus and other programs put there, so some of those may need to be installed again. Your Wi-Fi, IP, DNS, VPN and proxy settings stay as they are. This cannot be undone.',
+    buttonLabel: 'Reset Winsock',
   },
 };
 
@@ -517,7 +517,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
         kind: 'ok',
         text:
           `${friendlyTitle} completed.` +
-          (res.rebootRequired ? ' Restart Windows to finish the network reset.' : ''),
+          (res.rebootRequired ? ' Restart Windows to finish the reset.' : ''),
       });
       await loadAll();
     } catch (err) {
@@ -648,6 +648,27 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
     });
   }, [reliability?.events, reliabilityFilter, reliabilityQuery]);
 
+  const isUnreadable = (filter: ReliabilityFilter) =>
+    !reliability ||
+    (filter === 'all'
+      ? reliability.unreadable.length > 0
+      : reliability.unreadable.includes(filter));
+  // A log that could not be read shows "—" or "3+", never a count that looks complete.
+  const formatEventCount = (filter: ReliabilityFilter, count = 0) =>
+    isUnreadable(filter) ? (count > 0 ? `${count}+` : '—') : count;
+  const reliabilityEmptyState =
+    reliability && isUnreadable(reliabilityFilter) && !reliabilityQuery.trim()
+      ? { title: 'Could Not Read Every Crash Log', text: reliability.summary.verdict }
+      : reliability?.summary.status === 'stable'
+        ? {
+            title: 'No Crashes Recorded',
+            text: `Zero blue screens, sudden shutdowns, app crashes, or graphics/drive errors recorded in the last ${reliability.days} day${reliability.days === 1 ? '' : 's'}.`,
+          }
+        : {
+            title: 'No Matching Events',
+            text: 'Try clearing the search box or switching to All Events.',
+          };
+
   const readOnlyActions = (integrity?.actions ?? []).filter((a) => a.mode === 'read-only');
   const repairActions = (integrity?.actions ?? []).filter((a) => a.mode === 'repair');
   const primaryAdapter =
@@ -774,7 +795,10 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
           )}
         >
           <AlertOctagon size={14} />
-          Crash History{reliability ? ` (${reliability.summary.totalEvents})` : ''}
+          Crash History
+          {reliability && reliability.summary.status !== 'unknown'
+            ? ` (${formatEventCount('all', reliability.summary.totalEvents)})`
+            : ''}
         </button>
       </div>
 
@@ -1468,11 +1492,11 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </div>
             </div>
 
-            {/* Safe Network Maintenance (above) + Collapsible Advanced Network Details */}
+            {/* Network Repairs (above) + Collapsible Advanced Network Details */}
             <div className="flex flex-col gap-4 lg:col-span-5">
               <div className="surface-card-crafted rounded-[20px] p-5">
                 <h2 className="font-display text-base font-bold text-ink">
-                  Safe Network Maintenance
+                  Network Repairs
                 </h2>
                 <p className="mt-1 text-xs text-ink-secondary">
                   Built-in Windows network repairs. All runs are recorded in Safety &amp; Updates.
@@ -1979,23 +2003,27 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                       'rounded-md px-2 py-0.5 text-[10.5px] font-semibold',
                       reliability.summary.status === 'stable'
                         ? 'bg-emerald-strong text-white dark:bg-emerald-accent dark:text-anchor'
-                        : reliability.summary.status === 'attention'
-                          ? 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
-                          : 'bg-coral-accent text-white'
+                        : reliability.summary.status === 'critical'
+                          ? 'bg-coral-accent text-white'
+                          : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'
                     )}
                   >
                     {reliability.summary.status === 'stable'
                       ? 'Stable'
-                      : reliability.summary.status === 'attention'
-                        ? 'Attention'
-                        : 'Critical'}
+                      : reliability.summary.status === 'critical'
+                        ? 'Critical'
+                        : reliability.summary.status === 'attention'
+                          ? 'Attention'
+                          : 'Could Not Check'}
                   </span>
                 )}
               </div>
               <div className="mt-2 text-xs leading-relaxed text-ink-secondary">
                 {reliabilityLoading && !reliability
                   ? 'Checking recent Windows logs...'
-                  : reliability?.summary.verdict || 'Ready to check Windows crash history.'}
+                  : reliabilityError && !reliability
+                    ? 'Could not check. See below.'
+                    : reliability?.summary.verdict || 'Ready to check Windows crash history.'}
               </div>
             </div>
 
@@ -2005,7 +2033,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
-                  {reliability ? reliability.summary.bsodPowerCount : '—'}
+                  {formatEventCount('bsod-power', reliability?.summary.bsodPowerCount)}
                 </span>
                 {reliability && reliability.summary.minidumpCount > 0 && (
                   <span className="rounded-md bg-coral-accent px-2 py-0.5 text-[10.5px] font-semibold text-white numeric-table">
@@ -2020,7 +2048,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               <div className="text-xs font-medium text-ink-muted">App Crashes &amp; Freezes</div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
-                  {reliability ? reliability.summary.appCrashCount : '—'}
+                  {formatEventCount('app-crash', reliability?.summary.appCrashCount)}
                 </span>
                 {reliability && reliability.summary.topCrashingApps[0] && (
                   <span
@@ -2040,7 +2068,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="font-display text-2xl font-bold text-ink numeric-kpi">
-                  {reliability ? reliability.summary.driverHardwareCount : '—'}
+                  {formatEventCount('driver-hw', reliability?.summary.driverHardwareCount)}
                 </span>
                 <span
                   className={cn(
@@ -2086,6 +2114,14 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               </div>
             )}
           </div>
+
+          {reliability && !reliability.minidumpsReadable && (
+            <p className="-mt-3 px-1 text-[11px] text-ink-muted">
+              RigPulse could not open the Windows crash report folder (C:\Windows\Minidump), so crash
+              report files are not counted here.
+              {!isAdmin && ' Run RigPulse as Administrator to include them.'}
+            </p>
+          )}
 
           {/* Crash Report Files Alert Strip (only shown when dumps exist) */}
           {reliability && reliability.minidumps.length > 0 && (
@@ -2154,7 +2190,7 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
                                 : 'bg-elevated text-ink-muted'
                         )}
                       >
-                        {pill.count}
+                        {formatEventCount(pill.id, pill.count)}
                       </span>
                     </button>
                   );
@@ -2233,15 +2269,9 @@ export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
               ) : filteredReliabilityEvents.length === 0 ? (
                 <div className="p-10 text-center">
                   <div className="font-display text-sm font-bold text-ink">
-                    {reliability && reliability.summary.totalEvents === 0
-                      ? 'No Crashes Recorded'
-                      : 'No Matching Events'}
+                    {reliabilityEmptyState.title}
                   </div>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    {reliability && reliability.summary.totalEvents === 0
-                      ? `Zero blue screens, sudden shutdowns, app crashes, or graphics/drive errors recorded in the last ${reliability.days} day${reliability.days === 1 ? '' : 's'}.`
-                      : 'Try clearing the search box or switching to All Events.'}
-                  </p>
+                  <p className="mt-1 text-xs text-ink-muted">{reliabilityEmptyState.text}</p>
                 </div>
               ) : (
                 filteredReliabilityEvents.map((ev) => {
