@@ -15,6 +15,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const TEMP_MIN_AGE_MS = HOUR_MS;
 // Downloads and installs can take days, and Windows still needs the files until then.
 const UPDATE_CACHE_MIN_AGE_MS = 7 * 24 * HOUR_MS;
+// A busy PC can need many seconds for this, and without an answer the files can't be cleaned.
+const UPDATE_CHECK_TIMEOUT_MS = 30_000;
 const FS_CONCURRENCY = 32;
 
 export function stripWindowsExtendedPrefix(p) {
@@ -706,7 +708,7 @@ function describeUpdateCacheBlock({ installing, restartPending }) {
 async function getBlockedReason(target) {
   if (target.id !== 'wu-cache') return null;
   const [pendingReboot, installer] = await Promise.all([
-    checkPendingReboot(),
+    checkPendingReboot({ timeoutMs: UPDATE_CHECK_TIMEOUT_MS }),
     runPowerShellJson(
       `
       $ErrorActionPreference = 'Stop'
@@ -718,7 +720,7 @@ async function getBlockedReason(target) {
       }
       [PSCustomObject]@{ installing = $installing } | ConvertTo-Json -Compress
       `,
-      { timeoutMs: 15000 }
+      { timeoutMs: UPDATE_CHECK_TIMEOUT_MS }
     ),
   ]);
   return describeUpdateCacheBlock({

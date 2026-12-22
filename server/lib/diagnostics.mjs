@@ -476,7 +476,7 @@ export function normalizePendingReboot(result) {
   };
 }
 
-export async function checkPendingReboot() {
+export async function checkPendingReboot({ timeoutMs = 8000 } = {}) {
   const script = `
     $cbs = Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending'
     $wu = Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired'
@@ -492,7 +492,7 @@ export async function checkPendingReboot() {
       pendingFileRenames = [bool]$pfr
     } | ConvertTo-Json -Compress
   `;
-  return normalizePendingReboot(await runPowerShellJson(script, { timeoutMs: 8000 }));
+  return normalizePendingReboot(await runPowerShellJson(script, { timeoutMs }));
 }
 
 export async function getIntegrityOverview() {

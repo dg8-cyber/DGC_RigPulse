@@ -1,8 +1,28 @@
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+
+// The last test makes a whole report, but only looks at the saved history. So nothing is asked of
+// Windows here, which would take 15 seconds and slow down the tests that do need an answer.
+registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith('/server/lib/ps.mjs')) return nextLoad(url, context);
+    return {
+      format: 'module',
+      shortCircuit: true,
+      source: `
+        export * from '${url}?real';
+        const noAnswer = async () => ({ ok: false, data: null, stdout: '', stderr: '', error: 'No answer.' });
+        export { noAnswer as runExe, noAnswer as runPowerShell, noAnswer as runPowerShellJson };
+        export const checkIsAdmin = async () => false;
+        export const checkIsAdminStrict = checkIsAdmin;
+      `,
+    };
+  },
+});
 
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-privacy-'));
 process.env.DGC_RIGPULSE_DATA_DIR = path.join(tmp, 'data');

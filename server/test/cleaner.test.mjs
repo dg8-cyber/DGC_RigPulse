@@ -175,8 +175,9 @@ describe('Cleaner', { skip }, () => {
     await unpack(updateCache, 'update.cab');
     moveClock(t, 8 * DAY);
     win.runPowerShellJson = app.real.runPowerShellJson;
+    const start = performance.now();
     const { bytes, blockedReason } = await scan('wu-cache');
-    t.diagnostic(`Reason to wait: ${blockedReason}`);
+    t.diagnostic(`Reason to wait: ${blockedReason} (answered in ${Math.round(performance.now() - start)} ms)`);
     assert.equal(bytes, SIZE);
     assert.doesNotMatch(String(blockedReason), /could not check/);
   });
