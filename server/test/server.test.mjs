@@ -33,9 +33,9 @@ import {
 } from '../lib/background-audit.mjs';
 import {
   formatHealthReportMarkdown,
-  redactUserPath,
   sanitizeHealthReport,
 } from '../lib/report.mjs';
+import { redactPaths } from '../lib/privacy.mjs';
 import {
   classifyReliabilityEvent,
   classifySocketScope,
@@ -2364,7 +2364,7 @@ describe('DGC_RigPulse v1.1.0 features', () => {
 
   it('sanitizes and formats System Health Reports with privacy redaction', () => {
     assert.equal(
-      redactUserPath('Cleaned C:\\Users\\alex\\AppData\\Local\\Temp'),
+      redactPaths('Cleaned C:\\Users\\alex\\AppData\\Local\\Temp'),
       'Cleaned C:\\Users\\<USER>\\AppData\\Local\\Temp'
     );
 
@@ -2415,7 +2415,13 @@ describe('DGC_RigPulse v1.1.0 features', () => {
         totalEntries: 1,
         revertibleEntries: 1,
         revertedEntries: 0,
-        recentSummaries: ['Backed up drivers to C:\\Users\\alex\\Documents\\RigPulse'],
+        recentEntries: [
+          {
+            category: 'drivers',
+            action: 'backup-drivers',
+            summary: 'Backed up drivers to C:\\Users\\alex\\Documents\\RigPulse',
+          },
+        ],
       },
     };
 
@@ -3129,7 +3135,10 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     }
 
     // 3. Report privacy redaction covers CGNAT/Tailscale DNS, forward-slash paths, audit host/IP, and USB serials
-    assert.equal(redactUserPath('C:/Users/alice/AppData/Local/Temp/x'), 'C:/Users/<USER>/AppData/Local/Temp/x');
+    assert.equal(
+      redactPaths('C:/Users/alice/AppData/Local/Temp/x'),
+      'C:/Users/<USER>/AppData/Local/Temp/<FOLDER>'
+    );
     const cleanReport = sanitizeHealthReport(
       {
         system: { hostname: 'GAMING-RIG-42', appVersion: '1.2.0' },
@@ -3147,8 +3156,12 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
           problems: [{ deviceName: 'USB Cam', deviceId: 'USB\\VID_1234&PID_5678\\SN999999999' }],
         },
         audit: {
-          recentSummaries: [
-            'Failed C:/Users/alice/foo on GAMING-RIG-42 (192.168.1.42)',
+          recentEntries: [
+            {
+              category: 'drivers',
+              action: 'backup-drivers',
+              summary: 'Failed on GAMING-RIG-42 (192.168.1.42): C:/Users/alice/foo',
+            },
           ],
         },
       },
@@ -3162,7 +3175,7 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
     assert.equal(cleanReport.drivers.problems[0].deviceId, 'USB\\VID_1234&PID_5678\\[REDACTED-INSTANCE]');
     assert.equal(
       cleanReport.audit.recentSummaries[0],
-      'Failed C:/Users/<USER>/foo on [REDACTED-HOST] ([REDACTED-IP])'
+      'Failed on [REDACTED-HOST] ([REDACTED-IP]): C:/Users/<USER>/<FOLDER>'
     );
 
     // 4. Defender Core Service (MDCoreSvc) protected even if company metadata is null

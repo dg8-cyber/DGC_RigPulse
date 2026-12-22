@@ -889,7 +889,10 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 onChange={(e) => setRedactReport(e.target.checked)}
                 className="h-3.5 w-3.5 rounded border-border accent-emerald-accent"
               />
-              <span>Hide personal details (PC name, username, and network addresses)</span>
+              <span>
+                Hide personal details (PC name, username, device and folder names, and network
+                addresses)
+              </span>
             </label>
           </div>
 

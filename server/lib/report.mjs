@@ -10,47 +10,18 @@ import { getIntegrityOverview, getNetworkDiagnostics } from './diagnostics.mjs';
 import { getDriverInventory } from './drivers.mjs';
 import { getDefenderExclusions, getSecurityCheckup } from './security.mjs';
 import { readAuditEntries } from './audit-store.mjs';
+import {
+  HIDDEN_NAME,
+  redactAdapterNames,
+  redactDnsServers,
+  redactExclusionValue,
+  redactHistoryEntry,
+  redactIp,
+  redactPowerPlan,
+  redactProblemDevice,
+  redactText,
+} from './privacy.mjs';
 import { getAppVersion } from './updater.mjs';
-
-const PRIVATE_IP_RE =
-  /^(?:(?:(?:::ffff:)?(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.))|fe80:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|::1$)/i;
-
-const EMBEDDED_IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
-
-export function redactUserPath(value) {
-  if (typeof value !== 'string' || !value) return value;
-  return value.replace(/([a-zA-Z]:[\\/]Users[\\/])([^\\/:*?"<>|\r\n]+)/gi, '$1<USER>');
-}
-
-function redactFreeformText(value, hostname) {
-  if (typeof value !== 'string' || !value) return value;
-  let out = redactUserPath(value).replace(EMBEDDED_IPV4_RE, '[REDACTED-IP]');
-  if (typeof hostname === 'string' && hostname.trim().length >= 2) {
-    const escaped = hostname.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '[REDACTED-HOST]');
-  }
-  return out;
-}
-
-function redactDeviceId(deviceId) {
-  if (typeof deviceId !== 'string' || !deviceId) return deviceId;
-  // Preserve bus + VID/PID hardware class while redacting trailing instance serial segment
-  const parts = deviceId.split('\\');
-  if (parts.length >= 3) {
-    return `${parts[0]}\\${parts[1]}\\[REDACTED-INSTANCE]`;
-  }
-  return deviceId;
-}
-
-function redactIpValue(value) {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  return '[REDACTED-IP]';
-}
-
-function redactDnsList(list) {
-  if (!Array.isArray(list)) return [];
-  return list.map((ip) => (PRIVATE_IP_RE.test(String(ip || '').trim()) ? '[REDACTED-LAN-DNS]' : ip));
-}
 
 function formatGiB(bytes) {
   const n = Number(bytes);
@@ -61,11 +32,12 @@ function formatGiB(bytes) {
 
 export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
   const redact = Boolean(redactPrivacy);
+  const hostname = raw.system?.hostname;
   const system = {
     appVersion: raw.system?.appVersion || '0.0.0',
     generatedAt: raw.system?.generatedAt || new Date().toISOString(),
     redacted: redact,
-    hostname: redact ? '[REDACTED]' : raw.system?.hostname || 'Unknown',
+    hostname: redact ? '[REDACTED]' : hostname || 'Unknown',
     isAdmin: Boolean(raw.system?.isAdmin),
     osLabel: raw.system?.osLabel || 'Windows',
     osCaption: raw.system?.osCaption || 'Windows',
@@ -83,10 +55,16 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
         memory: raw.hardware.memory || null,
         storage: Array.isArray(raw.hardware.storage) ? raw.hardware.storage : [],
         batteries: Array.isArray(raw.hardware.batteries) ? raw.hardware.batteries : [],
-        network: (Array.isArray(raw.hardware.network) ? raw.hardware.network : []).map((n) => ({
-          ...n,
-          mac: redact ? '[REDACTED-MAC]' : n.mac ?? null,
-        })),
+        network: (Array.isArray(raw.hardware.network) ? raw.hardware.network : []).map((n) =>
+          redact
+            ? {
+                ...redactAdapterNames(n),
+                status: n.status,
+                linkSpeed: n.linkSpeed,
+                mac: '[REDACTED-MAC]',
+              }
+            : { ...n, mac: n.mac ?? null }
+        ),
       }
     : null;
 
@@ -95,22 +73,23 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
         tcp: raw.network.tcp || null,
         dnsCacheCount: raw.network.dnsCacheCount ?? null,
         adapters: (Array.isArray(raw.network.adapters) ? raw.network.adapters : []).map((a) => ({
-          name: a.name,
-          description: a.description,
+          ...(redact ? redactAdapterNames(a) : { name: a.name, description: a.description }),
           status: a.status,
           linkSpeed: a.linkSpeed,
           dhcpEnabled: a.dhcpEnabled ?? null,
-          ipv4: redact ? redactIpValue(a.ipv4) : a.ipv4 ?? null,
-          ipv6: redact ? redactIpValue(a.ipv6) : a.ipv6 ?? null,
-          gateway: redact ? redactIpValue(a.gateway) : a.gateway ?? null,
-          dnsServers: redact ? redactDnsList(a.dnsServers) : a.dnsServers ?? [],
+          ipv4: redact ? redactIp(a.ipv4) : a.ipv4 ?? null,
+          ipv6: redact ? redactIp(a.ipv6) : a.ipv6 ?? null,
+          gateway: redact ? redactIp(a.gateway) : a.gateway ?? null,
+          dnsServers: redact ? redactDnsServers(a.dnsServers) : a.dnsServers ?? [],
         })),
       }
     : null;
 
   const optimizer = raw.optimizer
     ? {
-        activePowerPlan: raw.optimizer.activePowerPlan || null,
+        activePowerPlan: redact
+          ? redactPowerPlan(raw.optimizer.activePowerPlan || null)
+          : raw.optimizer.activePowerPlan || null,
         tweaksOptimized: Number(raw.optimizer.tweaksOptimized) || 0,
         tweaksSupported: Number(raw.optimizer.tweaksSupported) || 0,
         optimizedTweakIds: Array.isArray(raw.optimizer.optimizedTweakIds)
@@ -131,16 +110,9 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
   const drivers = raw.drivers
     ? {
         summary: raw.drivers.summary || null,
-        problems: (Array.isArray(raw.drivers.problems) ? raw.drivers.problems : []).map((p) =>
-          p && typeof p === 'object'
-            ? {
-                ...p,
-                ...(redact && typeof p.deviceId === 'string'
-                  ? { deviceId: redactDeviceId(p.deviceId) }
-                  : {}),
-              }
-            : p
-        ),
+        problems: (Array.isArray(raw.drivers.problems) ? raw.drivers.problems : [])
+          .filter((p) => p && typeof p === 'object')
+          .map((p) => (redact ? redactProblemDevice(p) : p)),
       }
     : null;
 
@@ -149,10 +121,9 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
         totalEntries: Number(raw.audit.totalEntries) || 0,
         revertibleEntries: Number(raw.audit.revertibleEntries) || 0,
         revertedEntries: Number(raw.audit.revertedEntries) || 0,
-        recentSummaries: (Array.isArray(raw.audit.recentSummaries)
-          ? raw.audit.recentSummaries
-          : []
-        ).map((s) => (redact ? redactFreeformText(s, raw.system?.hostname) : s)),
+        recentSummaries: (Array.isArray(raw.audit.recentEntries) ? raw.audit.recentEntries : []).map(
+          (e) => (redact ? redactHistoryEntry(e, hostname) : e.summary)
+        ),
       }
     : null;
 
@@ -166,7 +137,7 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
                   : null,
               overallStatus: raw.security.checkup.overallStatus || 'unknown',
               verdict: redact
-                ? redactFreeformText(raw.security.checkup.verdict || '', raw.system?.hostname)
+                ? redactText(raw.security.checkup.verdict || '', hostname)
                 : raw.security.checkup.verdict || '',
               protectedCount: Number(raw.security.checkup.protectedCount) || 0,
               attentionCount: Number(raw.security.checkup.attentionCount) || 0,
@@ -179,9 +150,7 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
                 id: c.id,
                 title: c.title,
                 status: c.status,
-                headline: redact
-                  ? redactFreeformText(c.headline || '', raw.system?.hostname)
-                  : c.headline || '',
+                headline: redact ? redactText(c.headline || '', hostname) : c.headline || '',
               })),
             }
           : null,
@@ -197,9 +166,7 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
               ).map((item) => ({
                 type: item.type,
                 value: redact
-                  ? item.type === 'ip'
-                    ? '[REDACTED-IP]'
-                    : redactFreeformText(String(item.value || ''), raw.system?.hostname)
+                  ? redactExclusionValue(item.type, String(item.value || ''), hostname)
                   : String(item.value || ''),
               })),
             }
@@ -227,7 +194,7 @@ export function formatHealthReportMarkdown(report) {
   lines.push('');
   lines.push(`- **Generated:** ${s.generatedAt}`);
   lines.push(`- **DGC_RigPulse Version:** v${s.appVersion}`);
-  lines.push(`- **Privacy Redaction:** ${s.redacted ? 'Enabled (Hostname, IPs, MACs, User Paths redacted)' : 'Off'}`);
+  lines.push(`- **Privacy Redaction:** ${s.redacted ? 'Enabled (PC name, username, device and folder names, and network addresses hidden)' : 'Off'}`);
   lines.push(`- **Host:** ${s.hostname}`);
   lines.push(`- **OS:** ${s.osCaption}${s.osBuild ? ` (Build ${s.osBuild})` : ''}${s.architecture ? ` · ${s.architecture}` : ''}`);
   lines.push(`- **Privilege Mode:** ${s.isAdmin ? 'Administrator' : 'Standard User'}`);
@@ -382,8 +349,9 @@ export function formatHealthReportMarkdown(report) {
     }
     for (const adapter of report.network?.adapters || []) {
       const dns = adapter.dnsServers?.length ? ` · DNS: ${adapter.dnsServers.join(', ')}` : '';
+      const label = (adapter.name === HIDDEN_NAME && adapter.description) || adapter.name;
       lines.push(
-        `- **Adapter (${adapter.name}):** ${adapter.status}${adapter.linkSpeed ? ` (${adapter.linkSpeed})` : ''}${dns}`
+        `- **Adapter (${label}):** ${adapter.status}${adapter.linkSpeed ? ` (${adapter.linkSpeed})` : ''}${dns}`
       );
     }
     lines.push('');
@@ -574,7 +542,7 @@ export async function generateSystemHealthReport({
       totalEntries: auditEntries.length,
       revertibleEntries: auditEntries.filter((e) => e.reversible && e.status !== 'reverted').length,
       revertedEntries: auditEntries.filter((e) => e.status === 'reverted').length,
-      recentSummaries: auditEntries.slice(0, 10).map((e) => e.summary),
+      recentEntries: auditEntries.slice(0, 10),
     },
   };
 
