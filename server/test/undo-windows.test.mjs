@@ -29,6 +29,11 @@ describe('Undo on a real Windows machine', { skip: !onGitHubWindows }, () => {
     ps(
       `if (Test-Path -LiteralPath '${key}') { $v = (Get-Item -LiteralPath '${key}').GetValue('${name}'); if ($null -ne $v) { $v -join ',' } }`
     );
+  // A new Windows account has no startup apps yet, and then these keys don't exist either.
+  const addRegistryValue = (key, name, type, value) =>
+    ps(
+      `if (-not (Test-Path -LiteralPath '${key}')) { New-Item -Path '${key}' -Force | Out-Null }; New-ItemProperty -LiteralPath '${key}' -Name '${name}' -PropertyType ${type} -Value ${value} -Force | Out-Null`
+    );
 
   before(async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-undo-windows-'));
@@ -64,16 +69,14 @@ describe('Undo on a real Windows machine', { skip: !onGitHubWindows }, () => {
     },
     {
       kind: 'startup app without a saved flag',
-      setUp: () => ps(`Set-ItemProperty -LiteralPath '${RUN_KEY}' -Name '${STARTUP_NAME}' -Value '${EXAMPLE_DIR}\\app.exe'`),
+      setUp: () => addRegistryValue(RUN_KEY, STARTUP_NAME, 'String', `'${EXAMPLE_DIR}\\app.exe'`),
       make: () => app.toggleStartupItem({ scope: 'HKCU', name: STARTUP_NAME, enabled: false }),
       read: () => registryValue(APPROVED_KEY, STARTUP_NAME),
     },
     {
       kind: 'startup app with a saved flag',
       setUp: () =>
-        ps(
-          `New-ItemProperty -LiteralPath '${APPROVED_KEY}' -Name '${STARTUP_NAME}' -PropertyType Binary -Value ([byte[]](6,0,0,0,9,8,7,6,5,4,3,2)) -Force | Out-Null`
-        ),
+        addRegistryValue(APPROVED_KEY, STARTUP_NAME, 'Binary', '([byte[]](6,0,0,0,9,8,7,6,5,4,3,2))'),
       make: () => app.toggleStartupItem({ scope: 'HKCU', name: STARTUP_NAME, enabled: false }),
       read: () => registryValue(APPROVED_KEY, STARTUP_NAME),
       cleanUp: () =>
@@ -145,7 +148,7 @@ describe('Undo on a real Windows machine', { skip: !onGitHubWindows }, () => {
         assert.equal(undone.ok, true, undone.error);
         assert.deepEqual(await read(), original);
       } finally {
-        await cleanUp?.();
+        await cleanUp?.().catch((err) => t.diagnostic(`Could not clean up: ${err.message}`));
       }
     });
   }
