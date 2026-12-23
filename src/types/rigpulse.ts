@@ -428,6 +428,8 @@ export interface NetworkDiagSnapshot {
   ok: true;
   scannedAt: string;
   isAdmin: boolean;
+  /** False when Windows did not say which adapters there are. The list is empty then. */
+  adaptersReadable: boolean;
   adapters: NetworkAdapterDiag[];
   tcp: TcpGlobalSettings | null;
   dnsCacheCount: number | null;

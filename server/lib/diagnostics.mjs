@@ -611,39 +611,79 @@ export function isValidIpv4(ip) {
   return IPV4_REGEX.test(String(ip || '').trim());
 }
 
+const IPV4 = 2;
+const IPV6 = 23;
+
+/** Puts together what Windows says about each network adapter. */
+function joinNetworkAdapters({ cards, interfaces, addresses, routers, dnsServers }) {
+  const adapters = [];
+  // The adapter that Windows prefers for the internet comes first.
+  for (const number of new Set([...routers, ...interfaces].map((i) => i.number))) {
+    const isThis = (item) => item.number === number;
+    // Windows can give two adapters the same number, such as a real one and a virtual one from Docker.
+    // Only one of them has a connection then, which goes by the name of that adapter.
+    const name = interfaces.find(isThis)?.name;
+    const card = cards.find((c) => isThis(c) && c.name === name) ?? cards.find(isThis);
+    if (!card) continue; // Windows hides it, or it is no adapter at all.
+
+    const address = (family) => addresses.find((a) => isThis(a) && a.family === family)?.address ?? null;
+    const ipv4 = address(IPV4);
+    if (!ipv4 && card.status !== 'Up') continue;
+    adapters.push({
+      interfaceIndex: number,
+      name: card.name,
+      description: card.description,
+      status: card.status,
+      linkSpeed: card.linkSpeed,
+      ipv4,
+      ipv6: address(IPV6),
+      gateway: routers.find(isThis)?.address ?? null,
+      dnsServers: dnsServers.find(isThis)?.addresses ?? [],
+      dhcpEnabled: interfaces.find((i) => isThis(i) && i.family === IPV4)?.dhcp ?? null,
+    });
+  }
+  return adapters.sort((a, b) => (b.status === 'Up') - (a.status === 'Up'));
+}
+
 export async function getNetworkDiagnostics() {
   const isAdmin = await checkIsAdmin();
   const script = `
-    $adapters = @()
+    # Get-NetIPConfiguration would put this together, but it gives up on all adapters if two have the same number.
+    $network = $null
     try {
-      $configs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue)
-      $netAdapters = @{}
-      Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object { $netAdapters[[int]$_.InterfaceIndex] = $_ }
-      $dhcpMap = @{}
-      Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $dhcpMap[[int]$_.InterfaceIndex] = ($_.Dhcp -eq 'Enabled') }
-
-      foreach ($cfg in $configs) {
-        $ifIdx = [int]$cfg.InterfaceIndex
-        $ad = $netAdapters[$ifIdx]
-        if (-not $ad -and $cfg.NetAdapter) { $ad = $cfg.NetAdapter }
-        if (-not $ad) { continue }
-        $ipv4 = @($cfg.IPv4Address | ForEach-Object { $_.IPAddress }) | Select-Object -First 1
-        $ipv6 = @($cfg.IPv6Address | Where-Object { $_.IPAddress -notlike 'fe80*' } | ForEach-Object { $_.IPAddress }) | Select-Object -First 1
-        $gw = if ($cfg.IPv4DefaultGateway) { [string](@($cfg.IPv4DefaultGateway)[0].NextHop) } else { $null }
-        $dns = @($cfg.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses }) | Select-Object -Unique
-        if (-not $ipv4 -and $ad.Status -ne 'Up') { continue }
-        $adapters += [PSCustomObject]@{
-          interfaceIndex = $ifIdx
-          name = [string]$cfg.InterfaceAlias
-          description = [string]$ad.InterfaceDescription
-          status = [string]$ad.Status
-          linkSpeed = [string]$ad.LinkSpeed
-          ipv4 = $ipv4
-          ipv6 = $ipv6
-          gateway = $gw
-          dnsServers = @($dns)
-          dhcpEnabled = if ($dhcpMap.ContainsKey($ifIdx)) { [bool]$dhcpMap[$ifIdx] } else { $null }
-        }
+      $network = [PSCustomObject]@{
+        cards = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object {
+          [PSCustomObject]@{
+            number = [int]$_.InterfaceIndex
+            name = [string]$_.Name
+            description = [string]$_.InterfaceDescription
+            status = [string]$_.Status
+            linkSpeed = [string]$_.LinkSpeed
+          }
+        })
+        interfaces = @(Get-NetIPInterface -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object {
+          [PSCustomObject]@{
+            number = [int]$_.InterfaceIndex
+            name = [string]$_.InterfaceAlias
+            family = [int]$_.AddressFamily
+            dhcp = $_.Dhcp -eq 'Enabled'
+          }
+        })
+        # Without the IPv6 addresses that only work in the local network (fe80) or that Windows changes every day.
+        addresses = @(Get-NetIPAddress -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
+          $_.IPAddress -notlike 'fe80*' -and -not ($_.PrefixOrigin -eq 'RouterAdvertisement' -and $_.SuffixOrigin -eq 'Random')
+        } | ForEach-Object {
+          [PSCustomObject]@{ number = [int]$_.InterfaceIndex; family = [int]$_.AddressFamily; address = [string]$_.IPAddress }
+        })
+        # Having no router counts as an error here. A VPN can say 0.0.0.0, which is no router either.
+        routers = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+          Where-Object { $_.NextHop -ne '0.0.0.0' } |
+          Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
+          ForEach-Object { [PSCustomObject]@{ number = [int]$_.InterfaceIndex; address = [string]$_.NextHop } })
+        # Without an answer to this one, the rest is still worth showing.
+        dnsServers = @(Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object {
+          [PSCustomObject]@{ number = [int]$_.InterfaceIndex; addresses = @($_.ServerAddresses | Select-Object -Unique) }
+        })
       }
     } catch {}
 
@@ -666,13 +706,14 @@ export async function getNetworkDiagnostics() {
     } catch {}
 
     [PSCustomObject]@{
-      adapters = @($adapters | Sort-Object @{ Expression = { if ($_.gateway) { 0 } else { 1 } } }, @{ Expression = { if ($_.status -eq 'Up') { 0 } else { 1 } } })
+      network = $network
       tcp = $tcp
       dnsCacheCount = $dnsCacheCount
     } | ConvertTo-Json -Depth 5 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 12_000 });
+  // The first answer took up to 17 seconds on a slow PC.
+  const res = await runPowerShellJson(script, { timeoutMs: 30_000 });
   if (!res.ok || !res.data) {
     return {
       ok: false,
@@ -680,20 +721,13 @@ export async function getNetworkDiagnostics() {
     };
   }
 
-  const adapters = Array.isArray(res.data.adapters)
-    ? res.data.adapters
-    : res.data.adapters
-      ? [res.data.adapters]
-      : [];
-
+  const { network } = res.data;
   return {
     ok: true,
     scannedAt: new Date().toISOString(),
     isAdmin,
-    adapters: adapters.map((a) => ({
-      ...a,
-      dnsServers: Array.isArray(a.dnsServers) ? a.dnsServers : a.dnsServers ? [a.dnsServers] : [],
-    })),
+    adaptersReadable: Boolean(network),
+    adapters: network ? joinNetworkAdapters(network) : [],
     tcp: res.data.tcp || null,
     dnsCacheCount: typeof res.data.dnsCacheCount === 'number' ? res.data.dnsCacheCount : null,
     actions: NETWORK_ACTIONS.map(({ exe: _exe, args: _args, timeoutMs: _t, ...meta }) => meta),

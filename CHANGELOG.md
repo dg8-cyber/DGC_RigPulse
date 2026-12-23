@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **No Verdict From a Split Second** (`server/lib/slow-check.mjs`, `server/lib/slow-check-verdict.mjs`): If Windows refused at once to answer **Why Is My PC Slow?**, RigPulse could still blame the processor, although it had watched it only for a moment. It now says that it could not check everything.
+- **Network Adapters No Longer Go Missing** (`server/lib/diagnostics.mjs`, `DiagnosticsView`, `server/lib/report.mjs`): Windows can give two network adapters the same number, for example a real one and a virtual one from Docker. The Windows command that RigPulse used then gives up on all of them. So **Internet Health** said "No active adapters found" although the internet worked, and **Test Connection Quality** left out your router. RigPulse now reads the adapters in a way that copes with this. If Windows gives no answer, the screen and the PC Health Report say that the adapters could not be checked, and a slow PC gets 30 seconds for its answer instead of 12. On a PC with several routers, the screen now shows the one that Windows uses.
 
 ## [1.6.0] - 2026-12-23
 

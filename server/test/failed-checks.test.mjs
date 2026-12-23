@@ -28,7 +28,7 @@ registerHooks({
   },
 });
 
-const { getReliabilityDiagnostics } = await import('../lib/diagnostics.mjs');
+const { getNetworkDiagnostics, getReliabilityDiagnostics } = await import('../lib/diagnostics.mjs');
 const { getDefenderExclusions, getDefenderThreatHistory } = await import('../lib/security.mjs');
 const { getDriverInventory, scanWingetUpgrades } = await import('../lib/drivers.mjs');
 const { isVirtualizationEnabled } = await import('../lib/hardware.mjs');
@@ -256,6 +256,86 @@ describe('A failed check is never shown as good news', () => {
     assert.match(report(unknown), /Errors: could not be checked/);
   });
 
+  it('Network Adapters tells "none" from a list that Windows did not give', async () => {
+    const check = async (network) => {
+      win.answer = { network, tcp: null, dnsCacheCount: null };
+      const diagnostics = await getNetworkDiagnostics();
+      assert.equal(diagnostics.ok, true); // the repairs stay on the screen
+      assert.deepEqual(diagnostics.adapters, []);
+      const report = formatHealthReportMarkdown(sanitizeHealthReport({ network: diagnostics }));
+      return [diagnostics.adaptersReadable, report.includes('**Network Adapters:** Could not check')];
+    };
+    assert.deepEqual(await check(null), [false, true]);
+    assert.deepEqual(
+      await check({ cards: [], interfaces: [], addresses: [], routers: [], dnsServers: [] }),
+      [true, false]
+    );
+  });
+
+  it('Network Adapters shows every connection when Windows gives two adapters the same number', async () => {
+    // What one of GitHub's machines answered, where RigPulse had said "No active adapters found".
+    const card = (number, name, description, linkSpeed) => ({ number, name, description, status: 'Up', linkSpeed });
+    const IPV4 = 2;
+    const IPV6 = 23;
+    win.answer = {
+      network: {
+        cards: [
+          card(10, 'Ethernet 4', 'Microsoft Azure Network Adapter', '10 Gbps'),
+          card(10, 'vEthernet (nat)', 'Hyper-V Virtual Ethernet Adapter', '10 Gbps'),
+          card(14, 'Ethernet 3', 'Microsoft Hyper-V Network Adapter #3', '200 Gbps'),
+        ],
+        interfaces: [
+          { number: 10, name: 'vEthernet (nat)', family: IPV6, dhcp: false },
+          { number: 14, name: 'Ethernet 3', family: IPV6, dhcp: true },
+          { number: 1, name: 'Loopback Pseudo-Interface 1', family: IPV6, dhcp: false },
+          { number: 10, name: 'vEthernet (nat)', family: IPV4, dhcp: false },
+          { number: 14, name: 'Ethernet 3', family: IPV4, dhcp: true },
+          { number: 1, name: 'Loopback Pseudo-Interface 1', family: IPV4, dhcp: false },
+        ],
+        addresses: [
+          { number: 1, family: IPV6, address: '::1' },
+          { number: 10, family: IPV4, address: '172.20.240.1' },
+          { number: 14, family: IPV4, address: '10.1.0.101' },
+          { number: 1, family: IPV4, address: '127.0.0.1' },
+        ],
+        routers: [{ number: 14, address: '10.1.0.1' }],
+        dnsServers: [
+          { number: 10, addresses: [] },
+          { number: 14, addresses: ['168.63.129.16'] },
+        ],
+      },
+      tcp: null,
+      dnsCacheCount: null,
+    };
+    const { adapters } = await getNetworkDiagnostics();
+    assert.deepEqual(adapters, [
+      {
+        interfaceIndex: 14,
+        name: 'Ethernet 3',
+        description: 'Microsoft Hyper-V Network Adapter #3',
+        status: 'Up',
+        linkSpeed: '200 Gbps',
+        ipv4: '10.1.0.101',
+        ipv6: null,
+        gateway: '10.1.0.1',
+        dnsServers: ['168.63.129.16'],
+        dhcpEnabled: true,
+      },
+      {
+        interfaceIndex: 10,
+        name: 'vEthernet (nat)',
+        description: 'Hyper-V Virtual Ethernet Adapter',
+        status: 'Up',
+        linkSpeed: '10 Gbps',
+        ipv4: '172.20.240.1',
+        ipv6: null,
+        gateway: null,
+        dnsServers: [],
+        dhcpEnabled: false,
+      },
+    ]);
+  });
+
   it('Virtualization counts as on while Windows itself is using it', () => {
     const check = (virtualizationFirmwareEnabled, hypervisorPresent) =>
       isVirtualizationEnabled({ virtualizationFirmwareEnabled, hypervisorPresent });
@@ -307,5 +387,21 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
     );
     assert.equal(inventory.summary.errors, null);
     assert.ok(inventory.drivers.length > 0); // the rest still works
+  });
+
+  it('Network Adapters', async () => {
+    const withAdapters = (answer) =>
+      withBroken(`Import-Module NetAdapter; function Get-NetAdapter { ${answer} }`, () => getNetworkDiagnostics());
+
+    const failed = await withAdapters("throw 'The data is invalid.'");
+    assert.equal(failed.adaptersReadable, false);
+    assert.ok(failed.tcp); // the rest still works
+
+    // Every adapter shares its number with another one, which has no connection.
+    const twins = await withAdapters(
+      "NetAdapter\\Get-NetAdapter | ForEach-Object { [PSCustomObject]@{ InterfaceIndex = $_.InterfaceIndex; Name = 'Twin' }; $_ }"
+    );
+    assert.ok(twins.adapters.length > 0);
+    assert.ok(twins.adapters.every(({ name }) => name !== 'Twin'));
   });
 });

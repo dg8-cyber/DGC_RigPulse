@@ -73,6 +73,7 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
     ? {
         tcp: raw.network.tcp || null,
         dnsCacheCount: raw.network.dnsCacheCount ?? null,
+        adaptersReadable: raw.network.adaptersReadable ?? null,
         adapters: (Array.isArray(raw.network.adapters) ? raw.network.adapters : []).map((a) => ({
           ...(redact ? redactAdapterNames(a) : { name: a.name, description: a.description }),
           status: a.status,
@@ -357,6 +358,9 @@ export function formatHealthReportMarkdown(report) {
         `- **TCP Stack:** Auto-Tuning=${report.network.tcp.autoTuningLevel}, Congestion=${report.network.tcp.congestionProvider}, ECN=${report.network.tcp.ecnCapability}`
       );
     }
+    if (report.network?.adaptersReadable === false) {
+      lines.push(`- **Network Adapters:** Could not check`);
+    }
     for (const adapter of report.network?.adapters || []) {
       const dns = adapter.dnsServers?.length ? ` · DNS: ${adapter.dnsServers.join(', ')}` : '';
       const label = (adapter.name === HIDDEN_NAME && adapter.description) || adapter.name;
@@ -542,6 +546,7 @@ export async function generateSystemHealthReport({
       ? {
           tcp: networkData.tcp,
           dnsCacheCount: networkData.dnsCacheCount,
+          adaptersReadable: networkData.adaptersReadable,
           adapters: networkData.adapters,
         }
       : null,

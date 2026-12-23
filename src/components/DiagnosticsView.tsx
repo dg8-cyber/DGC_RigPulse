@@ -1257,12 +1257,17 @@ export function DiagnosticsView({
                   )}
                 </div>
                 <div className="mt-2 truncate font-display text-xl font-bold text-on-anchor">
-                  {primaryAdapter?.name ?? 'No Active Adapter'}
+                  {primaryAdapter?.name ??
+                    (network?.adaptersReadable
+                      ? 'No Active Adapter'
+                      : loading
+                        ? 'Checking...'
+                        : 'Could Not Check')}
                 </div>
                 <div className="mt-1 truncate font-mono text-xs text-on-anchor-muted numeric-table">
                   {primaryAdapter?.ipv4
                     ? `IPv4 ${primaryAdapter.ipv4}${primaryAdapter.gateway ? ` · Router ${primaryAdapter.gateway}` : ''}`
-                    : 'Waiting for network address'}
+                    : network?.adaptersReadable && 'Waiting for network address'}
                 </div>
               </div>
 
@@ -1455,14 +1460,18 @@ export function DiagnosticsView({
                   </h2>
                 </div>
                 <span className="font-mono text-[11px] text-ink-muted numeric-table">
-                  {network?.adapters.length ?? 0} detected
+                  {network?.adaptersReadable && `${network.adapters.length} detected`}
                 </span>
               </div>
 
               <div className="divide-y divide-border">
                 {!network || network.adapters.length === 0 ? (
                   <div className="py-6 text-center text-xs text-ink-muted">
-                    {loading ? 'Checking network adapters...' : 'No active adapters found.'}
+                    {loading
+                      ? 'Checking network adapters...'
+                      : network?.adaptersReadable
+                        ? 'No active adapters found.'
+                        : 'Could not check your network adapters. Refresh to try again.'}
                   </div>
                 ) : (
                   network.adapters.map((ad) => (
