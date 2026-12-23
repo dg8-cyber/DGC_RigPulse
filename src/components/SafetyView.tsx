@@ -807,21 +807,11 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                     ? 'Updating...'
                     : `Download & Install v${updater.latestVersion}`}
                 </button>
-              ) : updater.installMode === 'source' ? (
+              ) : (
                 <code className="rounded-lg border border-border bg-elevated px-2.5 py-1.5 font-mono text-[11px] text-ink">
                   git pull; npm.cmd run build:exe
                 </code>
-              ) : safeReleaseUrl ? (
-                <a
-                  href={safeReleaseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
-                >
-                  Download on GitHub
-                  <ExternalLink size={13} />
-                </a>
-              ) : null}
+              )}
             </div>
 
             {updater.releaseNotes && (

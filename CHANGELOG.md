@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **New Versions Are Offered Only Once You Can Install Them** (`server/lib/updater.mjs`, `SafetyView`, `.github/workflows/release.yml`): After a release was published, GitHub needed about 4 minutes to build its files. During that time, RigPulse already said that the new version was ready to install, but only linked to a page without files. If the files are missing, RigPulse now says so and asks you to check again in a few minutes. Releases also count as a pre-release on GitHub until all files are there, so versions that you already have don't offer them too early either.
+
 ## [1.5.0] - 2026-12-23
 
 ### Added

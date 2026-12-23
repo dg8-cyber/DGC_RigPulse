@@ -233,8 +233,23 @@ jobs:
             release/*.exe
             release/SHA256SUMS.txt
 
+  # RigPulse offers a release as soon as it is published, but building its files takes a few minutes. Until they are
+  # there, the release counts as a pre-release, which RigPulse ignores.
+  hold-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark the release as a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease ||
+            echo 'Nothing to hold back. Only the tag was published so far, or GitHub did not answer.'
+
   publish-release:
-    needs: build-release
+    needs: [build-release, hold-release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -254,7 +269,14 @@ jobs:
         with:
           generate_release_notes: true
           append_body: true # keeps notes that were written for the release, and adds the generated ones below them
+          prerelease: true # until all files are there, see the next step
           files: |
             release/*.zip
             release/*.exe
             release/SHA256SUMS.txt
+
+      - name: Offer the release to everyone
+        if: ${{ !contains(github.ref_name, '-') }} # a version such as v2.0.0-beta.1 stays a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest

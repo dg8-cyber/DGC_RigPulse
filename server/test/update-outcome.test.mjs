@@ -184,6 +184,42 @@ const TOKEN = 'cd'.repeat(32);
 const VERSION = '99.0.0';
 const ZIP = `DGC_RigPulse-v${VERSION}-win-x64-portable.zip`;
 
+/** A portable copy of the app. Returns its updater, because the one of a source checkout installs nothing. */
+async function copyApp(name) {
+  const app = path.join(tmp, name);
+  await fs.cp('server', path.join(app, 'server'), { recursive: true, filter: (file) => !file.endsWith('test') });
+  await fs.copyFile('package.json', path.join(app, 'package.json'));
+  await fs.writeFile(path.join(app, 'portable.txt'), '');
+  return import(pathToFileURL(path.join(app, 'server', 'lib', 'updater.mjs')).href);
+}
+
+describe('A new version', () => {
+  // GitHub needs a few minutes to build the files of a release that was just published
+  it('is offered only once all of its files are there', async (t) => {
+    const updater = await copyApp('app that waits');
+    const base = `https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v${VERSION}/`;
+    const waiting = `DGC_RigPulse v${VERSION} is out, but its files are not on GitHub yet. Check again in a few minutes.`;
+    let files;
+    t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({ tag_name: `v${VERSION}`, assets: files.map((name) => ({ name, browser_download_url: base + name })) })
+    );
+    const check = async () => {
+      const status = await updater.checkForUpdates({ force: true });
+      return [status.state, status.updateAvailable, status.canAutoInstall, status.message];
+    };
+
+    const setup = ZIP.replace('portable.zip', 'Setup.exe');
+    for (const present of [[], [ZIP], ['SHA256SUMS.txt'], [setup, 'SHA256SUMS.txt']]) {
+      files = present;
+      assert.deepEqual(await check(), ['waiting-for-files', false, false, waiting], `with ${present.join(', ') || 'no file'}`);
+    }
+    if (onWindows) assert.equal((await updater.downloadAndInstallUpdate()).error, waiting);
+
+    files = [ZIP, 'SHA256SUMS.txt'];
+    assert.deepEqual(await check(), ['update-available', true, true, `DGC_RigPulse v${VERSION} is available.`]);
+  });
+});
+
 describe('A download that goes wrong', { skip: !onWindows, timeout: 90_000 }, () => {
   const CASES = [
     {
@@ -207,11 +243,7 @@ describe('A download that goes wrong', { skip: !onWindows, timeout: 90_000 }, ()
   let answer;
 
   before(async () => {
-    const app = path.join(tmp, 'app that downloads');
-    await fs.cp('server', path.join(app, 'server'), { recursive: true, filter: (file) => !file.endsWith('test') });
-    await fs.copyFile('package.json', path.join(app, 'package.json'));
-    await fs.writeFile(path.join(app, 'portable.txt'), '');
-    updater = await import(pathToFileURL(path.join(app, 'server', 'lib', 'updater.mjs')).href);
+    updater = await copyApp('app that downloads');
     gitHub = http.createServer((req, res) => {
       if (req.url.endsWith('/SHA256SUMS.txt')) res.end(`${sha256('the published file')}  ${ZIP}\n`);
       else answer(res);

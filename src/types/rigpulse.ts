@@ -852,7 +852,14 @@ export interface UpdaterStatus {
   installMode: 'installed' | 'portable' | 'source';
   autoCheckUpdates: boolean;
   lastCheckedAt: string | null;
-  state: 'up-to-date' | 'update-available' | 'no-release' | 'disabled' | 'offline' | 'error';
+  state:
+    | 'up-to-date'
+    | 'update-available'
+    | 'waiting-for-files'
+    | 'no-release'
+    | 'disabled'
+    | 'offline'
+    | 'error';
   updateAvailable: boolean;
   latestVersion: string | null;
   releaseName: string | null;

@@ -848,7 +848,6 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
       throw new Error(`Unrecognized release version tag: ${String(release.tag_name || '')}`);
     }
 
-    const updateAvailable = compareSemver(parsedLatest.raw, currentVersion) > 0;
     const { setupAsset, portableAsset, checksumsAsset } = selectReleaseAssets(release, repo, {
       requireTag: true,
     });
@@ -859,11 +858,18 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
           ? setupAsset
           : setupAsset || portableAsset;
 
-    const canAutoInstall =
-      updateAvailable &&
-      (installMode === 'installed' || installMode === 'portable') &&
-      Boolean(chosenAsset) &&
-      Boolean(checksumsAsset);
+    let state = 'up-to-date';
+    let message = `DGC_RigPulse v${currentVersion} is up to date.`;
+    if (compareSemver(parsedLatest.raw, currentVersion) > 0) {
+      // GitHub builds the files only after a release was published, which takes a few minutes. Without them there is
+      // nothing to install, so the new version is not offered yet. Source checkouts update with git instead.
+      const canInstall = installMode === 'source' || Boolean(chosenAsset && checksumsAsset);
+      state = canInstall ? 'update-available' : 'waiting-for-files';
+      message = canInstall
+        ? `DGC_RigPulse v${parsedLatest.raw} is available.`
+        : `DGC_RigPulse v${parsedLatest.raw} is out, but its files are not on GitHub yet. Check again in a few minutes.`;
+    }
+    const updateAvailable = state === 'update-available';
 
     await updateUpdaterSettings({ lastCheckedAt: checkedAt });
     const freshSettings = await readUpdaterSettings();
@@ -895,22 +901,20 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
       installMode,
       autoCheckUpdates: freshSettings.autoCheckUpdates,
       lastCheckedAt: checkedAt,
-      state: updateAvailable ? 'update-available' : 'up-to-date',
+      state,
       updateAvailable,
       latestVersion: parsedLatest.raw,
       releaseName: typeof release.name === 'string' && release.name.trim() ? release.name.trim() : `v${parsedLatest.raw}`,
       releaseUrl,
       publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
       releaseNotes: truncateNotes(release.body),
-      canAutoInstall,
+      canAutoInstall: updateAvailable && installMode !== 'source',
       hasChecksums: Boolean(checksumsAsset),
       assetName: chosenAsset?.name || null,
       assetSize: chosenAsset?.size || 0,
       _assets: { chosenAsset, checksumsAsset },
       installState,
-      message: updateAvailable
-        ? `DGC_RigPulse v${parsedLatest.raw} is available.`
-        : `DGC_RigPulse v${currentVersion} is up to date.`,
+      message,
     };
 
     cachedCheck = result;
@@ -1703,16 +1707,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       return { ok: false, error: latest.message || 'DGC_RigPulse is already up to date.' };
     }
 
-    const chosenAsset = latest._assets?.chosenAsset;
-    const checksumsAsset = latest._assets?.checksumsAsset;
-    if (!chosenAsset || !checksumsAsset) {
-      return {
-        ok: false,
-        error:
-          'The new version has no file for this kind of installation, or no checksums to check it with. Look for it on GitHub Releases.',
-      };
-    }
-
+    const { chosenAsset, checksumsAsset } = latest._assets;
     targetVersion = latest.latestVersion;
     startedDownload = true;
     const userAgent = `DGC_RigPulse/${latest.currentVersion}`;
