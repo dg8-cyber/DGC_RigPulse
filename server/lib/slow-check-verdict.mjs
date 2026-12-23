@@ -473,7 +473,7 @@ function listAreas(pc, findings) {
   const isHealthKnown = devices.some((device) => device.healthStatus === 0);
   const days = Math.floor(load.uptimeSeconds / DAY_SECONDS);
   const values = {
-    processor: ['Processor', `${percent(load.busyPct)} busy`],
+    processor: ['Processor', load.busyPct === null ? null : `${percent(load.busyPct)} busy`],
     memory: ['Memory', `${formatSize(load.freeBytes)} free`],
     drives: ['Drives', busiest ? `${busiest.letters[0] ?? 'Drive'} ${percent(busiest.busyPct)} busy` : null],
     apps: ['Open apps', apps.length === 0 ? null : frozen > 0 ? `${frozen} not responding` : 'All respond'],

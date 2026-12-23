@@ -196,9 +196,10 @@ function watchLoad() {
   return function stop() {
     clearInterval(timer);
     const now = read();
-    const total = now.total - first.total;
     return {
-      busyPct: total > 0 ? 100 * (1 - (now.idle - first.idle) / total) : null,
+      // Less than a second says nothing about a PC. It ends that early when Windows refuses at once.
+      busyPct:
+        busyPctPerSecond.length > 0 ? 100 * (1 - (now.idle - first.idle) / (now.total - first.total)) : null,
       busyPctPerSecond,
       freeBytes: freeBytes.reduce((sum, value) => sum + value, 0) / freeBytes.length,
       totalBytes: os.totalmem(),

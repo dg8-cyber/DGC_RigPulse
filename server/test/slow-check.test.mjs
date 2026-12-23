@@ -491,12 +491,17 @@ describe('Asking for the check', async () => {
   });
 
   it('says why when Windows does not answer', async () => {
-    win.powerShell = async () => ({ ok: false, data: null, error: 'Windows took too long to answer.' });
+    win.powerShell = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { ok: false, data: null, error: 'Windows took too long to answer.' };
+    };
     const res = await ask({ headers });
     const result = await res.json();
     assert.equal(res.status, 200);
     assert.equal(result.state, 'unknown');
     assert.equal(result.detail, 'Windows took too long to answer.');
+    // It was over at once, and a busy moment says nothing about the PC
+    assert.equal(result.areas.find((area) => area.id === 'processor').value, null);
     assert.ok(Date.parse(result.checkedAt) > 0);
   });
 

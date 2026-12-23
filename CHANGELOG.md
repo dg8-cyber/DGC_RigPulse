@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **No Verdict From a Split Second** (`server/lib/slow-check.mjs`, `server/lib/slow-check-verdict.mjs`): If Windows refused at once to answer **Why Is My PC Slow?**, RigPulse could still blame the processor, although it had watched it only for a moment. It now says that it could not check everything.
+
 ## [1.6.0] - 2026-12-23
 
 ### Changed
