@@ -2232,8 +2232,13 @@ describe('DGC_RigPulse local API security & routes', () => {
     const heavy = await refreshHeavyMetrics({ forceFresh: true });
     const programs = heavy.apps.flatMap((app) => app.programs);
     assert.ok(programs.length > 0);
-    for (const { name, startTime } of programs) {
-      assert.ok(!Number.isNaN(Date.parse(startTime)), `${name} was started at ${JSON.stringify(startTime)}`);
+    for (const { pid, name, startTime } of programs) {
+      if (startTime === null) {
+        // Only a program that ended while the list was being read has none
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `${name} is running, but has no start time`);
+      } else {
+        assert.ok(!Number.isNaN(Date.parse(startTime)), `${name} was started at ${JSON.stringify(startTime)}`);
+      }
     }
     stopTelemetryWorker();
   });
