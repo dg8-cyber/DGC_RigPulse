@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
 ### Added
 - **Why Is My PC Slow?** (`OverviewView`, `SlowCheck`, `server/lib/slow-check.mjs`, `server/lib/slow-check-verdict.mjs`): A new button on **Overview** watches your PC for 30 seconds while you use it. Then it says in plain words what is holding your PC back, which app is behind it, and what to do next. It looks at the processor, memory, drives, apps that stopped responding, the graphics card, free space, drive health, and waiting restarts. If nothing is wrong, or if Windows did not answer, it says so. Its buttons open the right screen of RigPulse, or close an app after asking you first. The check itself only reads, and nothing leaves your PC.
 
@@ -162,7 +164,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.2.0...v1.3.0
