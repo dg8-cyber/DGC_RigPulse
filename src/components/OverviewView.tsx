@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
-  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   Cpu,
+  Gauge,
   HardDrive,
   MemoryStick,
   Monitor,
@@ -28,13 +28,15 @@ import {
   freeSpaceTone,
 } from '../lib/format';
 import { useTelemetry } from '../lib/useTelemetry';
-import type { NavSection, SystemProfile } from '../types/rigpulse';
+import { startSlowCheck, useSlowCheck } from '../lib/useSlowCheck';
+import type { LinkedTab, NavSection, SystemProfile } from '../types/rigpulse';
 import { AccountNotice } from './AccountNotice';
+import { SlowCheck } from './SlowCheck';
 import { RadialGauge, Sparkline } from './Sparkline';
 
 interface OverviewViewProps {
   profile: SystemProfile | null;
-  onNavigate: (section: NavSection) => void;
+  onNavigate: (section: NavSection, tab?: LinkedTab) => void;
   appConnectionError?: string | null;
 }
 
@@ -80,6 +82,7 @@ export function OverviewView({
     refreshSnapshot,
     resetSessionPeaks,
   } = useTelemetry();
+  const slowCheckRunning = useSlowCheck().startedAt !== null;
   const [busyPid, setBusyPid] = useState<number | null>(null);
   const [processQuery, setProcessQuery] = useState('');
   const [userAppsOnly, setUserAppsOnly] = useState(false);
@@ -313,11 +316,19 @@ export function OverviewView({
             <div className="mt-5 flex flex-wrap gap-2.5">
               <button
                 type="button"
+                disabled={slowCheckRunning}
+                onClick={() => void startSlowCheck()}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-strong px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60 dark:bg-emerald-accent dark:text-anchor"
+              >
+                <Gauge size={14} />
+                Why Is My PC Slow?
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate('cleaner')}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-strong px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
+                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/6 px-3.5 py-2 text-xs font-semibold text-on-anchor transition-colors hover:bg-white/12"
               >
                 Find Junk Files
-                <ArrowRight size={14} />
               </button>
               <button
                 type="button"
@@ -357,6 +368,8 @@ export function OverviewView({
           </div>
         </div>
       </section>
+
+      <SlowCheck onNavigate={onNavigate} />
 
       {/* Live Metric Strip: CPU / Memory / GPU */}
       <section className="grid grid-cols-1 gap-4 xl:grid-cols-3">

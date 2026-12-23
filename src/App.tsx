@@ -7,6 +7,7 @@ import { startTelemetryStream } from './lib/useTelemetry';
 import type {
   AccountStatus,
   LastUpdateResult,
+  LinkedTab,
   NavSection,
   SystemProfile,
   UpdaterStatus,
@@ -94,6 +95,7 @@ class ViewErrorBoundary extends Component<
 
 export function App() {
   const [section, setSection] = useState<NavSection>('overview');
+  const [linkedTab, setLinkedTab] = useState<LinkedTab | undefined>();
   const [dark, setDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('rigpulse:theme') === 'dark';
@@ -115,6 +117,11 @@ export function App() {
     }
     document.addEventListener('fullscreenchange', syncFullscreen);
     return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
+
+  const handleNavigate = useCallback((next: NavSection, tab?: LinkedTab) => {
+    setSection(next);
+    setLinkedTab(tab);
   }, []);
 
   const handleToggleFullscreen = useCallback(() => {
@@ -215,7 +222,7 @@ export function App() {
     <div className="flex min-h-screen bg-canvas text-ink">
       <Sidebar
         active={section}
-        onSelect={setSection}
+        onSelect={handleNavigate}
         isAdmin={profile ? profile.isAdmin : null}
         dark={dark}
         onToggleTheme={handleToggleTheme}
@@ -250,7 +257,7 @@ export function App() {
               {lastUpdate.outcome === 'failed' && section !== 'safety' && (
                 <button
                   type="button"
-                  onClick={() => setSection('safety')}
+                  onClick={() => handleNavigate('safety')}
                   className="shrink-0 text-current underline underline-offset-2 transition-opacity hover:opacity-80"
                 >
                   Try again
@@ -271,7 +278,7 @@ export function App() {
             <ViewErrorBoundary resetKey={section}>
               <OverviewView
                 profile={profile}
-                onNavigate={setSection}
+                onNavigate={handleNavigate}
                 appConnectionError={connectionError}
               />
             </ViewErrorBoundary>
@@ -282,10 +289,19 @@ export function App() {
                 {section === 'hardware' && <HardwareView />}
                 {section === 'cleaner' && <CleanerView isAdmin={isAdmin} />}
                 {section === 'optimizer' && (
-                  <OptimizerView isAdmin={isAdmin} hasBattery={hasBattery} />
+                  <OptimizerView
+                    isAdmin={isAdmin}
+                    hasBattery={hasBattery}
+                    initialTab={linkedTab === 'network' ? undefined : linkedTab}
+                  />
                 )}
                 {section === 'security' && <SecurityView isAdmin={isAdmin} />}
-                {section === 'diagnostics' && <DiagnosticsView isAdmin={isAdmin} />}
+                {section === 'diagnostics' && (
+                  <DiagnosticsView
+                    isAdmin={isAdmin}
+                    initialTab={linkedTab === 'network' ? linkedTab : undefined}
+                  />
+                )}
                 {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
                 {section === 'safety' && (
                   <SafetyView isAdmin={isAdmin} updater={updater} onUpdaterChange={setUpdater} />

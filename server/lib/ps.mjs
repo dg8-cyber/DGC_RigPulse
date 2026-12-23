@@ -235,7 +235,7 @@ export function readPowerShellError(stderr) {
     .trim();
 }
 
-function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
+function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
   return new Promise((resolve) => {
     const child = spawn(
       PS_EXE,
@@ -254,6 +254,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let timedOut = false;
+    let stopped = false;
     let bufferExceeded = false;
     let settled = false;
     let graceTimer = null;
@@ -280,6 +281,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
       if (graceTimer) {
         clearTimeout(graceTimer);
         graceTimer = null;
@@ -317,6 +319,15 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       timedOut: false,
     };
 
+    const stoppedResult = {
+      ok: false,
+      stdout: '',
+      stderr: '',
+      exitCode: 1,
+      timedOut: false,
+      stopped: true,
+    };
+
     const failOnMaxBuffer = () => {
       if (bufferExceeded || timedOut) return;
       bufferExceeded = true;
@@ -335,6 +346,13 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       });
     }, timeoutMs);
     timer.unref();
+
+    function stop() {
+      stopped = true;
+      terminateAndFinish(stoppedResult);
+    }
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
 
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -371,8 +389,8 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer }) {
       });
     });
     child.on('close', (code) => {
-      if (bufferExceeded) {
-        finish(tooMuchOutput);
+      if (bufferExceeded || stopped) {
+        finish(stopped ? stoppedResult : tooMuchOutput);
         return;
       }
       const rawCode = typeof code === 'number' ? code : 1;
@@ -529,16 +547,16 @@ export function execFileWithTreeTimeout(
 
 /**
  * Safely run a PowerShell script via Base64 UTF-16LE EncodedCommand (or UTF-8 stdin bootstrap if large).
- * Never passes untrusted input through cmd.exe shell parsing.
+ * Never passes untrusted input through cmd.exe shell parsing. Aborting `signal` stops the script.
  */
 export async function runPowerShell(script, options = {}) {
-  const { timeoutMs = 20000, maxBuffer = 10 * 1024 * 1024 } = options;
+  const { timeoutMs = 20000, maxBuffer = 10 * 1024 * 1024, signal } = options;
   const cleanScript = String(script ?? '').replace(/^\uFEFF+/, '');
   const fullScript = UTF8_PREAMBLE + cleanScript;
   const encoded = Buffer.from(fullScript, 'utf16le').toString('base64');
 
   if (encoded.length > MAX_ENCODED_COMMAND_CHARS) {
-    return runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer });
+    return runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal });
   }
 
   try {
@@ -552,7 +570,7 @@ export async function runPowerShell(script, options = {}) {
         '-EncodedCommand',
         encoded,
       ],
-      { timeoutMs, maxBuffer, env: buildCleanPowerShellEnv() }
+      { timeoutMs, maxBuffer, env: buildCleanPowerShellEnv(), signal }
     );
     return {
       ok: true,
@@ -562,7 +580,8 @@ export async function runPowerShell(script, options = {}) {
     };
   } catch (err) {
     const code = typeof err?.code === 'string' ? err.code : undefined;
-    const timedOut = Boolean(err?.timedOut || err?.killed);
+    const stopped = Boolean(err?.stopped);
+    const timedOut = Boolean(err?.timedOut || (err?.killed && !stopped));
     return {
       ok: false,
       stdout: (err?.stdout ?? '').toString().trim(),
@@ -570,6 +589,7 @@ export async function runPowerShell(script, options = {}) {
       exitCode: typeof err?.code === 'number' ? err.code : 1,
       code,
       timedOut,
+      stopped,
     };
   }
 }

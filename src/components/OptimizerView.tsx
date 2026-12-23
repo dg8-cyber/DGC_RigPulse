@@ -163,12 +163,14 @@ function AskFirst({
 export function OptimizerView({
   isAdmin,
   hasBattery = false,
+  initialTab = 'tweaks',
 }: {
   isAdmin: boolean;
   hasBattery?: boolean;
+  initialTab?: OptimizerTab;
 }) {
   const personalOffReason = usePersonalOffReason();
-  const [tab, setTab] = useState<OptimizerTab>('tweaks');
+  const [tab, setTab] = useState<OptimizerTab>(initialTab);
   const [plans, setPlans] = useState<PowerPlan[]>([]);
   const [hasUltimate, setHasUltimate] = useState(false);
   const [supportsUltimateUnlock, setSupportsUltimateUnlock] = useState(true);

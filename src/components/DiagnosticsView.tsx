@@ -157,8 +157,14 @@ function healthLabel(health: IntegrityRunResult['health']): string {
   }
 }
 
-export function DiagnosticsView({ isAdmin }: { isAdmin: boolean }) {
-  const [tab, setTab] = useState<DiagnosticsTab>('integrity');
+export function DiagnosticsView({
+  isAdmin,
+  initialTab = 'integrity',
+}: {
+  isAdmin: boolean;
+  initialTab?: DiagnosticsTab;
+}) {
+  const [tab, setTab] = useState<DiagnosticsTab>(initialTab);
   const [integrity, setIntegrity] = useState<IntegrityOverview | null>(null);
   const [network, setNetwork] = useState<NetworkDiagSnapshot | null>(null);
   const [probe, setProbe] = useState<NetworkProbeResult | null>(null);

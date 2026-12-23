@@ -8,6 +8,9 @@ export type NavSection =
   | 'drivers'
   | 'safety';
 
+/** The tabs of other screens that a button can open directly. */
+export type LinkedTab = 'tweaks' | 'startup' | 'services' | 'network';
+
 export interface GpuStaticInfo {
   name: string;
   driverVersion: string | null;
@@ -1082,4 +1085,49 @@ export interface FirewallAppRulesSnapshot {
     systemRules: number;
   };
   rules: FirewallAppRuleItem[];
+}
+
+export type SlowCheckLevel = 'high' | 'medium' | 'low';
+
+export type SlowCheckAction =
+  | { kind: 'open'; label: string; section: NavSection; tab?: LinkedTab }
+  | {
+      kind: 'end-task';
+      label: string;
+      appName: string;
+      pid: number;
+      processName: string;
+      startTime: string;
+    };
+
+/** Something that holds the PC back, or a small thing that is worth knowing. */
+export interface SlowCheckFinding {
+  area: string;
+  level: SlowCheckLevel;
+  title: string;
+  detail: string;
+  advice: string;
+  actions: SlowCheckAction[];
+  /** The apps that used the most of it, if apps are behind it. */
+  apps?: Array<{ name: string; file: string; amount: string; sharePct: number }>;
+}
+
+/** The answer to "Why is my PC slow?". The worst finding comes first. */
+export interface SlowCheckResult {
+  checkedAt: string;
+  state: 'slowed' | 'fine' | 'unknown';
+  title: string;
+  detail: string | null;
+  note: string | null;
+  actions: SlowCheckAction[];
+  findings: SlowCheckFinding[];
+  /** Everything that was looked at. The value is null where Windows gave no answer. */
+  areas: Array<{
+    id: string;
+    label: string;
+    value: string | null;
+    level: SlowCheckLevel | 'ok' | 'unknown';
+  }>;
+  /** How much of the processor RigPulse itself used during the check. */
+  ownPct: number | null;
 }

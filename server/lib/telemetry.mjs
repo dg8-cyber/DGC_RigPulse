@@ -937,9 +937,7 @@ async function runSingleHeavyRefresh() {
           startTime: p.startTime ?? null,
           signatureStatus: sigInfo.signatureStatus,
           signerName: sigInfo.signerName,
-          isProtected:
-            isProtectedProcessId(p.pid) ||
-            PROTECTED_PROCESS_NAMES.has(String(p.name || '').toLowerCase()),
+          isProtected: isProtectedProcess(p.pid, p.name),
         };
       });
       const rawVramTotalMb =
@@ -1089,6 +1087,11 @@ function isProtectedProcessId(pid) {
   if (numPid === process.pid) return true;
   if (Number.isInteger(process.ppid) && process.ppid > 0 && numPid === process.ppid) return true;
   return false;
+}
+
+/** Whether RigPulse refuses to end a process, because Windows needs it or because it is RigPulse itself. */
+export function isProtectedProcess(pid, name) {
+  return isProtectedProcessId(pid) || PROTECTED_PROCESS_NAMES.has(String(name || '').toLowerCase());
 }
 
 const PROTECTED_PS_LITERAL = Array.from(PROTECTED_PROCESS_NAMES)

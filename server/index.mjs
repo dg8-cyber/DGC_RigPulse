@@ -76,6 +76,7 @@ import {
   scanWindowsUpdateDrivers,
   scanWingetUpgrades,
 } from './lib/drivers.mjs';
+import { runSlowCheck } from './lib/slow-check.mjs';
 import { describeAccountContext, getAccountContext } from './lib/account-context.mjs';
 import { getDataDir, isChangeInProgress, readAuditEntries } from './lib/audit-store.mjs';
 import { logUnexpectedError } from './lib/error-log.mjs';
@@ -191,6 +192,23 @@ function sendJson(res, status, payload, extraHeaders = {}) {
     ...extraHeaders,
   });
   res.end(body);
+}
+
+/**
+ * Answers a request that takes a while. If it is cancelled or the window closes, the work stops.
+ * Await it, so that the server handles an unexpected error like any other.
+ */
+async function answerUnlessClosed(res, work) {
+  const abortController = new AbortController();
+  const onClose = () => abortController.abort();
+  res.once('close', onClose);
+  try {
+    const result = await work(abortController.signal);
+    if (abortController.signal.aborted || res.destroyed || res.writableEnded) return;
+    sendJson(res, result.ok ? 200 : result.status || 400, result);
+  } finally {
+    res.removeListener('close', onClose);
+  }
 }
 
 const MAX_JSON_BODY_BYTES = 256 * 1024;
@@ -816,20 +834,7 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'GET' && pathname === '/api/storage/analyze') {
           const targetPath = url.searchParams.get('path') || '';
-          const abortController = new AbortController();
-          const onAbort = () => {
-            if (!res.writableEnded) {
-              abortController.abort();
-            }
-          };
-          res.once('close', onAbort);
-          try {
-            const result = await analyzeStoragePath(targetPath, { signal: abortController.signal });
-            if (abortController.signal.aborted || res.destroyed || res.writableEnded) return;
-            return sendJson(res, result.ok ? 200 : result.status || 400, result);
-          } finally {
-            res.removeListener('close', onAbort);
-          }
+          return await answerUnlessClosed(res, (signal) => analyzeStoragePath(targetPath, { signal }));
         }
 
         if (method === 'POST' && pathname === '/api/storage/open-explorer') {
@@ -971,6 +976,10 @@ export function createRigPulseServer(options = {}) {
         if (method === 'GET' && pathname === '/api/diagnostics/sockets') {
           const result = await getActiveSocketsDiagnostics();
           return sendJson(res, result.ok ? 200 : 500, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/diagnostics/slow-check') {
+          return await answerUnlessClosed(res, (signal) => runSlowCheck({ port: getActivePort(), signal }));
         }
 
         // Security Center: PC Security Checkup, Antivirus Exclusions Audit, Camera/Mic/Location Privacy Log

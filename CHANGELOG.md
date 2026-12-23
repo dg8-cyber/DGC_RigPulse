@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Why Is My PC Slow?** (`OverviewView`, `SlowCheck`, `server/lib/slow-check.mjs`, `server/lib/slow-check-verdict.mjs`): A new button on **Overview** watches your PC for 30 seconds while you use it. Then it says in plain words what is holding your PC back, which app is behind it, and what to do next. It looks at the processor, memory, drives, apps that stopped responding, the graphics card, free space, drive health, and waiting restarts. If nothing is wrong, or if Windows did not answer, it says so. Its buttons open the right screen of RigPulse, or close an app after asking you first. The check itself only reads, and nothing leaves your PC.
+
 ### Fixed
 - **End Task Works on a PC That Hardly Reacts** (`server/lib/telemetry.mjs`): RigPulse gave Windows 6 seconds to close an app or to change its priority. A PC that is very busy or out of memory can need longer than that, so **End Task** failed just when it was needed most. RigPulse now waits for up to a minute.
 - **Copies From Scoop Open and Keep Their Data** (`launcher`, `server/lib/audit-store.mjs`, `server/lib/error-log.mjs`): If you installed RigPulse with Scoop, its Start menu entry only said "DGC_RigPulse could not start". Opened from its own folder, it could not save anything, so it refused every change. It now opens from the Start menu, and your settings, profiles, and history stay in Scoop's `persist` folder, also after `scoop update`. The cause was the links that Scoop puts in place of the app's folder and its `data` folder. RigPulse still refuses any other link in place of the `data` folder.
