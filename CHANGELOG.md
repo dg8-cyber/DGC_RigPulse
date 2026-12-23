@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-23
+
 ### Changed
 - **Overview Says How Your PC Is Doing** (`OverviewView`, `PcStatus`, `LiveReadings`, `DriveSpace`, `Sidebar`, `src/lib/pcChecks.ts`): The first screen showed many numbers, but not what they mean. It now says in one sentence whether your PC is fine, and lists what is worth a look, each with a button that leads to the right screen: a drive that may be failing, low space, protections that are off, devices without a driver, and blue screens. The menu shows how many of them wait on each screen. If Windows gives no answer to a check, the screen says so. The checks only read. They run when RigPulse opens, after you leave a screen where you may have fixed something, and when you click **Check Again**. The live readings now fit into one row, and **Show Details** has the rest.
 - **Apps Instead of Single Programs** (`RunningApps`, `src/lib/useTelemetry.ts`, `server/lib/apps.mjs`, `server/lib/telemetry.mjs`, `server/lib/telemetry-worker.ps1`): **Overview** listed single programs under names such as "msedgewebview2", and one browser could fill the whole list. It now shows the 12 apps that use the most memory, under names that people know, and adds up everything that belongs to them. The memory is counted like in Task Manager. **Close App** closes the whole app after asking you first. A click on an app shows its programs, who made it, and their priority. The search and the sorting are gone, because the list no longer needs them. To go easy on your processor, RigPulse reads the list only every 9 seconds, and at once after you close an app or change a priority.
@@ -173,7 +175,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.3.0...v1.4.0
