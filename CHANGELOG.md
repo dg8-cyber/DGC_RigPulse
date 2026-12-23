@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **End Task Works on a PC That Hardly Reacts** (`server/lib/telemetry.mjs`): RigPulse gave Windows 6 seconds to close an app or to change its priority. A PC that is very busy or out of memory can need longer than that, so **End Task** failed just when it was needed most. RigPulse now waits for up to a minute.
 - **Copies From Scoop Open and Keep Their Data** (`launcher`, `server/lib/audit-store.mjs`, `server/lib/error-log.mjs`): If you installed RigPulse with Scoop, its Start menu entry only said "DGC_RigPulse could not start". Opened from its own folder, it could not save anything, so it refused every change. It now opens from the Start menu, and your settings, profiles, and history stay in Scoop's `persist` folder, also after `scoop update`. The cause was the links that Scoop puts in place of the app's folder and its `data` folder. RigPulse still refuses any other link in place of the `data` folder.
 
 ## [1.4.1] - 2026-12-22

@@ -1215,7 +1215,8 @@ async function runProtectedProcessMutation(
       if ($null -ne $p) { $p.Dispose() }
     }
   `;
-  return runPowerShellJson(script, { timeoutMs: 6000 });
+  // People end apps when the PC is out of memory, and then PowerShell alone needs many seconds to start
+  return runPowerShellJson(script, { timeoutMs: 60_000 });
 }
 
 export async function setProcessPriority(pid, priority, opts = {}) {
