@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { ApiRequestError, apiGet, getSessionToken, resetSessionToken } from './api';
 import { setRunningJobs } from './useJobs';
-import type { RunningJob, TelemetrySnapshot } from '../types/rigpulse';
+import type { DiskItem, RunningJob, TelemetrySnapshot } from '../types/rigpulse';
 
 const HISTORY_LIMIT = 28;
 const INITIAL_RETRY_MS = 1500;
@@ -25,6 +25,7 @@ export interface TelemetryStoreState {
   ramHistory: number[];
   diskIoHistory: number[];
   netIoHistory: number[];
+  gpuHistory: number[];
   sessionPeaks: TelemetrySessionPeaks;
   connected: boolean;
   connectionError: string | null;
@@ -55,6 +56,7 @@ let state: TelemetryStoreState = {
   ramHistory: [],
   diskIoHistory: [],
   netIoHistory: [],
+  gpuHistory: [],
   sessionPeaks: EMPTY_PEAKS,
   connected: false,
   connectionError: null,
@@ -132,11 +134,9 @@ let probeController: AbortController | null = null;
 let retryTimer: number | null = null;
 let reconnectAttempt = 0;
 let connectGeneration = 0;
-let telemetrySeq = 0;
 let refreshInFlightCount = 0;
 
 function applyTelemetrySample(snap: TelemetrySnapshot, { fromSse }: { fromSse: boolean }) {
-  telemetrySeq += 1;
   setState({
     telemetry: snap,
     cpuHistory: [...state.cpuHistory.slice(-(HISTORY_LIMIT - 1)), snap.cpu.totalPct],
@@ -149,6 +149,7 @@ function applyTelemetrySample(snap: TelemetrySnapshot, { fromSse }: { fromSse: b
       ...state.netIoHistory.slice(-(HISTORY_LIMIT - 1)),
       snap.networkIo?.totalBitsPerSec ?? 0,
     ],
+    gpuHistory: [...state.gpuHistory.slice(-(HISTORY_LIMIT - 1)), snap.gpu.utilizationPct ?? 0],
     sessionPeaks: computeNextPeaks(state.sessionPeaks, snap),
     ...(fromSse
       ? { connected: true, connectionError: null }
@@ -180,7 +181,7 @@ function scheduleReconnect(generation: number, reason?: string) {
   setState({
     connected: false,
     connectionError:
-      reason || `Telemetry stream disconnected. Retrying in ${Math.round(delay / 1000)}s...`,
+      reason || `The live readings have stopped. Trying again in ${Math.round(delay / 1000)} seconds.`,
   });
   retryTimer = window.setTimeout(() => {
     retryTimer = null;
@@ -275,7 +276,7 @@ async function openStream(generation: number) {
       });
       return;
     }
-    scheduleReconnect(generation, err instanceof Error ? err.message : 'Telemetry stream error.');
+    scheduleReconnect(generation, err instanceof Error ? err.message : 'The live readings have stopped.');
   }
 }
 
@@ -307,14 +308,13 @@ export function startTelemetryStream(): () => void {
 export async function refreshTelemetrySnapshot(): Promise<
   { ok: true } | { ok: false; error: string }
 > {
-  const startSeq = telemetrySeq;
   refreshInFlightCount += 1;
   setState({ refreshing: true });
   try {
-    const res = await apiGet<{ ok: true; snapshot: TelemetrySnapshot }>('/api/telemetry/snapshot');
-    // Only apply if no newer SSE frame or refresh landed while this request was in flight
-    if (telemetrySeq === startSeq) {
-      applyTelemetrySample(res.snapshot, { fromSse: false });
+    const { snapshot } = await apiGet<{ ok: true; snapshot: TelemetrySnapshot }>('/api/telemetry/snapshot');
+    // One that was made later may have arrived first
+    if (!state.telemetry || snapshot.timestamp > state.telemetry.timestamp) {
+      applyTelemetrySample(snapshot, { fromSse: false });
     }
     return { ok: true };
   } catch (err) {
@@ -337,4 +337,16 @@ export function useTelemetry(): UseTelemetryResult {
     refreshSnapshot,
     resetSessionPeaks,
   };
+}
+
+const NO_DISKS: DiskItem[] = [];
+let lastDisks = NO_DISKS;
+
+/** Only the drives, for parts of the app that don't have to follow every reading. */
+export function useDisks(): DiskItem[] {
+  return useSyncExternalStore(subscribe, () => {
+    const disks = state.telemetry?.disks ?? NO_DISKS;
+    if (JSON.stringify(disks) !== JSON.stringify(lastDisks)) lastDisks = disks;
+    return lastDisks;
+  });
 }

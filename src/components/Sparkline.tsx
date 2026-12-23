@@ -67,69 +67,6 @@ export const Sparkline = memo(function Sparkline({
   );
 });
 
-interface RadialGaugeProps {
-  /** 0-100, or null while there is nothing to show yet */
-  percent: number | null;
-  label: string;
-  tone: keyof typeof STROKE_MAP;
-  size?: number;
-}
-
-export const RadialGauge = memo(function RadialGauge({
-  percent,
-  label,
-  tone,
-  size = 104,
-}: RadialGaugeProps) {
-  const filled = percent === null ? 0 : Math.max(0, Math.min(100, Math.round(percent)));
-  const r = 42;
-  const circ = 2 * Math.PI * r;
-  const dashOffset = circ * (1 - filled / 100);
-
-  return (
-    <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
-      <svg
-        role="img"
-        viewBox="0 0 100 100"
-        width={size}
-        height={size}
-        shapeRendering="geometricPrecision"
-        aria-label={percent === null ? `${label}: not measured yet` : `${label}: ${filled}%`}
-      >
-        <circle
-          cx="50"
-          cy="50"
-          r={r}
-          fill="none"
-          stroke="currentColor"
-          className="text-white/12"
-          strokeWidth="8"
-        />
-        <circle
-          cx="50"
-          cy="50"
-          r={r}
-          fill="none"
-          className={cn(STROKE_MAP[tone], 'transition-[stroke-dashoffset] duration-300 ease-out')}
-          strokeWidth="8"
-          strokeLinecap={filled > 0 ? 'round' : 'butt'}
-          strokeDasharray={circ}
-          strokeDashoffset={dashOffset}
-          transform="rotate(-90 50 50)"
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <span className="font-display text-2xl font-bold numeric-kpi text-on-anchor">
-          {percent === null ? '—' : `${filled}%`}
-        </span>
-        <span className="mt-0.5 text-[10px] font-medium uppercase tracking-wider text-on-anchor-muted">
-          {label}
-        </span>
-      </div>
-    </div>
-  );
-});
-
 export const RigPulseMark = memo(function RigPulseMark({ className }: { className?: string }) {
   return (
     <svg

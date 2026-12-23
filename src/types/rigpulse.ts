@@ -9,7 +9,7 @@ export type NavSection =
   | 'safety';
 
 /** The tabs of other screens that a button can open directly. */
-export type LinkedTab = 'tweaks' | 'startup' | 'services' | 'network';
+export type LinkedTab = 'storage' | 'tweaks' | 'startup' | 'services' | 'network' | 'reliability';
 
 export interface GpuStaticInfo {
   name: string;
@@ -51,17 +51,32 @@ export interface AccountStatus {
 
 export type SignatureStatus = 'verified' | 'unsigned' | 'invalid' | 'unknown';
 
-export interface ProcessItem {
+/** One of the programs that an app consists of. */
+export interface AppProgram {
   pid: number;
   name: string;
   memoryBytes: number;
-  cpuSeconds: number;
-  threads: number;
-  priority: string;
-  startTime?: string | null;
-  signatureStatus?: SignatureStatus;
-  signerName?: string | null;
-  isProtected?: boolean;
+  /** Null when Windows did not say it. */
+  priority: string | null;
+  startTime: string | null;
+  signatureStatus: SignatureStatus;
+  signerName: string | null;
+  /** No other program of the app has started it. When all of these end, the app is closed. */
+  isMain: boolean;
+  isProtected: boolean;
+}
+
+export interface RunningApp {
+  id: string;
+  /** The name people know it by, such as "Google Chrome". */
+  name: string;
+  /** "own" is RigPulse itself. */
+  kind: 'app' | 'browser' | 'sync' | 'service' | 'windows' | 'own';
+  memoryBytes: number;
+  canClose: boolean;
+  programCount: number;
+  /** Only the biggest ones, with the main programs first. */
+  programs: AppProgram[];
 }
 
 export interface DiskItem {
@@ -118,8 +133,8 @@ export interface TelemetrySnapshot {
   diskIo?: DiskIoMetrics;
   networkIo?: NetworkIoMetrics;
   disks: DiskItem[];
-  processes: ProcessItem[];
-  selfRssBytes: number;
+  /** The apps that use the most memory. */
+  apps: RunningApp[];
 }
 
 export interface CleanerTarget {

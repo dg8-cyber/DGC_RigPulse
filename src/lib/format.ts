@@ -104,6 +104,12 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   return new Date(ms).toLocaleDateString();
 }
 
+/** "a", "a and b", or "a, b, and c". */
+export function joinWords(words: string[]): string {
+  if (words.length < 3) return words.join(' and ');
+  return `${words.slice(0, -1).join(', ')}, and ${words.at(-1)}`;
+}
+
 export function safeHttpsUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   try {

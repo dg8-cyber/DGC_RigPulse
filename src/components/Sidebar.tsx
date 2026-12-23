@@ -15,12 +15,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
-import type { NavSection, UpdaterStatus } from '../types/rigpulse';
+import { findWhatNeedsALook, usePcChecks } from '../lib/pcChecks';
+import { useDisks } from '../lib/useTelemetry';
+import type { LinkedTab, NavSection, UpdaterStatus } from '../types/rigpulse';
 import { RigPulseMark } from './Sparkline';
 
 interface SidebarProps {
   active: NavSection;
-  onSelect: (section: NavSection) => void;
+  onSelect: (section: NavSection, tab?: LinkedTab) => void;
   isAdmin: boolean | null;
   dark: boolean;
   onToggleTheme: () => void;
@@ -56,6 +58,8 @@ export const Sidebar = memo(function Sidebar({
   hostname,
   updater,
 }: SidebarProps) {
+  const findings = findWhatNeedsALook(usePcChecks(), useDisks());
+
   return (
     <aside className="sticky top-0 flex h-screen w-[236px] shrink-0 flex-col overflow-y-auto border-r border-border bg-card px-4 py-5">
       {/* Brand header — zero decorative dots, zero duplicated subtitles */}
@@ -76,11 +80,13 @@ export const Sidebar = memo(function Sidebar({
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isSelected = active === item.id;
+          const itsFindings = findings.filter(({ section }) => section === item.id);
+          const count = itsFindings.reduce((total, finding) => total + finding.count, 0);
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelect(item.id)}
+              onClick={() => onSelect(item.id, itsFindings[0]?.tab)}
               aria-current={isSelected ? 'page' : undefined}
               className={cn(
                 'group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13.5px] font-medium transition-colors',
@@ -99,7 +105,15 @@ export const Sidebar = memo(function Sidebar({
                     : 'text-ink-muted group-hover:text-ink'
                 )}
               />
-              <span className="truncate">{item.label}</span>
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {count > 0 && (
+                <span
+                  title={`${count} ${count === 1 ? 'thing' : 'things'} worth a look`}
+                  className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-amber-strong px-1.5 text-xs font-semibold text-white numeric-table dark:bg-amber-accent dark:text-anchor"
+                >
+                  {count}
+                </span>
+              )}
             </button>
           );
         })}

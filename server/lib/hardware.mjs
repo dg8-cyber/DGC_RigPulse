@@ -1,5 +1,6 @@
 import os from 'node:os';
 import { runPowerShellJson } from './ps.mjs';
+import { cleanSmbiosValue } from './smbios.mjs';
 import { scoreGpuPriority } from './telemetry.mjs';
 
 let cachedHardware = null;
@@ -47,17 +48,6 @@ const BATTERY_STATUS_LABELS = {
   10: 'Undefined',
   11: 'Partially Charged',
 };
-
-const SMBIOS_PLACEHOLDER_RE =
-  /^(?:unknown|undefined|not\s+specified|none|n\/a|default\s+string|to\s+be\s+filled\s+by\s+o\.?e\.?m\.?|system\s+manufacturer|0+)$/i;
-
-export function cleanSmbiosValue(value) {
-  const cleaned = typeof value === 'string' ? value.trim() : '';
-  if (!cleaned || SMBIOS_PLACEHOLDER_RE.test(cleaned)) {
-    return null;
-  }
-  return cleaned;
-}
 
 function toNonNegativeInt(value) {
   if (

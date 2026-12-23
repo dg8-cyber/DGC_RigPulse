@@ -112,9 +112,15 @@ const FREE_SPACE_TEXT = {
   coral: 'text-coral-accent',
 } as const;
 
-export function CleanerView({ isAdmin }: { isAdmin: boolean }) {
+export function CleanerView({
+  isAdmin,
+  initialTab = 'caches',
+}: {
+  isAdmin: boolean;
+  initialTab?: CleanerTab;
+}) {
   const personalOffReason = usePersonalOffReason();
-  const [activeTab, setActiveTab] = useState<CleanerTab>('caches');
+  const [activeTab, setActiveTab] = useState<CleanerTab>(initialTab);
 
   // Cache cleaner state
   const [scanState, setScanState] = useState<

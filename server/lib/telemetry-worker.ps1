@@ -2,7 +2,10 @@
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ProgressPreference = 'SilentlyContinue'
-$script:SigCache = @{}
+$script:Paths = @{}      # Which file a running program comes from
+$script:Files = @{}      # The title and the signature of a program file
+$script:OwnWindows = @{} # Whether a running browser is the window of RigPulse
+$BROWSERS = 'chrome', 'msedge', 'brave'
 
 function ConvertTo-SafeInt64($Value, [bool]$Nullable = $false) {
   $fallback = if ($Nullable) { $null } else { [int64]0 }
@@ -44,75 +47,133 @@ function ConvertTo-SafeInt64($Value, [bool]$Nullable = $false) {
   }
 }
 
-function Collect-Telemetry([bool]$IncludeGpuFallback) {
-  $uncachedSigChecks = 0
-  $procs = @(Get-Process -ErrorAction SilentlyContinue |
-    Sort-Object WorkingSet64 -Descending |
-    Select-Object -First 14 |
-    ForEach-Object {
-      $prio = 'Normal'
-      try {
-        if ($null -ne $_.PriorityClass) { $prio = $_.PriorityClass.ToString() }
-      } catch {}
-      $cpuSec = 0
-      try {
-        $cpuVal = $_.CPU
-        if ($null -ne $cpuVal) {
-          $cpuDbl = [double]$cpuVal
-          if (-not [double]::IsNaN($cpuDbl) -and -not [double]::IsInfinity($cpuDbl) -and $cpuDbl -ge 0) {
-            $cpuSec = [math]::Round($cpuDbl, 1)
-          }
-        }
-      } catch {}
-      $threadCount = 0
-      try { $threadCount = [int]$_.Threads.Count } catch {}
-      $startTimeIso = $null
-      try {
-        $stVal = $_.StartTime
-        if ($null -ne $stVal) {
-          $startTimeIso = $stVal.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-        }
-      } catch {}
-      $sigStatus = $null
-      $sigSubject = $null
-      try {
-        $procPath = $null
-        try { $procPath = $_.Path } catch {}
-        if ($procPath -and [string]::IsNullOrWhiteSpace($procPath) -eq $false) {
-          $sigKey = $procPath.ToLowerInvariant()
-          if ($script:SigCache.ContainsKey($sigKey)) {
-            $c = $script:SigCache[$sigKey]
-            $sigStatus = $c.status
-            $sigSubject = $c.subject
-          } elseif ($uncachedSigChecks -lt 3) {
-            $uncachedSigChecks += 1
-            $sig = Get-AuthenticodeSignature -LiteralPath $procPath -ErrorAction SilentlyContinue
-            if ($sig) {
-              $sigStatus = [string]$sig.Status
-              if ($sig.SignerCertificate -and $sig.SignerCertificate.Subject) {
-                $sigSubject = [string]$sig.SignerCertificate.Subject
-              }
-            }
-            if ($script:SigCache.Count -ge 200) {
-              $script:SigCache.Clear()
-            }
-            $script:SigCache[$sigKey] = @{ status = $sigStatus; subject = $sigSubject }
-          }
-        }
-      } catch {}
-      [PSCustomObject]@{
-        pid = $_.Id
-        name = $_.ProcessName
-        memoryBytes = (ConvertTo-SafeInt64 $_.WorkingSet64)
-        cpuSeconds = $cpuSec
-        threads = $threadCount
-        priority = $prio
-        startTime = $startTimeIso
-        signatureStatus = $sigStatus
-        signerSubject = $sigSubject
-      }
-    })
+# Everything that runs. This happens every few seconds, so it only reads what Windows has at hand.
+function Get-Programs($Processes) {
+  $counters = @{}
+  foreach ($row in Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,CreatingProcessID,ElapsedTime,WorkingSetPrivate -ErrorAction SilentlyContinue) {
+    $counters["$($row.IDProcess)"] = $row
+  }
+  # These counters are broken on some PCs. Then it takes a slower way to see which program started which.
+  $parents = @{}
+  if ($counters.Count -eq 0) {
+    foreach ($row in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId -ErrorAction SilentlyContinue) {
+      $parents["$($row.ProcessId)"] = $row.ParentProcessId
+    }
+  }
+  foreach ($process in $Processes) {
+    $row = $counters["$($process.Id)"]
+    $started = $null
+    try {
+      # This counter holds the moment at which the program was started
+      $started = if ($row) { [DateTime]::FromFileTimeUtc([int64]$row.ElapsedTime) } else { $process.StartTime.ToUniversalTime() }
+    } catch {}
+    [PSCustomObject]@{
+      pid = $process.Id
+      parentPid = if ($row) { $row.CreatingProcessID } else { $parents["$($process.Id)"] }
+      name = $process.ProcessName
+      # Without the memory it shares with other programs, like Task Manager
+      memoryBytes = ConvertTo-SafeInt64 $(if ($row) { $row.WorkingSetPrivate } else { $process.WorkingSet64 })
+      startTime = if ($started) { $started.ToString('o', [Globalization.CultureInfo]::InvariantCulture) } else { $null }
+    }
+  }
+}
 
+# RigPulse's own window is a browser too. Only the command that opened it tells them apart.
+function Find-OwnWindows($Programs, $ById) {
+  foreach ($p in $Programs) {
+    if ($BROWSERS -notcontains $p.name -or $ById["$($p.parentPid)"].name -eq $p.name) { continue }
+    $key = "$($p.pid) $($p.startTime)"
+    if (-not $script:OwnWindows.ContainsKey($key)) {
+      $command = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.pid)" -Property CommandLine -ErrorAction SilentlyContinue).CommandLine
+      $script:OwnWindows[$key] = $command -like '*--app=*//127.0.0.1:*' -and $command -like '*\app-profile*'
+    }
+    if ($script:OwnWindows[$key]) { $p.pid }
+  }
+}
+
+# More about the programs of the biggest apps. This opens each of them, so the rest is left out.
+function Get-ProgramDetails($Programs, $ById, $Processes) {
+  $sizes = @{}
+  foreach ($p in $Programs) { $sizes[$p.name] += $p.memoryBytes }
+  $names = @($sizes.Keys | Sort-Object { $sizes[$_] } -Descending | Select-Object -First 24)
+  # The program that started them may belong to the same app, so it has to be known as well
+  $names += foreach ($p in $Programs) {
+    if ($names -contains $p.name) { $ById["$($p.parentPid)"].name }
+  }
+  $processById = @{}
+  foreach ($process in $Processes) { $processById["$($process.Id)"] = $process }
+
+  $newSignatures = 0
+  $script:HasUncheckedFiles = $false
+  $count = @{}
+  foreach ($p in $Programs | Sort-Object memoryBytes -Descending) {
+    if ($p.name -eq 'svchost' -or $names -notcontains $p.name) { continue }
+    # An app can only be closed when all programs that started its others are known
+    $isMain = $ById["$($p.parentPid)"].name -ne $p.name
+    $count[$p.name] += 1
+    if (-not $isMain -and $count[$p.name] -gt 12) { continue }
+
+    $process = $processById["$($p.pid)"]
+    $key = "$($p.pid) $($p.startTime)"
+    if (-not $script:Paths.ContainsKey($key)) {
+      if ($script:Paths.Count -ge 500) { $script:Paths.Clear() }
+      $script:Paths[$key] = $null
+      try { $script:Paths[$key] = $process.Path } catch {}
+    }
+    $path = $script:Paths[$key]
+    $fromWindows = if ($path) { $path -like "$env:SystemRoot\*" } else { $null }
+
+    $file = $null
+    if ($path) {
+      if (-not $script:Files.ContainsKey($path)) {
+        if ($script:Files.Count -ge 200) { $script:Files.Clear() }
+        $script:Files[$path] = @{}
+        try { $script:Files[$path].title = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileDescription } catch {}
+      }
+      $file = $script:Files[$path]
+      # Checking a signature reads the whole file, so only a few of them at a time
+      if (-not $file.checked -and -not $fromWindows) {
+        if ($newSignatures -lt 3) {
+          $newSignatures += 1
+          $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue
+          $file.checked = $true
+          $file.status = [string]$signature.Status
+          $file.subject = [string]$signature.SignerCertificate.Subject
+        } else {
+          $script:HasUncheckedFiles = $true
+        }
+      }
+    }
+    $priority = $null
+    try { $priority = [string]$process.PriorityClass } catch {}
+    [PSCustomObject]@{
+      pid = $p.pid
+      title = $file.title
+      fromWindows = $fromWindows
+      priority = $priority
+      signatureStatus = $file.status
+      signerSubject = $file.subject
+    }
+  }
+}
+
+# What the list of apps on the Overview is made of
+function Get-RunningPrograms {
+  $processes = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne 0 })
+  $programs = @(Get-Programs $processes)
+  $programById = @{}
+  foreach ($p in $programs) { $programById["$($p.pid)"] = $p }
+  $programDetails = @(Get-ProgramDetails $programs $programById $processes)
+  foreach ($process in $processes) { $process.Dispose() }
+  [PSCustomObject]@{
+    programs = $programs
+    programDetails = $programDetails
+    ownWindows = @(Find-OwnWindows $programs $programById)
+    hasUncheckedFiles = $script:HasUncheckedFiles
+  }
+}
+
+function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
   $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -Property DeviceID,VolumeName,Size,FreeSpace -ErrorAction SilentlyContinue |
     ForEach-Object {
       [PSCustomObject]@{
@@ -220,7 +281,7 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
   }
 
   return [PSCustomObject]@{
-    processes = $procs
+    running = if ($IncludePrograms) { Get-RunningPrograms } else { $null }
     disks = $disks
     memoryDetail = [PSCustomObject]@{
       cachedBytes = $cachedMemBytes
@@ -244,13 +305,14 @@ function Collect-Telemetry([bool]$IncludeGpuFallback) {
 }
 
 while ($null -ne ($cmd = [Console]::In.ReadLine())) {
-  $trimmed = $cmd.Trim()
-  if ($trimmed -eq 'EXIT') {
+  # Such as "SAMPLE" or "SAMPLE GPU APPS"
+  $words = $cmd.Trim() -split ' '
+  if ($words[0] -eq 'EXIT') {
     break
   }
-  if ($trimmed -eq 'SAMPLE_FULL' -or $trimmed -eq 'SAMPLE_NO_GPU') {
+  if ($words[0] -eq 'SAMPLE') {
     try {
-      $payload = Collect-Telemetry ($trimmed -eq 'SAMPLE_FULL')
+      $payload = Collect-Telemetry ($words -contains 'GPU') ($words -contains 'APPS')
       $json = $payload | ConvertTo-Json -Depth 4 -Compress
       [Console]::Out.WriteLine("@@RIGPULSE_JSON@@$json")
       [Console]::Out.Flush()

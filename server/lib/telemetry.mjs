@@ -10,8 +10,10 @@ import {
   runPowerShellJson,
   windowsProgram,
 } from './ps.mjs';
+import { findMainPrograms, groupIntoApps, withoutExe } from './apps.mjs';
 import { appendAuditEntry } from './audit-store.mjs';
 import { normalizeAuthenticodeStatus } from './security.mjs';
+import { cleanSmbiosValue } from './smbios.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TELEMETRY_WORKER_SCRIPT = path.join(__dirname, 'telemetry-worker.ps1');
@@ -19,6 +21,11 @@ const JSON_PREFIX = '@@RIGPULSE_JSON@@';
 const ERR_PREFIX = '@@RIGPULSE_ERR@@';
 const MAX_WORKER_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_WORKER_STDERR_CHARS = 2048;
+// How many apps the Overview lists, and how many programs of each
+const MAX_APPS = 12;
+const MAX_PROGRAMS_PER_APP = 12;
+// Asking Windows about every running program is the most work, so not every reading does it
+const READ_APPS_EVERY_MS = 8000;
 
 const PROTECTED_PROCESS_NAMES = new Set([
   'system',
@@ -64,7 +71,7 @@ let nvidiaSmiCooldownUntil = 0;
 let cachedHeavy = {
   updatedAt: null,
   gpuUpdatedAt: null,
-  processes: [],
+  apps: [],
   disks: [],
   gpu: {
     name: 'Detecting...',
@@ -100,6 +107,7 @@ let cachedHeavy = {
 };
 let prevDiskIoRaw = null;
 let prevNetworkIoRaw = null;
+let appsReadAt = -Infinity;
 let heavyInFlight = false;
 let heavyInFlightPromise = null;
 let pendingFreshHeavyPromise = null;
@@ -322,7 +330,7 @@ function ensureTelemetryWorker() {
   return child;
 }
 
-function queryTelemetryWorker(includeGpuFallback, timeoutMs = 12000) {
+function queryTelemetryWorker({ gpu = false, apps = false }, timeoutMs = 12000) {
   if (workerPending) {
     return workerPending.promise;
   }
@@ -353,7 +361,7 @@ function queryTelemetryWorker(includeGpuFallback, timeoutMs = 12000) {
 
   workerPending = { promise, resolve: resolvePending, timer, child };
   try {
-    child.stdin.write(includeGpuFallback ? 'SAMPLE_FULL\n' : 'SAMPLE_NO_GPU\n');
+    child.stdin.write(`SAMPLE${gpu ? ' GPU' : ''}${apps ? ' APPS' : ''}\n`);
   } catch (err) {
     clearTimeout(timer);
     workerPending = null;
@@ -679,6 +687,7 @@ export async function getStaticProfile() {
       $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
       $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
       $batteries = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
+      $memory = Get-CimInstance Win32_PhysicalMemory -Property Capacity -ErrorAction SilentlyContinue | Measure-Object Capacity -Sum
       $regVramMap = @{}
       Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
         Where-Object { $_.PSChildName -match '^\\d{4}$' } |
@@ -722,6 +731,7 @@ export async function getStaticProfile() {
         cpuCores = $cpu.NumberOfCores
         cpuThreads = $cpu.NumberOfLogicalProcessors
         cpuMaxMhz = $cpu.MaxClockSpeed
+        installedRamBytes = $memory.Sum
         boardManufacturer = $board.Manufacturer
         boardProduct = $board.Product
         biosVersion = $bios.SMBIOSBIOSVersion
@@ -746,9 +756,10 @@ export async function getStaticProfile() {
       cpuCores: info.cpuCores || cpus.length,
       cpuThreads: info.cpuThreads || cpus.length,
       cpuMaxMhz: info.cpuMaxMhz || cpus[0]?.speed || 0,
-      totalRamBytes: os.totalmem(),
-      boardManufacturer: info.boardManufacturer || 'Unknown',
-      boardProduct: info.boardProduct || '',
+      // Windows keeps a little for itself, so what it can use would be "31 GB" on a PC with 32 GB
+      totalRamBytes: info.installedRamBytes || os.totalmem(),
+      boardManufacturer: cleanSmbiosValue(info.boardManufacturer) ?? 'Unknown',
+      boardProduct: cleanSmbiosValue(info.boardProduct) ?? '',
       biosVersion: info.biosVersion || '',
       biosDate: info.biosDate || null,
       hasBattery: Boolean(info.hasBattery),
@@ -870,9 +881,64 @@ function hasMemoryDetailValues(detail) {
   );
 }
 
+const toList = (value) => (value == null ? [] : [value].flat());
+
+/** The apps that use the most memory, from what telemetry-worker.ps1 says about the running programs. */
+export function listBiggestApps({ programs, programDetails, ownWindows }) {
+  const detailsByPid = new Map(toList(programDetails).map((details) => [details.pid, details]));
+  const running = toList(programs).map((program) => {
+    const details = detailsByPid.get(program.pid);
+    return {
+      ...program,
+      ...details,
+      id: program.name.toLowerCase(),
+      // Windows does not say where its most protected programs are, so their names have to do
+      fromWindows: details?.fromWindows ?? (isProtectedProcess(program.pid, program.name) || null),
+      ownWindow: toList(ownWindows).includes(program.pid),
+    };
+  });
+  return groupIntoApps(running, process.pid)
+    .map((app) => ({ ...app, memoryBytes: app.programs.reduce((total, p) => total + p.memoryBytes, 0) }))
+    .sort((a, b) => b.memoryBytes - a.memoryBytes)
+    .slice(0, MAX_APPS)
+    .map((app) => {
+      const main = findMainPrograms(app);
+      const isMain = (program) => main.includes(program);
+      const canClose =
+        app.kind !== 'windows' &&
+        app.kind !== 'own' &&
+        // Without its parent, a program could also be a part of RigPulse's own window
+        main.every((program) => program.parentPid != null && canEndProgram(program));
+      return {
+        id: app.id,
+        name: app.name,
+        kind: app.kind,
+        memoryBytes: app.memoryBytes,
+        canClose,
+        programCount: app.programs.length,
+        programs: app.programs
+          .sort((a, b) => isMain(b) - isMain(a) || b.memoryBytes - a.memoryBytes)
+          // Closing an app means ending all of its main programs, so none of them may be missing
+          .slice(0, canClose ? Math.max(MAX_PROGRAMS_PER_APP, main.length) : MAX_PROGRAMS_PER_APP)
+          .map((program) => ({
+            pid: program.pid,
+            name: program.name,
+            memoryBytes: program.memoryBytes,
+            priority: program.priority ?? null,
+            startTime: program.startTime ?? null,
+            isMain: isMain(program),
+            isProtected: isProtectedProcess(program.pid, program.name),
+            ...normalizeAuthenticodeStatus(program.signatureStatus, program.signerSubject),
+          })),
+      };
+    });
+}
+
 async function runSingleHeavyRefresh() {
   heavyInFlight = true;
   const gen = workerGeneration;
+  const startedAt = performance.now();
+  const includeApps = startedAt - appsReadAt >= READ_APPS_EVERY_MS;
 
   try {
     const profile = cachedStaticProfile ?? (await getStaticProfile());
@@ -894,18 +960,18 @@ async function runSingleHeavyRefresh() {
     let includeGpuFallback = true;
     if (inNvidiaCooldown) {
       includeGpuFallback = true;
-      psResult = await queryTelemetryWorker(true, 12000);
+      psResult = await queryTelemetryWorker({ gpu: true, apps: includeApps });
     } else if (nvidiaSmiAvailable === true) {
       includeGpuFallback = false;
       [nvResult, psResult] = await Promise.all([
         tryNvidiaSmi(primaryGpu?.name),
-        queryTelemetryWorker(false, 12000),
+        queryTelemetryWorker({ apps: includeApps }),
       ]);
     } else {
       nvResult = await tryNvidiaSmi(primaryGpu?.name);
       if (gen !== workerGeneration) return cachedHeavy;
       includeGpuFallback = !nvResult;
-      psResult = await queryTelemetryWorker(includeGpuFallback, 12000);
+      psResult = await queryTelemetryWorker({ gpu: includeGpuFallback, apps: includeApps });
     }
 
     if (gen !== workerGeneration) return cachedHeavy;
@@ -915,7 +981,7 @@ async function runSingleHeavyRefresh() {
       let effectiveGpuFallback = d.gpuFallback ?? null;
       let clearedStaleGpu = false;
       if (!nvResult && !includeGpuFallback) {
-        const fallbackResult = await queryTelemetryWorker(true, 12000);
+        const fallbackResult = await queryTelemetryWorker({ gpu: true });
         if (gen !== workerGeneration) return cachedHeavy;
         if (fallbackResult.ok && fallbackResult.data) {
           effectiveGpuFallback = fallbackResult.data.gpuFallback ?? null;
@@ -924,22 +990,6 @@ async function runSingleHeavyRefresh() {
           clearedStaleGpu = true;
         }
       }
-      const rawProcs = Array.isArray(d.processes) ? d.processes : d.processes ? [d.processes] : [];
-      const processes = rawProcs.map((p) => {
-        const sigInfo = normalizeAuthenticodeStatus(p.signatureStatus, p.signerSubject);
-        return {
-          pid: p.pid,
-          name: p.name,
-          memoryBytes: p.memoryBytes,
-          cpuSeconds: p.cpuSeconds,
-          threads: p.threads,
-          priority: p.priority,
-          startTime: p.startTime ?? null,
-          signatureStatus: sigInfo.signatureStatus,
-          signerName: sigInfo.signerName,
-          isProtected: isProtectedProcess(p.pid, p.name),
-        };
-      });
       const rawVramTotalMb =
         primaryGpu?.vramBytes && primaryGpu.vramBytes > 0
           ? Math.round(primaryGpu.vramBytes / (1024 * 1024))
@@ -1004,7 +1054,7 @@ async function runSingleHeavyRefresh() {
       cachedHeavy = {
         updatedAt: nowIso,
         gpuUpdatedAt: hasFreshGpu ? nowIso : clearedStaleGpu ? null : cachedHeavy.gpuUpdatedAt,
-        processes,
+        apps: d.running ? listBiggestApps(d.running) : cachedHeavy.apps,
         disks: Array.isArray(d.disks) ? d.disks : d.disks ? [d.disks] : [],
         memoryDetail: hasMemoryDetailValues(d.memoryDetail)
           ? d.memoryDetail
@@ -1013,6 +1063,8 @@ async function runSingleHeavyRefresh() {
         networkIo,
         gpu: nextGpu,
       };
+      // The first readings can't check the signature of every app yet, so the next one goes on with it
+      if (d.running) appsReadAt = d.running.hasUncheckedFiles ? -Infinity : startedAt;
     } else if (nvResult) {
       cachedHeavy.gpu = nvResult;
       cachedHeavy.gpuUpdatedAt = new Date().toISOString();
@@ -1035,6 +1087,7 @@ export async function refreshHeavyMetrics({ forceFresh = false } = {}) {
         try {
           await heavyInFlightPromise;
           if (waitGen !== workerGeneration) return cachedHeavy;
+          appsReadAt = -Infinity;
           return await refreshHeavyMetrics({ forceFresh: false });
         } finally {
           pendingFreshHeavyPromise = null;
@@ -1043,6 +1096,7 @@ export async function refreshHeavyMetrics({ forceFresh = false } = {}) {
     }
     return pendingFreshHeavyPromise;
   }
+  if (forceFresh) appsReadAt = -Infinity;
   const runPromise = runSingleHeavyRefresh().finally(() => {
     if (heavyInFlightPromise === runPromise) {
       heavyInFlightPromise = null;
@@ -1076,8 +1130,7 @@ export function buildLiveTelemetrySnapshot() {
     diskIo: cachedHeavy.diskIo,
     networkIo: cachedHeavy.networkIo,
     disks: cachedHeavy.disks,
-    processes: cachedHeavy.processes,
-    selfRssBytes: process.memoryUsage().rss,
+    apps: cachedHeavy.apps,
   };
 }
 
@@ -1092,6 +1145,14 @@ function isProtectedProcessId(pid) {
 /** Whether RigPulse refuses to end a process, because Windows needs it or because it is RigPulse itself. */
 export function isProtectedProcess(pid, name) {
   return isProtectedProcessId(pid) || PROTECTED_PROCESS_NAMES.has(String(name || '').toLowerCase());
+}
+
+/**
+ * Whether RigPulse offers to end a program. Without its start time, its number could stand for another
+ * program by now.
+ */
+export function canEndProgram({ pid, name, startTime, fromWindows }) {
+  return Boolean(startTime) && fromWindows === false && !isProtectedProcess(pid, withoutExe(name));
 }
 
 const PROTECTED_PS_LITERAL = Array.from(PROTECTED_PROCESS_NAMES)
@@ -1173,7 +1234,7 @@ async function runProtectedProcessMutation(
       try {
         $p = Get-Process -Id ${numPid} -ErrorAction Stop
       } catch {
-        [PSCustomObject]@{ ok = $false; error = 'Process not found.' } | ConvertTo-Json -Compress
+        [PSCustomObject]@{ ok = $false; gone = $true; error = 'This program is no longer running.' } | ConvertTo-Json -Compress
         exit 0
       }
       $initialName = [string]$p.ProcessName
@@ -1186,7 +1247,7 @@ async function runProtectedProcessMutation(
         $null = $p.Handle
         $p.Refresh()
         if ($p.HasExited -or $p.Id -ne ${numPid}) {
-          [PSCustomObject]@{ ok = $false; name = $initialName; error = 'Process exited before action.' } | ConvertTo-Json -Compress
+          [PSCustomObject]@{ ok = $false; gone = $true; name = $initialName; error = 'This program is no longer running.' } | ConvertTo-Json -Compress
           exit 0
         }
         $procName = [string]$p.ProcessName
@@ -1289,13 +1350,15 @@ export async function endProcessSafely(pid, opts = {}) {
         $p.Kill()
         [PSCustomObject]@{ ok = $true; name = $procName } | ConvertTo-Json -Compress
       } catch {
-        [PSCustomObject]@{ ok = $false; name = $procName; error = $_.Exception.Message } | ConvertTo-Json -Compress
+        [PSCustomObject]@{ ok = $false; gone = $p.HasExited; name = $procName; error = $_.Exception.Message } | ConvertTo-Json -Compress
       }
     `,
   });
   if (!res.ok || !res.data) {
     return { ok: false, error: res.error || 'Failed to stop process.' };
   }
+  // Someone else has closed it, or it ended together with another program of the same app
+  if (res.data.gone) return { ok: true, pid: numPid, alreadyEnded: true };
   if (!res.data.ok) {
     return {
       ok: false,

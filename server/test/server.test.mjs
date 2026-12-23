@@ -1,6 +1,7 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -95,7 +96,8 @@ import {
   stripWindowsExtendedPrefix,
   verifyNoReparseAncestors,
 } from '../lib/cleaner.mjs';
-import { cleanSmbiosValue, normalizeBatteryHealth, normalizeStorageSmart } from '../lib/hardware.mjs';
+import { normalizeBatteryHealth, normalizeStorageSmart } from '../lib/hardware.mjs';
+import { cleanSmbiosValue } from '../lib/smbios.mjs';
 import {
   buildCleanPowerShellEnv,
   checkIsAdmin,
@@ -520,9 +522,15 @@ describe('DGC_RigPulse local API security & routes', () => {
 
   it('collects heavy telemetry via persistent worker and shuts down cleanly', async () => {
     try {
-      const sample = await refreshHeavyMetrics();
-      assert.ok(Array.isArray(sample.processes));
-      assert.ok(sample.processes.length > 0, 'Expected at least one running Windows process');
+      const sample = await refreshHeavyMetrics({ forceFresh: true });
+      const own = sample.apps.find((app) => app.kind === 'own');
+      assert.ok(own?.memoryBytes > 20 * 1024 ** 2, `RigPulse is not among the apps: ${JSON.stringify(sample.apps)}`);
+      const worker = own.programs.find((program) => program.name === 'powershell');
+      // Windows gives a program the priority of the one that started it, if that is a low one
+      const { PRIORITY_NORMAL, PRIORITY_BELOW_NORMAL, PRIORITY_LOW } = os.constants.priority;
+      const names = { [PRIORITY_NORMAL]: 'Normal', [PRIORITY_BELOW_NORMAL]: 'BelowNormal', [PRIORITY_LOW]: 'Idle' };
+      assert.equal(worker.priority, names[os.getPriority()]);
+      assert.ok(Math.abs(Date.now() - Date.parse(worker.startTime)) < 60_000, `Started at ${worker.startTime}`);
       assert.ok(Array.isArray(sample.disks));
       assert.ok(sample.disks.length > 0, 'Expected at least one local disk volume');
       assert.ok(sample.diskIo && typeof sample.diskIo.totalBytesPerSec === 'number');
@@ -2220,19 +2228,13 @@ describe('DGC_RigPulse local API security & routes', () => {
     });
     assert.ok(lockOut.includes('WINGET_LOCK_OK'), `Unexpected lock probe output: ${lockOut}`);
 
-    // 5. Live telemetry worker emits ISO startTime (or null for inaccessible processes) and forceFresh works
+    // 5. The telemetry worker says when programs were started, and forceFresh works
     const heavy = await refreshHeavyMetrics({ forceFresh: true });
-    assert.ok(Array.isArray(heavy.processes) && heavy.processes.length > 0);
-    for (const proc of heavy.processes) {
-      assert.ok(
-        proc.startTime === null || (typeof proc.startTime === 'string' && !Number.isNaN(Date.parse(proc.startTime))),
-        `Unexpected process startTime shape: ${JSON.stringify(proc.startTime)}`
-      );
+    const programs = heavy.apps.flatMap((app) => app.programs);
+    assert.ok(programs.length > 0);
+    for (const { name, startTime } of programs) {
+      assert.ok(!Number.isNaN(Date.parse(startTime)), `${name} was started at ${JSON.stringify(startTime)}`);
     }
-    assert.ok(
-      heavy.processes.some((p) => typeof p.startTime === 'string'),
-      'Expected at least one user-accessible process to include a UTC ISO startTime'
-    );
     stopTelemetryWorker();
   });
 });

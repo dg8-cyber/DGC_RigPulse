@@ -1,8 +1,18 @@
-import { Component, type ReactNode, Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import {
+  Component,
+  type ReactNode,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { X } from 'lucide-react';
 import { setAccount, usePersonalOffReason } from './lib/account';
 import { ApiRequestError, apiGet } from './lib/api';
 import { cn } from './lib/cn';
+import { checkPc } from './lib/pcChecks';
 import { startTelemetryStream } from './lib/useTelemetry';
 import type {
   AccountStatus,
@@ -95,6 +105,7 @@ class ViewErrorBoundary extends Component<
 
 export function App() {
   const [section, setSection] = useState<NavSection>('overview');
+  const lastSection = useRef(section);
   const [linkedTab, setLinkedTab] = useState<LinkedTab | undefined>();
   const [dark, setDark] = useState<boolean>(() => {
     try {
@@ -174,6 +185,7 @@ export function App() {
           setProfile(res.profile);
           setAccount(res.account);
           setConnectionError(null);
+          void checkPc();
           // Also fetch updater status once backend is confirmed reachable
           apiGet<UpdaterStatus>('/api/updater/status', signal)
             .then((uRes) => {
@@ -214,6 +226,12 @@ export function App() {
       activeController?.abort();
     };
   }, []);
+
+  // Something may have been fixed on the screen that was just left, so its check runs again
+  useEffect(() => {
+    if (lastSection.current !== section) void checkPc(lastSection.current);
+    lastSection.current = section;
+  }, [section]);
 
   const isAdmin = Boolean(profile?.isAdmin);
   const hasBattery = Boolean(profile?.hasBattery);
@@ -287,19 +305,25 @@ export function App() {
             <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
               <Suspense fallback={<ViewLoadingFallback />}>
                 {section === 'hardware' && <HardwareView />}
-                {section === 'cleaner' && <CleanerView isAdmin={isAdmin} />}
+                {section === 'cleaner' && (
+                  <CleanerView isAdmin={isAdmin} initialTab={linkedTab === 'storage' ? linkedTab : undefined} />
+                )}
                 {section === 'optimizer' && (
                   <OptimizerView
                     isAdmin={isAdmin}
                     hasBattery={hasBattery}
-                    initialTab={linkedTab === 'network' ? undefined : linkedTab}
+                    initialTab={
+                      linkedTab === 'tweaks' || linkedTab === 'startup' || linkedTab === 'services'
+                        ? linkedTab
+                        : undefined
+                    }
                   />
                 )}
                 {section === 'security' && <SecurityView isAdmin={isAdmin} />}
                 {section === 'diagnostics' && (
                   <DiagnosticsView
                     isAdmin={isAdmin}
-                    initialTab={linkedTab === 'network' ? linkedTab : undefined}
+                    initialTab={linkedTab === 'network' || linkedTab === 'reliability' ? linkedTab : undefined}
                   />
                 )}
                 {section === 'drivers' && <DriversView isAdmin={isAdmin} />}

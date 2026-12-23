@@ -3,6 +3,7 @@ import { ArrowRight, Check, Info, Minus, OctagonX, RefreshCw, TriangleAlert, X }
 import { apiPost } from '../lib/api';
 import { cn } from '../lib/cn';
 import { formatRelativeDate } from '../lib/format';
+import { refreshTelemetrySnapshot } from '../lib/useTelemetry';
 import {
   SLOW_CHECK_SECONDS,
   closeSlowCheck,
@@ -143,6 +144,7 @@ function EndTaskButton({ action }: { action: EndTask }) {
         expectedStartTime: action.startTime,
       });
       setStep('ended');
+      void refreshTelemetrySnapshot(); // So that it leaves the list of apps, too
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not close the app.');
       setStep('idle');

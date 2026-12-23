@@ -529,16 +529,24 @@ describe('Asking for the check', async () => {
 });
 
 describe('End Task', () => {
+  after(() => {
+    win.powerShell = null;
+  });
+
   it('gives Windows time, because people use it when the PC hardly reacts', async () => {
     let allowedMs = 0;
     win.powerShell = async (script, { timeoutMs }) => {
       allowedMs = timeoutMs;
-      return { ok: true, data: { ok: false, error: 'Process not found.' } };
+      return { ok: true, data: { ok: false, error: 'Access is denied' } };
     };
     const result = await endProcessSafely(4321, { expectedName: 'game' });
-    win.powerShell = null;
-    assert.equal(result.error, 'Process not found.');
+    assert.equal(result.error, 'Access is denied');
     assert.ok(allowedMs >= 30_000);
+  });
+
+  it('has nothing left to do when the program is already gone', async () => {
+    win.powerShell = async () => ({ ok: true, data: { ok: false, gone: true, error: 'No longer running.' } });
+    assert.equal((await endProcessSafely(4321, { expectedName: 'game' })).ok, true);
   });
 });
 
