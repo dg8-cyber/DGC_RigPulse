@@ -902,6 +902,8 @@ export interface SecurityCheckItem {
   title: string;
   status: SecurityCheckStatus;
   headline: string;
+  /** The part of the explanation that fits on the Overview. Only the security updates have it. */
+  reason?: string;
   explanation: string;
   whyItMatters: string;
   settingId: string;

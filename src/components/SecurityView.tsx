@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   Camera,
   CheckCircle2,
   Cpu,
@@ -97,6 +98,8 @@ function detailChipClass(tone: SecurityBadgeTone): string {
 
 function checkIcon(id: string) {
   switch (id) {
+    case 'security-updates':
+      return CalendarClock;
     case 'antivirus':
       return ShieldCheck;
     case 'firewall':
@@ -868,7 +871,8 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
             <div className="surface-card-crafted flex items-center justify-center gap-3 rounded-[20px] p-10 text-sm text-ink-muted">
               <RefreshCw size={16} className="animate-spin text-emerald-strong dark:text-emerald-accent" />
               <span>
-                Checking Windows Defender, Firewall, Encryption, Hardware Security, and Remote Access...
+                Checking Security Updates, Windows Defender, Firewall, Encryption, Hardware Security,
+                and Remote Access...
               </span>
             </div>
           ) : checkupError && !checkup ? (
@@ -1007,14 +1011,17 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                 </div>
               </section>
 
-              {/* 6 Plain-English Protection Cards */}
+              {/* Plain-English Protection Cards */}
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
                 {checkup.checks.map((item: SecurityCheckItem) => {
                   const Icon = checkIcon(item.id);
                   return (
                     <article
                       key={item.id}
-                      className="surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-5"
+                      className={cn(
+                        'surface-card-crafted flex flex-col justify-between gap-4 rounded-[20px] p-5',
+                        item.id === 'security-updates' && 'xl:col-span-2'
+                      )}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3">
@@ -1038,7 +1045,9 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                               statusPillClass(item.status)
                             )}
                           >
-                            {statusLabel(item.status)}
+                            {item.id === 'security-updates' && item.status === 'off'
+                              ? 'Outdated'
+                              : statusLabel(item.status)}
                           </span>
                         </div>
 

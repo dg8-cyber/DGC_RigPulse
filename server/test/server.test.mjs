@@ -3603,13 +3603,14 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
         },
         uac: { enableLua: 1, consentPromptBehaviorAdmin: 5 },
         remoteAccess: { fDenyTSConnections: 1, smb1Enabled: false },
+        windows: { lastFixesAt: new Date().toISOString() },
       },
       { isAdmin: true }
     );
     assert.equal(fullProtected.ok, true);
     assert.equal(fullProtected.summary.scorePct, 100);
     assert.equal(fullProtected.summary.overallStatus, 'protected');
-    assert.equal(fullProtected.summary.protectedCount, 6);
+    assert.equal(fullProtected.summary.protectedCount, 7);
     assert.equal(fullProtected.summary.offCount, 0);
 
     // 2. Third-party AV active does NOT raise false Defender off alarm + UINT32_MAX scan age sanitized
@@ -3838,7 +3839,9 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
       assert.equal(checkupRes.status, 200);
       const checkupPayload = JSON.parse(checkupRes.body);
       assert.equal(checkupPayload.ok, true);
-      assert.equal(checkupPayload.checks.length, 6);
+      assert.equal(checkupPayload.checks.length, 7);
+      const updates = checkupPayload.checks.find(({ id }) => id === 'security-updates');
+      assert.notEqual(updates.status, 'unknown', 'Windows says when it got its last security fixes');
 
       const privacyRes = await rawHttpRequest({
         port,
@@ -3879,6 +3882,7 @@ describe('DGC_RigPulse v1.2.0 distribution & features', () => {
       hardwareSecurity: { secureBoot: true, tpmReady: true, memoryIntegrity: true },
       uac: { enableLua: 1, consentPromptBehaviorAdmin: 5 },
       remoteAccess: { fDenyTSConnections: 1, smb1Enabled: false },
+      windows: { lastFixesAt: new Date().toISOString() },
     });
     assert.equal(partialUnknown.summary.unknownCount, 1);
     assert.equal(partialUnknown.summary.overallStatus, 'attention');

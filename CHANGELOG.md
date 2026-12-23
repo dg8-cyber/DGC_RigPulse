@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Warning When Windows Gets No More Security Fixes** (`server/lib/windows-support.mjs`, `server/lib/security.mjs`, `SecurityView`, `src/lib/pcChecks.ts`): A PC that no longer gets security fixes could still score 100% in the **Security Checkup**. The checkup now starts with **Windows Security Updates**, which counts in the score. It says when the last fixes were installed, and until when Microsoft makes new ones for your version of Windows. It warns you when they have ended or end within 60 days, and when Windows has had none for more than 60 days, for example because updates are paused. On Windows 10, it sees whether the PC gets Extended Security Updates, and explains how to enroll if it doesn't. **Overview** shows the warning, too. Nothing is looked up online: Microsoft's dates, as of December 2026, are part of RigPulse.
+
 ### Fixed
 - **No Verdict From a Split Second** (`server/lib/slow-check.mjs`, `server/lib/slow-check-verdict.mjs`): If Windows refused at once to answer **Why Is My PC Slow?**, RigPulse could still blame the processor, although it had watched it only for a moment. It now says that it could not check everything.
 

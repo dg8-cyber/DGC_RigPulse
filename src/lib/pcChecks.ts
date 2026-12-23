@@ -132,6 +132,7 @@ const NUMBERS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'E
 export const countInWords = (count: number) => NUMBERS[count] ?? String(count);
 
 const PROTECTION_NAMES: Record<string, string> = {
+  'security-updates': 'Security updates',
   antivirus: 'Virus protection',
   firewall: 'Firewall',
   encryption: 'Drive encryption',
@@ -182,8 +183,27 @@ function findLowSpace(disks: DiskItem[], junk: CleanerScanResult | undefined): P
   });
 }
 
+/** They get a line of their own, because no setting makes up for them. */
+function findMissingFixes(security: SecurityCheckupSnapshot | undefined): PcFinding[] {
+  const check = security?.checks.find(({ id }) => id === 'security-updates');
+  if (check?.status !== 'off' && check?.status !== 'attention') return [];
+  return [
+    {
+      id: 'security-updates',
+      level: check.status === 'off' ? 'high' : 'medium',
+      section: 'security',
+      count: 1,
+      title: check.headline,
+      detail: check.reason ?? check.explanation,
+      button: 'Show Me',
+    },
+  ];
+}
+
 function findWeakProtections(security: SecurityCheckupSnapshot | undefined): PcFinding[] {
-  const weak = (security?.checks ?? []).filter(({ status }) => status === 'off' || status === 'attention');
+  const weak = (security?.checks ?? []).filter(
+    ({ id, status }) => id !== 'security-updates' && (status === 'off' || status === 'attention')
+  );
   if (weak.length === 0) return [];
   const number = countInWords(weak.length);
   const one = weak.length === 1;
@@ -256,6 +276,7 @@ export function findWhatNeedsALook({ answers }: PcChecksState, disks: DiskItem[]
   return [
     ...findFailingDrives(answers.hardware),
     ...findLowSpace(disks, answers.junk),
+    ...findMissingFixes(answers.security),
     ...findWeakProtections(answers.security),
     ...findFaultyDevices(answers.drivers),
     ...findBlueScreens(answers.crashes),
@@ -270,6 +291,7 @@ export function listWhatIsFine({ answers }: PcChecksState): string[] {
   const facts: Array<[boolean, string]> = [
     [isProtected('antivirus'), 'Virus protection is on'],
     [isProtected('firewall'), 'Firewall is on'],
+    [isProtected('security-updates'), 'Windows gets security fixes'],
     [drives.length > 0 && drives.every((drive) => /^healthy$/i.test(drive.healthStatus)), 'Drives are healthy'],
     [
       crashes?.summary.bsodPowerCount === 0 && !crashes.unreadable.includes('bsod-power'),
@@ -283,7 +305,7 @@ export function listWhatIsFine({ answers }: PcChecksState): string[] {
 /** What Windows gave no answer about, so that nobody takes it for good news. */
 export function listWhatIsUnknown({ answers, runs }: PcChecksState, disks: DiskItem[]): string[] {
   const unknownProtections = (answers.security?.checks ?? []).filter(
-    ({ id, status }) => status === 'unknown' && (id === 'antivirus' || id === 'firewall')
+    ({ id, status }) => status === 'unknown' && ['security-updates', 'antivirus', 'firewall'].includes(id)
   );
   // The free space comes with the live readings, long before the last check is done
   const isDone = CHECKS.every(({ name }) => runs[name]);

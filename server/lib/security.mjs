@@ -11,6 +11,7 @@ import {
 import { getPersonalFeaturesBlock } from './account-context.mjs';
 import { makeRecordedChange } from './audit-store.mjs';
 import { startJob } from './jobs.mjs';
+import { checkSecurityUpdates } from './windows-support.mjs';
 
 const FILETIME_EPOCH_OFFSET = 116444736000000000n;
 const FILETIME_TICKS_PER_MS = 10000n;
@@ -496,7 +497,9 @@ export function formatPrivacyAppName(rawKey, { isPackaged = false, fileDescripti
  * Builds the plain-English PC Security Checkup scorecard from raw Windows telemetry.
  */
 export function buildSecurityCheckup(raw = {}, { isAdmin = false } = {}) {
-  const checks = [];
+  // Windows itself comes first, because no other protection makes up for missing security fixes
+  const updates = checkSecurityUpdates(raw.windows);
+  const checks = [updates];
 
   // 1. Antivirus & Real-Time Protection
   const mp = raw.defender && typeof raw.defender === 'object' ? raw.defender : {};
@@ -980,16 +983,19 @@ export function buildSecurityCheckup(raw = {}, { isAdmin = false } = {}) {
   let verdict = 'Your PC’s core Windows protections are active.';
   if (offCount > 0) {
     overallStatus = 'off';
-    verdict =
-      offCount === 1
-        ? 'Action recommended — 1 important Windows defense is turned off.'
-        : `Action recommended — ${offCount} important Windows defenses are turned off.`;
+    const turnedOff = offCount - (updates.status === 'off' ? 1 : 0);
+    const problems = [
+      updates.status === 'off' && updates.headline,
+      turnedOff === 1 && '1 important Windows defense is turned off',
+      turnedOff > 1 && `${turnedOff} important Windows defenses are turned off`,
+    ].filter(Boolean);
+    verdict = `Action recommended — ${problems.join(', and ')}.`;
   } else if (attentionCount > 0) {
     overallStatus = 'attention';
     verdict =
       attentionCount === 1
-        ? 'Mostly protected — 1 security setting is worth a quick look.'
-        : `Mostly protected — ${attentionCount} security settings are worth a quick look.`;
+        ? 'Mostly protected — 1 thing is worth a quick look.'
+        : `Mostly protected — ${attentionCount} things are worth a quick look.`;
   } else if (unknownCount === checks.length) {
     overallStatus = 'attention';
     verdict = 'Could not read Windows security status. Try refreshing or running as Administrator.';
@@ -1449,7 +1455,43 @@ export async function getSecurityCheckup() {
       } catch {}
     }
 
+    # 7. Version of Windows, Extended Security Updates for Windows 10, and the last monthly update
+    $windows = @{
+      build = $null
+      revision = $null
+      edition = $null
+      release = $null
+      extended = $null
+      lastFixesAt = $null
+    }
+    try {
+      $versionKey = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'
+      $version = Get-ItemProperty $versionKey -ErrorAction Stop
+      $windows.build = [int]$version.CurrentBuildNumber
+      $windows.revision = [int]$version.UBR
+      $windows.edition = [string]$version.EditionID
+      $windows.release = if ($version.DisplayVersion) { [string]$version.DisplayVersion } else { [string]$version.ReleaseId }
+      $esu = Get-ItemProperty "$versionKey\\SoftwareProtectionPlatform\\ESU" -ErrorAction Stop
+      $windows.extended = @{
+        home = $esu.Win10ConsumerESUStatus
+        work = @($esu.Win10CommercialKeybasedESUEligible, $esu.Win10CommercialW365ESUEligible, $esu.Win10CommercialAzureESUEligible)
+      }
+    } catch {}
+    try {
+      $packages = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages')
+      $newest = 0
+      foreach ($name in @($packages.GetSubKeyNames()) -like 'Package_for_RollupFix*') {
+        $package = $packages.OpenSubKey($name)
+        if ($package.GetValue('CurrentState') -ge 112) { # Installed
+          $installedAt = [int64]$package.GetValue('InstallTimeHigh') * 4294967296 + ([int64]$package.GetValue('InstallTimeLow') -band 4294967295)
+          if ($installedAt -gt $newest) { $newest = $installedAt }
+        }
+      }
+      if ($newest -gt 0) { $windows.lastFixesAt = [datetime]::FromFileTimeUtc($newest).ToString('o') }
+    } catch {}
+
     [PSCustomObject]@{
+      windows = $windows
       defender = $def
       avProducts = $avProducts
       firewallProducts = $fwProducts
