@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: DGC.RigPulse
-PackageVersion: 1.5.0
+PackageVersion: 1.6.0
 InstallerLocale: en-US
 MinimumOSVersion: 10.0.17763.0
 InstallerType: inno
@@ -14,14 +14,14 @@ UpgradeBehavior: install
 AppsAndFeaturesEntries:
   - DisplayName: DGC_RigPulse
     Publisher: DGC_RigPulse Contributors
-    DisplayVersion: 1.5.0
+    DisplayVersion: 1.6.0
     ProductCode: '{8D6B2A1E-9C4F-4E3A-B7D1-4F2C8E91A501}_is1'
     InstallerType: inno
 ElevationRequirement: elevationRequired
 ReleaseDate: 2026-12-23
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.5.0/DGC_RigPulse-v1.5.0-win-x64-Setup.exe
-    InstallerSha256: 6C4AE341132C250708F642FE25BFE6DD5577FE1D668B2729A805EA5768F0C807
+    InstallerUrl: https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.6.0/DGC_RigPulse-v1.6.0-win-x64-Setup.exe
+    InstallerSha256: B29972B59BF010DA48C045D5E83B1C6D4A38D1DEBD04BA9133E86B82FAFCE280
 ManifestType: installer
 ManifestVersion: 1.9.0
