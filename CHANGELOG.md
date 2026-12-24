@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Driver Dates No Longer Swap Day and Month** (`server/lib/drivers.mjs`): On PCs that write the day first, such as British ones, **Installed Drivers** showed many wrong dates. A graphics driver from 9 March 2026 was listed as 3 September 2026, so it looked newer than it was. On PCs west of Greenwich, every date was a day early. Windows makes these mistakes when it converts a driver's date. RigPulse now reads the exact date that Windows keeps in the registry.
+- **Driver Updates Only Speaks for Windows Update** (`DriversView`): If Windows Update had nothing newer, **Driver Updates** said "Your Drivers Are Up to Date", although hardware makers often have newer drivers on their own websites. It now says "Windows Update has nothing newer" and shows the links to the makers' websites beside it.
 
 ## [1.6.1] - 2026-12-24
 

@@ -21,6 +21,7 @@ import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
 import { useJobs } from '../lib/useJobs';
 import type {
   DriverInventoryResult,
+  VendorLink,
   WindowsUpdateDriver,
   WingetUpgradeItem,
 } from '../types/rigpulse';
@@ -50,6 +51,26 @@ function formatDeviceClass(deviceClass: string): string {
 /** "9mo+" in the first year, then "1y+". */
 function formatDriverAge(days: number): string {
   return days < 365 ? `${Math.floor(days / 30)}mo+` : `${Math.floor(days / 365)}y+`;
+}
+
+function VendorLinks({ links }: { links: VendorLink[] }) {
+  return links.map((link) => {
+    const href = safeHttpsUrl(link.url);
+    if (!href) return null;
+    return (
+      <a
+        key={link.vendor}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
+      >
+        {link.vendor}
+        <span className="font-normal text-ink-muted">({link.category})</span>
+        <ExternalLink size={12} className="text-ink-muted" />
+      </a>
+    );
+  });
 }
 
 function getWingetRowKey(pkg: WingetUpgradeItem, idx: number): string {
@@ -527,23 +548,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
               {invState.data.vendorLinks.length === 0 ? (
                 <span className="text-xs text-ink-muted">No vendor shortcuts matched.</span>
               ) : (
-                invState.data.vendorLinks.map((link) => {
-                  const href = safeHttpsUrl(link.url);
-                  if (!href) return null;
-                  return (
-                    <a
-                      key={link.vendor}
-                      href={href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-border-strong"
-                    >
-                      {link.vendor}
-                      <span className="font-normal text-ink-muted">({link.category})</span>
-                      <ExternalLink size={12} className="text-ink-muted" />
-                    </a>
-                  );
-                })
+                <VendorLinks links={invState.data.vendorLinks} />
               )}
             </div>
           </div>
@@ -798,11 +803,16 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
             <div className="flex flex-col items-center gap-2.5 py-10 text-center">
               <CheckCircle2 size={28} className="text-emerald-strong dark:text-emerald-accent" />
               <div className="font-display text-base font-bold text-ink">
-                Your Drivers Are Up to Date
+                Windows Update has nothing newer
               </div>
-              <p className="text-xs text-ink-secondary">
-                Windows Update found no pending driver updates.
+              <p className="max-w-md text-xs text-ink-secondary">
+                The maker of your hardware may have a newer driver on its own website.
               </p>
+              {invState.status === 'ready' && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <VendorLinks links={invState.data.vendorLinks} />
+                </div>
+              )}
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5 text-[11px] text-ink-muted">
                 <span>Checked {formatRelativeDate(wuaState.scannedAt)}</span>
                 <button
