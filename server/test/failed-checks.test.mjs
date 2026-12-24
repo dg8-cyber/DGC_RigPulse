@@ -34,6 +34,7 @@ const { getDriverInventory, scanWingetUpgrades } = await import('../lib/drivers.
 const { isVirtualizationEnabled } = await import('../lib/hardware.mjs');
 const { setAccountContextForTests } = await import('../lib/account-context.mjs');
 const { formatHealthReportMarkdown, sanitizeHealthReport } = await import('../lib/report.mjs');
+const { runPowerShellJson } = await import('../lib/ps.mjs?real');
 setAccountContextForTests({ status: 'same' });
 
 describe('A failed check is never shown as good news', () => {
@@ -256,6 +257,28 @@ describe('A failed check is never shown as good news', () => {
     assert.match(report(unknown), /Errors: could not be checked/);
   });
 
+  it('Drivers takes the date from the registry entry with the same INF file and version', async () => {
+    const driver = (deviceName, infName, version) => ({ deviceName, deviceClass: 'DISPLAY', infName, version, isSigned: true });
+    win.answer = {
+      drivers: [
+        driver('AMD Radeon RX 7900 XTX', 'oem12.inf', '32.0.23033.1002'),
+        driver('AMD Radeon RX 6600', 'OEM12.INF', '32.0.21030.2001'),
+        driver('Not in the registry', 'oem13.inf', '32.0.23033.1002'),
+      ],
+      dates: [
+        { infName: 'oem12.inf', version: '32.0.21030.2001', date: '2025-08-05' },
+        { infName: 'oem12.inf', version: '32.0.23033.1002', date: '2026-03-09' },
+      ],
+      problems: [],
+    };
+    const { drivers } = await getDriverInventory();
+    assert.deepEqual(Object.fromEntries(drivers.map(({ deviceName, date }) => [deviceName, date])), {
+      'AMD Radeon RX 7900 XTX': '2026-03-09',
+      'AMD Radeon RX 6600': '2025-08-05',
+      'Not in the registry': null,
+    });
+  });
+
   it('Network Adapters tells "none" from a list that Windows did not give', async () => {
     const check = async (network) => {
       win.answer = { network, tcp: null, dnsCacheCount: null };
@@ -387,6 +410,29 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
     );
     assert.equal(inventory.summary.errors, null);
     assert.ok(inventory.drivers.length > 0); // the rest still works
+  });
+
+  it('Driver dates', async () => {
+    // With British settings, Windows reads "3-9-2026" (9 March) as 3 September. Here, it gets every date wrong.
+    const inventory = await withBroken(
+      `function Get-CimInstance {
+        [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter)
+        CimCmdlets\\Get-CimInstance @PSBoundParameters | Add-Member DriverDate ([DateTime]'2001-02-03') -Force -PassThru
+      }`,
+      () => getDriverInventory()
+    );
+    const registry = await runPowerShellJson(`
+      $drivers = Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class' -ErrorAction SilentlyContinue |
+        Get-ChildItem -ErrorAction SilentlyContinue |
+        ForEach-Object { [PSCustomObject]@{ id = "$($_.GetValue('InfPath')) $($_.GetValue('DriverVersion'))"; text = $_.GetValue('DriverDate') } }
+      $drivers | ConvertTo-Json -Compress
+    `);
+    const texts = new Map(registry.data.map(({ id, text }) => [id.toLowerCase(), text]));
+    assert.ok(inventory.drivers.some(({ date }) => date));
+    for (const { deviceName, infName, version, date } of inventory.drivers) {
+      const [month, day, year] = texts.get(`${infName} ${version}`.toLowerCase())?.split('-') ?? [];
+      assert.equal(date, year ? `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : null, deviceName);
+    }
   });
 
   it('Network Adapters', async () => {

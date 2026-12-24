@@ -82,25 +82,39 @@ export function buildOfficialVendorLinks(drivers, gpus = []) {
   return links;
 }
 
+function driverKey({ infName, version }) {
+  return `${infName}|${version}`.toLowerCase();
+}
+
 export async function getDriverInventory() {
+  // DriverDate can't be trusted: Windows reads "3-9-2026" (9 March) in the PC's own date format, which makes it
+  // 3 September with British settings, and it is a day early west of Greenwich. The registry has a number instead.
   const script = `
     $signed = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
       Where-Object { $_.DeviceName -and $_.DeviceClass } |
       ForEach-Object {
-        $dDate = $null
-        if ($_.DriverDate) {
-          try { $dDate = $_.DriverDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } catch {}
-        }
         [PSCustomObject]@{
           deviceName = $_.DeviceName
           deviceClass = $_.DeviceClass
           manufacturer = $_.Manufacturer
           provider = $_.DriverProviderName
           version = $_.DriverVersion
-          date = $dDate
           infName = $_.InfName
           isSigned = [bool]$_.IsSigned
           deviceId = $_.DeviceID
+        }
+      })
+
+    $dates = @(Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class' -ErrorAction SilentlyContinue |
+      Get-ChildItem -ErrorAction SilentlyContinue |
+      ForEach-Object {
+        $fileTime = $_.GetValue('DriverDateData')
+        if ($fileTime -is [byte[]] -and $fileTime.Length -eq 8) {
+          [PSCustomObject]@{
+            infName = $_.GetValue('InfPath')
+            version = $_.GetValue('DriverVersion')
+            date = [DateTime]::FromFileTimeUtc([BitConverter]::ToInt64($fileTime, 0)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+          }
         }
       })
 
@@ -119,6 +133,7 @@ export async function getDriverInventory() {
 
     [PSCustomObject]@{
       drivers = $signed
+      dates = $dates
       problems = $problems
     } | ConvertTo-Json -Depth 4 -Compress
   `;
@@ -143,6 +158,8 @@ export async function getDriverInventory() {
       .filter((p) => p?.deviceId)
       .map((p) => [String(p.deviceId).toUpperCase(), p])
   );
+
+  const dates = new Map([].concat(res.data.dates ?? []).map((d) => [driverKey(d), d.date]));
 
   // Deduplicate by deviceClass + deviceName + version while preserving any instance's problem status
   const seen = new Map();
@@ -170,10 +187,11 @@ export async function getDriverInventory() {
       continue;
     }
 
-    const ageDays = computeAgeDays(d.date);
+    const date = dates.get(driverKey(d)) ?? null;
+    const ageDays = computeAgeDays(date);
     const isMicrosoftInbox =
       String(d.provider || '').toLowerCase() === 'microsoft' &&
-      (d.date === '2006-06-21' || String(d.version || '').startsWith('10.0.'));
+      (date === '2006-06-21' || String(d.version || '').startsWith('10.0.'));
 
     // GPU drivers age after 1 year; stable NIC/Audio drivers after 2 years; OS inbox drivers never false-flag
     const isAging =
@@ -189,6 +207,7 @@ export async function getDriverInventory() {
 
     const row = {
       ...d,
+      date,
       ageDays,
       hasProblem,
       problemCode,
