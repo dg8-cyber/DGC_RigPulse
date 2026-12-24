@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-24
+
 ### Added
 - **Warning When Windows Gets No More Security Fixes** (`server/lib/windows-support.mjs`, `server/lib/security.mjs`, `SecurityView`, `src/lib/pcChecks.ts`): A PC that no longer gets security fixes could still score 100% in the **Security Checkup**. The checkup now starts with **Windows Security Updates**, which counts in the score. It says when the last fixes were installed, and until when Microsoft makes new ones for your version of Windows. It warns you when they have ended or end within 60 days, and when Windows has had none for more than 60 days, for example because updates are paused. On Windows 10, it sees whether the PC gets Extended Security Updates, and explains how to enroll if it doesn't. **Overview** shows the warning, too. Nothing is looked up online: Microsoft's dates, as of December 2026, are part of RigPulse.
 
@@ -182,7 +184,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.4.0...v1.4.1
