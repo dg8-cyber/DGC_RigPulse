@@ -533,7 +533,20 @@ export function parsePowerCfgList(stdout) {
   return plans;
 }
 
+let powerPlansInFlight = null;
+
 export async function getPowerPlans() {
+  if (powerPlansInFlight) return powerPlansInFlight;
+  const run = getPowerPlansImpl();
+  powerPlansInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (powerPlansInFlight === run) powerPlansInFlight = null;
+  }
+}
+
+async function getPowerPlansImpl() {
   const res = await runExe(POWERCFG_EXE, ['/list'], { timeoutMs: 8000, encoding: 'oem' });
   const osInfo = getWindowsOsInfo();
   if (!res.ok) {
@@ -992,9 +1005,35 @@ const STARTUP_FILES_PS = `
     }
 `;
 
+const MAX_STARTUP_SIG_CACHE = 500;
+const startupSigCache = new Map();
+let startupItemsInFlight = null;
+
 export async function getStartupItems() {
+  if (startupItemsInFlight) return startupItemsInFlight;
+  const run = getStartupItemsImpl();
+  startupItemsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (startupItemsInFlight === run) startupItemsInFlight = null;
+  }
+}
+
+async function getStartupItemsImpl() {
   const personalBlocked = Boolean(await getPersonalFeaturesBlock());
   const locations = STARTUP_LOCATIONS.filter((l) => !personalBlocked || l.scope !== 'HKCU');
+  const seedSigLines = [];
+  for (const [k, v] of startupSigCache.entries()) {
+    const safeKey = escapePsSingleQuoted(k);
+    const safeStatus = v.status ? `'${escapePsSingleQuoted(String(v.status))}'` : '$null';
+    const safeSubject = v.subject ? `'${escapePsSingleQuoted(String(v.subject))}'` : '$null';
+    const safeMtime = escapePsSingleQuoted(String(v.mtime || ''));
+    const safeSize = Number.isFinite(v.size) ? Math.trunc(v.size) : -1;
+    seedSigLines.push(
+      `$sigCache['${safeKey}'] = @{ status = ${safeStatus}; subject = ${safeSubject}; size = [int64]${safeSize}; mtime = '${safeMtime}' }`
+    );
+  }
   const script = `
     ${STARTUP_FILES_PS}
     function Resolve-StartupPath([string]$cmd) {
@@ -1016,6 +1055,7 @@ export async function getStartupItems() {
     }
 
     $sigCache = @{}
+    ${seedSigLines.join('\n    ')}
     $shell = New-Object -ComObject Shell.Application
 
     # What a shortcut opens. For any other file, and for a shortcut without a file behind it, the file itself.
@@ -1087,9 +1127,11 @@ export async function getStartupItems() {
                 }
               }
               $sigKey = $exePath.ToLowerInvariant()
+              $curMtime = if ($fi) { [string]$fi.LastWriteTimeUtc.Ticks } else { '' }
+              $curSize = if ($fi) { [int64]$fi.Length } else { -1 }
               if ($isStoreAlias) {
                 # Store App Execution Aliases are 0-byte reparse points that fail Get-AuthenticodeSignature
-              } elseif ($sigCache.ContainsKey($sigKey)) {
+              } elseif ($sigCache.ContainsKey($sigKey) -and $sigCache[$sigKey].size -eq $curSize -and $sigCache[$sigKey].mtime -eq $curMtime) {
                 $cachedSig = $sigCache[$sigKey]
                 $signatureStatus = $cachedSig.status
                 $signerSubject = $cachedSig.subject
@@ -1104,7 +1146,7 @@ export async function getStartupItems() {
                     }
                   }
                 } catch {}
-                $sigCache[$sigKey] = @{ status = $signatureStatus; subject = $signerSubject }
+                $sigCache[$sigKey] = @{ status = $signatureStatus; subject = $signerSubject; size = $curSize; mtime = $curMtime }
               }
             }
           } catch { }
@@ -1121,6 +1163,7 @@ export async function getStartupItems() {
           executablePath = $exePath
           targetExists = $targetExists
           fileSizeBytes = $fileSizeBytes
+          fileMtimeTicks = if ($fi) { [string]$fi.LastWriteTimeUtc.Ticks } else { $null }
           publisher = $publisher
           fileDescription = $fileDescription
           signatureStatus = $signatureStatus
@@ -1144,9 +1187,31 @@ export async function getStartupItems() {
   if (!res.ok) {
     return { ok: false, items: [], error: res.error };
   }
+  const rawStartup = [res.data ?? []].flat();
+  for (const item of rawStartup) {
+    if (
+      item &&
+      typeof item.executablePath === 'string' &&
+      typeof item.fileSizeBytes === 'number' &&
+      typeof item.fileMtimeTicks === 'string' &&
+      item.fileMtimeTicks &&
+      item.signatureStatus
+    ) {
+      const key = item.executablePath.toLowerCase();
+      if (startupSigCache.size >= MAX_STARTUP_SIG_CACHE && !startupSigCache.has(key)) {
+        startupSigCache.clear();
+      }
+      startupSigCache.set(key, {
+        status: item.signatureStatus,
+        subject: item.signerSubject ?? null,
+        size: item.fileSizeBytes,
+        mtime: item.fileMtimeTicks,
+      });
+    }
+  }
   return {
     ok: true,
-    items: [res.data ?? [], storeApps ?? []].flat().map((item) => enrichStartupItem(item)),
+    items: [...rawStartup, ...(storeApps ?? [])].map((item) => enrichStartupItem(item)),
     storeAppsRead: storeApps !== null,
   };
 }
@@ -1428,10 +1493,25 @@ export function evaluateTweakRegistryState(tweak, primaryDetected, companionDete
   };
 }
 
+let tweaksStatusInFlight = null;
+
 export async function getTweaksStatus() {
-  const isAdmin = await checkIsAdmin();
+  if (tweaksStatusInFlight) return tweaksStatusInFlight;
+  const run = getTweaksStatusImpl();
+  tweaksStatusInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (tweaksStatusInFlight === run) tweaksStatusInFlight = null;
+  }
+}
+
+async function getTweaksStatusImpl() {
+  const [isAdmin, personalBlocked] = await Promise.all([
+    checkIsAdmin(),
+    getPersonalFeaturesBlock().then(Boolean),
+  ]);
   const osInfo = getWindowsOsInfo();
-  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
   const visibleTweaks = CURATED_TWEAKS.filter((t) => !personalBlocked || !isPersonalTweak(t));
   const querySpecs = [];
   for (const t of visibleTweaks) {

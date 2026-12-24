@@ -9,6 +9,8 @@ import { hasUnfinishedWork, listJobs, onJobsChange, startJob, stopJob } from './
 import {
   buildLiveTelemetrySnapshot,
   endProcessSafely,
+  getAppsRevision,
+  getLatestApps,
   getStaticProfile,
   refreshHeavyMetrics,
   setProcessPriority,
@@ -369,9 +371,10 @@ export function createRigPulseServer(options = {}) {
     bootstrapNonces.set(envNonce.toLowerCase(), Date.now() + BOOTSTRAP_NONCE_TTL_MS);
   }
   const sseClients = new Set();
-  const backpressuredClients = new WeakSet();
   let fastTimer = null;
   let heavyTimer = null;
+  let lastSentAppsRevision = -1;
+  let cleanedUp = false;
 
   const autoExit = process.env.RIGPULSE_AUTO_EXIT === '1';
   const allowViteDevOrigin =
@@ -382,7 +385,33 @@ export function createRigPulseServer(options = {}) {
   let hadClient = false;
   let idleShutdownTimer = null;
 
+  function cleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    cancelIdleShutdown();
+    stopSendingJobs();
+    if (fastTimer) {
+      clearInterval(fastTimer);
+      fastTimer = null;
+    }
+    if (heavyTimer) {
+      clearInterval(heavyTimer);
+      heavyTimer = null;
+    }
+    stopTelemetryWorker();
+    for (const c of Array.from(sseClients)) {
+      sseClients.delete(c);
+      try {
+        c.end();
+        c.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   function shutDown() {
+    cleanup();
     server.close(() => process.exit(0));
     server.closeIdleConnections?.();
     setTimeout(() => process.exit(0), 500).unref();
@@ -413,7 +442,6 @@ export function createRigPulseServer(options = {}) {
   function removeSseClient(client) {
     if (!sseClients.has(client)) return;
     sseClients.delete(client);
-    backpressuredClients.delete(client);
     if (autoExit && hadClient && sseClients.size === 0) {
       scheduleIdleShutdown(windowClosedGraceMs);
     }
@@ -446,14 +474,6 @@ export function createRigPulseServer(options = {}) {
           disconnectSseClient(client);
           return;
         }
-        if (!backpressuredClients.has(client)) {
-          backpressuredClients.add(client);
-          client.once('drain', () => {
-            backpressuredClients.delete(client);
-          });
-        }
-      } else {
-        backpressuredClients.delete(client);
       }
     } catch {
       disconnectSseClient(client);
@@ -489,8 +509,15 @@ export function createRigPulseServer(options = {}) {
         stopTelemetryWorker();
         return;
       }
-      const snapshot = buildLiveTelemetrySnapshot();
-      const frame = `event: telemetry\ndata: ${JSON.stringify(snapshot)}\n\n`;
+      // Emit slim fast telemetry (~0.9 KB vs ~33 KB); emit `event: apps` only when the 8s process list updates
+      const snapshot = buildLiveTelemetrySnapshot({ includeApps: false });
+      const appsRev = getAppsRevision();
+      const appsFrame =
+        appsRev !== lastSentAppsRevision
+          ? `event: apps\ndata: ${JSON.stringify(getLatestApps())}\n\n`
+          : '';
+      if (appsFrame) lastSentAppsRevision = appsRev;
+      const frame = `event: telemetry\ndata: ${JSON.stringify(snapshot)}\n\n${appsFrame}`;
       for (const client of Array.from(sseClients)) {
         writeSseFrame(client, frame);
       }
@@ -779,6 +806,10 @@ export function createRigPulseServer(options = {}) {
           const body = await readJsonBody(req);
           const result = stopJob(body.id);
           return sendJson(res, result.ok ? 200 : result.status, result);
+        }
+
+        if (method === 'GET' && pathname === '/api/session/check') {
+          return sendJson(res, 200, { ok: true });
         }
 
         // Profile & Telemetry
@@ -1204,14 +1235,15 @@ export function createRigPulseServer(options = {}) {
   // Allow long-running DISM/SFC repairs to complete without hitting Node's 5-min default timeout
   server.requestTimeout = 20 * 60 * 1000;
 
+  // Ensure server.close() always tears down SSE streams, timers, and the PS telemetry worker without deadlocking
+  const origClose = server.close.bind(server);
+  server.close = (...args) => {
+    cleanup();
+    return origClose(...args);
+  };
+
   server.on('close', () => {
-    cancelIdleShutdown();
-    stopSendingJobs();
-    if (fastTimer) clearInterval(fastTimer);
-    if (heavyTimer) clearInterval(heavyTimer);
-    stopTelemetryWorker();
-    for (const c of sseClients) c.end();
-    sseClients.clear();
+    cleanup();
   });
 
   return { server, sessionToken };
@@ -1223,6 +1255,13 @@ if (isMain) {
   // Leaves a trace when RigPulse stops because of an error. It still stops.
   process.on('uncaughtExceptionMonitor', (err) => logUnexpectedError(err, 'RigPulse stopped'));
   const { server } = createRigPulseServer();
+  const handleSignal = () => {
+    server.close(() => process.exit(0));
+    server.closeIdleConnections?.();
+    setTimeout(() => process.exit(0), 500).unref();
+  };
+  process.once('SIGINT', handleSignal);
+  process.once('SIGTERM', handleSignal);
   server.listen(PORT, HOST, () => {
     console.log(`[DGC_RigPulse] Local studio listening on http://${HOST}:${PORT}`);
   });

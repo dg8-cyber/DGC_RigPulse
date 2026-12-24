@@ -128,10 +128,24 @@ export function isProtectedScheduledTask(taskPath, taskName) {
   return false;
 }
 
+let thirdPartyServicesInFlight = null;
+
 export async function getThirdPartyServices() {
+  if (thirdPartyServicesInFlight) return thirdPartyServicesInFlight;
+  const run = getThirdPartyServicesImpl();
+  thirdPartyServicesInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (thirdPartyServicesInFlight === run) thirdPartyServicesInFlight = null;
+  }
+}
+
+async function getThirdPartyServicesImpl() {
   const isAdmin = await checkIsAdmin();
   const res = await runPowerShellJson(
     `
+    $metaCache = @{}
     $svcs = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | ForEach-Object {
       $pn = if ($_.PathName) { ([string]$_.PathName).Trim() } else { '' }
       if (-not $pn) { return }
@@ -143,11 +157,19 @@ export async function getThirdPartyServices() {
       elseif ($pn -match '^([^\\s]+\\.exe)(?=$|\\s)') { $exePath = $Matches[1] }
       elseif ($pn -match '^(.+?\\.exe)(?=$|\\s)') { $exePath = $Matches[1].Trim() }
       $company = $null
-      if ($exePath -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
-        try {
-          $vi = (Get-Item -LiteralPath $exePath -ErrorAction Stop).VersionInfo
-          if ($vi -and $vi.CompanyName) { $company = ([string]$vi.CompanyName).Trim() }
-        } catch {}
+      if ($exePath) {
+        $metaKey = $exePath.ToLowerInvariant()
+        if ($metaCache.ContainsKey($metaKey)) {
+          $company = $metaCache[$metaKey]
+        } else {
+          if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+            try {
+              $vi = (Get-Item -LiteralPath $exePath -ErrorAction Stop).VersionInfo
+              if ($vi -and $vi.CompanyName) { $company = ([string]$vi.CompanyName).Trim() }
+            } catch {}
+          }
+          $metaCache[$metaKey] = $company
+        }
       }
       [PSCustomObject]@{
         name = [string]$_.Name
@@ -204,9 +226,10 @@ export async function getThirdPartyServices() {
 }
 
 async function inspectService(name) {
+  const wqlName = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   return runPowerShellJson(
     `
-      $svc = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '${escapePsSingleQuoted(name)}' } | Select-Object -First 1
+      $svc = Get-CimInstance Win32_Service -Filter "Name='${escapePsSingleQuoted(wqlName)}'" -ErrorAction SilentlyContinue | Select-Object -First 1
       if (-not $svc) {
         [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
         exit 0
@@ -355,47 +378,131 @@ export async function setServiceStartupMode(
   }
 }
 
+let thirdPartyTasksInFlight = null;
+
 export async function getThirdPartyScheduledTasks() {
+  if (thirdPartyTasksInFlight) return thirdPartyTasksInFlight;
+  const run = getThirdPartyScheduledTasksImpl();
+  thirdPartyTasksInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (thirdPartyTasksInFlight === run) thirdPartyTasksInFlight = null;
+  }
+}
+
+async function getThirdPartyScheduledTasksImpl() {
   const isAdmin = await checkIsAdmin();
   const res = await runPowerShellJson(
     `
-    $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
-      $_.TaskPath -and ($_.TaskPath -notlike '\\Microsoft\\*') -and ($_.TaskPath -notlike '\\Windows\\*') -and ($_.TaskPath -notlike '\\SoftLanding\\*')
-    } | ForEach-Object {
-      $actionSummary = ''
-      try {
-        $execAction = @($_.Actions | Where-Object { $_.Execute }) | Select-Object -First 1
-        if ($execAction) {
-          $actionSummary = ([string]$execAction.Execute).Trim()
-          if ($execAction.Arguments) {
-            $actionSummary = "$actionSummary $([string]$execAction.Arguments)".Trim()
+    $tasks = $null
+    try {
+      $svc = New-Object -ComObject 'Schedule.Service'
+      $svc.Connect()
+      $stateMap = @{ 1 = 'Disabled'; 2 = 'Queued'; 3 = 'Ready'; 4 = 'Running' }
+      $collected = New-Object System.Collections.Generic.List[object]
+      $queue = New-Object System.Collections.Generic.Queue[object]
+      $queue.Enqueue($svc.GetFolder('\\'))
+      while ($queue.Count -gt 0) {
+        $folder = $queue.Dequeue()
+        $fp = [string]$folder.Path
+        $normPath = if ($fp.EndsWith('\\')) { $fp } else { "$fp\\" }
+        $lower = $normPath.ToLowerInvariant()
+        if ($lower -eq '\\microsoft\\' -or $lower.StartsWith('\\microsoft\\') -or $lower.StartsWith('\\windows\\') -or $lower -eq '\\softlanding\\' -or $lower.StartsWith('\\softlanding\\')) {
+          continue
+        }
+        try {
+          foreach ($sub in @($folder.GetFolders(0))) {
+            if ($sub) { $queue.Enqueue($sub) }
           }
-        }
-      } catch {}
-      $lastRun = $null
-      $nextRun = $null
-      try {
-        $info = Get-ScheduledTaskInfo -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction Stop
-        if ($info.LastRunTime -and $info.LastRunTime.Year -gt 1999) {
-          $lastRun = $info.LastRunTime.ToUniversalTime().ToString('o')
-        }
-        if ($info.NextRunTime -and $info.NextRunTime.Year -gt 1999) {
-          $nextRun = $info.NextRunTime.ToUniversalTime().ToString('o')
-        }
-      } catch {}
-      $desc = if ($_.Description) { ([string]$_.Description).Trim() } else { $null }
-      if ($desc -and $desc.Length -gt 220) { $desc = $desc.Substring(0, 220) }
-      [PSCustomObject]@{
-        taskName = [string]$_.TaskName
-        taskPath = [string]$_.TaskPath
-        state = [string]$_.State
-        author = if ($_.Author) { ([string]$_.Author).Trim() } else { $null }
-        description = $desc
-        action = $actionSummary
-        lastRunTime = $lastRun
-        nextRunTime = $nextRun
+        } catch {}
+        try {
+          foreach ($t in @($folder.GetTasks(1))) {
+            $actionSummary = ''
+            $author = $null
+            $desc = $null
+            try {
+              $def = $t.Definition
+              if ($def -and $def.RegistrationInfo) {
+                if ($def.RegistrationInfo.Author) { $author = ([string]$def.RegistrationInfo.Author).Trim() }
+                if ($def.RegistrationInfo.Description) { $desc = ([string]$def.RegistrationInfo.Description).Trim() }
+              }
+              if ($def -and $def.Actions) {
+                foreach ($act in $def.Actions) {
+                  if ($act -and $act.Type -eq 0 -and $act.Path) {
+                    $actionSummary = ([string]$act.Path).Trim()
+                    if ($act.Arguments) { $actionSummary = "$actionSummary $([string]$act.Arguments)".Trim() }
+                    break
+                  }
+                }
+              }
+            } catch {}
+            $lastRun = $null
+            $nextRun = $null
+            try {
+              $lr = $t.LastRunTime
+              if ($lr -and $lr.Year -gt 1999) { $lastRun = ([datetime]$lr).ToUniversalTime().ToString('o') }
+            } catch {}
+            try {
+              $nr = $t.NextRunTime
+              if ($nr -and $nr.Year -gt 1999) { $nextRun = ([datetime]$nr).ToUniversalTime().ToString('o') }
+            } catch {}
+            if ($desc -and $desc.Length -gt 220) { $desc = $desc.Substring(0, 220) }
+            $stInt = [int]$t.State
+            $stStr = if ($stateMap.ContainsKey($stInt)) { $stateMap[$stInt] } else { 'Unknown' }
+            [void]$collected.Add([PSCustomObject]@{
+              taskName = [string]$t.Name
+              taskPath = $normPath
+              state = $stStr
+              author = $author
+              description = $desc
+              action = $actionSummary
+              lastRunTime = $lastRun
+              nextRunTime = $nextRun
+            })
+          }
+        } catch {}
       }
-    })
+      $tasks = @($collected)
+    } catch {
+      $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+        $_.TaskPath -and ($_.TaskPath -notlike '\\Microsoft\\*') -and ($_.TaskPath -notlike '\\Windows\\*') -and ($_.TaskPath -notlike '\\SoftLanding\\*')
+      } | ForEach-Object {
+        $actionSummary = ''
+        try {
+          $execAction = @($_.Actions | Where-Object { $_.Execute }) | Select-Object -First 1
+          if ($execAction) {
+            $actionSummary = ([string]$execAction.Execute).Trim()
+            if ($execAction.Arguments) {
+              $actionSummary = "$actionSummary $([string]$execAction.Arguments)".Trim()
+            }
+          }
+        } catch {}
+        $lastRun = $null
+        $nextRun = $null
+        try {
+          $info = Get-ScheduledTaskInfo -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction Stop
+          if ($info.LastRunTime -and $info.LastRunTime.Year -gt 1999) {
+            $lastRun = $info.LastRunTime.ToUniversalTime().ToString('o')
+          }
+          if ($info.NextRunTime -and $info.NextRunTime.Year -gt 1999) {
+            $nextRun = $info.NextRunTime.ToUniversalTime().ToString('o')
+          }
+        } catch {}
+        $desc = if ($_.Description) { ([string]$_.Description).Trim() } else { $null }
+        if ($desc -and $desc.Length -gt 220) { $desc = $desc.Substring(0, 220) }
+        [PSCustomObject]@{
+          taskName = [string]$_.TaskName
+          taskPath = [string]$_.TaskPath
+          state = [string]$_.State
+          author = if ($_.Author) { ([string]$_.Author).Trim() } else { $null }
+          description = $desc
+          action = $actionSummary
+          lastRunTime = $lastRun
+          nextRunTime = $nextRun
+        }
+      })
+    }
     @{ items = $tasks } | ConvertTo-Json -Depth 4 -Compress
     `,
     { timeoutMs: 15000 }
@@ -454,7 +561,11 @@ async function inspectScheduledTask(taskPath, taskName) {
     `
       $targetPath = '${escapePsSingleQuoted(taskPath)}'
       $targetName = '${escapePsSingleQuoted(taskName)}'
-      $t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1
+      if (($targetPath -match '[\\*\\?\\[\\]]') -or ($targetName -match '[\\*\\?\\[\\]]')) {
+        $t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1
+      } else {
+        $t = Get-ScheduledTask -TaskPath $targetPath -TaskName $targetName -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1
+      }
       if (-not $t) {
         [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
         exit 0
@@ -517,7 +628,7 @@ export async function toggleScheduledTask(
     const cmdlet = enabled ? 'Enable-ScheduledTask' : 'Disable-ScheduledTask';
     const change = async () => {
       const toggleRes = await runPowerShell(
-        `$targetPath = '${escapePsSingleQuoted(cleanPath)}'; $targetName = '${escapePsSingleQuoted(cleanName)}'; $t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1; if (-not $t) { throw 'Scheduled task not found.' }; $t | ${cmdlet} -ErrorAction Stop | Out-Null; 'OK'`,
+        `$targetPath = '${escapePsSingleQuoted(cleanPath)}'; $targetName = '${escapePsSingleQuoted(cleanName)}'; $t = if (($targetPath -match '[\\*\\?\\[\\]]') -or ($targetName -match '[\\*\\?\\[\\]]')) { Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1 } else { Get-ScheduledTask -TaskPath $targetPath -TaskName $targetName -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1 }; if (-not $t) { throw 'Scheduled task not found.' }; $t | ${cmdlet} -ErrorAction Stop | Out-Null; 'OK'`,
         { timeoutMs: 10000 }
       );
       if (!toggleRes.ok) {

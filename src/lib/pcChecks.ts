@@ -164,6 +164,10 @@ function subscribe(notify: () => void) {
   };
 }
 
+export function getPcChecksSnapshot(): PcChecksState {
+  return state;
+}
+
 export function usePcChecks(): PcChecksState {
   return useSyncExternalStore(subscribe, () => state);
 }

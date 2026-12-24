@@ -168,41 +168,57 @@ export function App() {
   // without triggering App/Sidebar/non-Overview re-renders on 1.5s ticks.
   useEffect(() => startTelemetryStream(), []);
 
-  // Fetch static hardware profile on startup with automatic retry if daemon is still booting
+  // Fetch static hardware profile, updater state, and Overview checks in parallel once daemon auth is ready
   useEffect(() => {
     let cancelled = false;
     let attempt = 0;
     let retryTimer: number | null = null;
     let activeController: AbortController | null = null;
+    let startedAuxiliary = false;
+
+    const loadAuxiliary = (signal: AbortSignal) => {
+      if (startedAuxiliary) return;
+      startedAuxiliary = true;
+      void checkPc();
+      apiGet<UpdaterStatus>('/api/updater/status', signal)
+        .then((uRes) => {
+          if (!cancelled && !signal.aborted) {
+            setUpdater((prev) => prev ?? uRes);
+          }
+        })
+        .catch(() => {
+          // Offline or disabled — fail silently
+        });
+      apiGet<{ ok: true; result: LastUpdateResult | null }>('/api/updater/last-result', signal)
+        .then((res) => {
+          if (!cancelled && !signal.aborted) setLastUpdate(res.result);
+        })
+        .catch(() => {
+          // The history says it as well
+        });
+    };
 
     const loadProfile = () => {
       if (cancelled) return;
       activeController = new AbortController();
       const { signal } = activeController;
+      // Kick off lightweight updater checks & PC checkup immediately instead of stalling 1.6s behind cold /api/profile
+      apiGet<{ ok: true }>('/api/session/check', signal)
+        .then(() => {
+          if (!cancelled && !signal.aborted) {
+            loadAuxiliary(signal);
+          }
+        })
+        .catch(() => {
+          // If daemon is still starting, loadProfile retry will trigger auxiliary loads once reachable
+        });
       apiGet<{ ok: true; profile: SystemProfile; account: AccountStatus }>('/api/profile', signal)
         .then((res) => {
           if (cancelled || signal.aborted) return;
           setProfile(res.profile);
           setAccount(res.account);
           setConnectionError(null);
-          void checkPc();
-          // Also fetch updater status once backend is confirmed reachable
-          apiGet<UpdaterStatus>('/api/updater/status', signal)
-            .then((uRes) => {
-              if (!cancelled && !signal.aborted) {
-                setUpdater((prev) => prev ?? uRes);
-              }
-            })
-            .catch(() => {
-              // Offline or disabled — fail silently
-            });
-          apiGet<{ ok: true; result: LastUpdateResult | null }>('/api/updater/last-result', signal)
-            .then((res) => {
-              if (!cancelled && !signal.aborted) setLastUpdate(res.result);
-            })
-            .catch(() => {
-              // The history says it as well
-            });
+          loadAuxiliary(signal);
         })
         .catch((err) => {
           if (cancelled || signal.aborted) return;

@@ -17,7 +17,7 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, freeSpaceTone } from '../lib/format';
-import { recordPcCheckResult } from '../lib/pcChecks';
+import { getPcChecksSnapshot, recordPcCheckResult } from '../lib/pcChecks';
 import type {
   CleanerScanResult,
   CleanerTarget,
@@ -123,15 +123,32 @@ export function CleanerView({
   const personalOffReason = usePersonalOffReason();
   const [activeTab, setActiveTab] = useState<CleanerTab>(initialTab);
 
-  // Cache cleaner state
+  // Cache cleaner state (hydrate from Overview PC check when already scanned)
+  const initialJunk = getPcChecksSnapshot().answers.junk;
   const [scanState, setScanState] = useState<
     | { status: 'loading' }
     | { status: 'error'; error: string }
     | { status: 'ready'; data: CleanerScanResult }
-  >({ status: 'loading' });
+  >(() => (initialJunk ? { status: 'ready', data: initialJunk } : { status: 'loading' }));
 
   const [filter, setFilter] = useState<CategoryFilter>('all');
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
+    const defaults = new Set<string>();
+    if (initialJunk) {
+      for (const t of initialJunk.targets) {
+        if (
+          t.ok !== false &&
+          !t.blockedReason &&
+          t.risk === 'safe' &&
+          t.bytes > 0 &&
+          (!t.requiresAdmin || isAdmin)
+        ) {
+          defaults.add(t.id);
+        }
+      }
+    }
+    return defaults;
+  });
   const [showPaths, setShowPaths] = useState(false);
   const [showEmptyTargets, setShowEmptyTargets] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -157,6 +174,8 @@ export function CleanerView({
   selectedIdsRef.current = selectedIds;
   const scanSeqRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
+  const scanAttemptedRef = useRef(Boolean(initialJunk));
+  const storageOverviewSeqRef = useRef(0);
   const storageOverviewAbortRef = useRef<AbortController | null>(null);
   const storageAnalyzeAbortRef = useRef<AbortController | null>(null);
   const storageAnalyzeSeqRef = useRef(0);
@@ -243,11 +262,12 @@ export function CleanerView({
       storageOverviewAbortRef.current?.abort();
       const controller = new AbortController();
       storageOverviewAbortRef.current = controller;
+      const seq = ++storageOverviewSeqRef.current;
       setStorageOverviewLoading(true);
       setStorageOverviewError(null);
       try {
         const res = await apiGet<StorageOverview>('/api/storage/overview', controller.signal);
-        if (controller.signal.aborted || !mountedRef.current) return;
+        if (controller.signal.aborted || !mountedRef.current || seq !== storageOverviewSeqRef.current) return;
         setStorageOverview(res);
         setStorageOverviewError(null);
         if (autoAnalyzeFirst) {
@@ -261,12 +281,12 @@ export function CleanerView({
           }
         }
       } catch (err) {
-        if (controller.signal.aborted || !mountedRef.current) return;
+        if (controller.signal.aborted || !mountedRef.current || seq !== storageOverviewSeqRef.current) return;
         setStorageOverviewError(
           err instanceof Error ? err.message : 'Failed to load local drives and storage overview.'
         );
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && seq === storageOverviewSeqRef.current) {
           setStorageOverviewLoading(false);
         }
       }
@@ -276,17 +296,20 @@ export function CleanerView({
 
   useEffect(() => {
     mountedRef.current = true;
-    const controller = new AbortController();
-    scanAbortRef.current = controller;
-    void runScan(controller.signal);
     return () => {
       mountedRef.current = false;
-      controller.abort();
       scanAbortRef.current?.abort();
       storageOverviewAbortRef.current?.abort();
       storageAnalyzeAbortRef.current?.abort();
     };
-  }, [runScan]);
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'caches' && !scanAttemptedRef.current) {
+      scanAttemptedRef.current = true;
+      void runScan();
+    }
+  }, [activeTab, runScan]);
 
   useEffect(() => {
     if (
@@ -473,8 +496,9 @@ export function CleanerView({
               disabled={storageOverviewLoading || Boolean(storageAnalyzingPath)}
               onClick={() => {
                 void loadStorageOverview(false);
-                if (storageAnalysis?.rootPath) {
-                  void runStorageAnalyze(storageAnalysis.rootPath);
+                const refreshTarget = storageAnalysis?.rootPath ?? storageFailedPath;
+                if (refreshTarget) {
+                  void runStorageAnalyze(refreshTarget);
                 }
               }}
               className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50"

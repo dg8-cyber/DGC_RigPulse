@@ -1,9 +1,9 @@
-import { type ReactNode, useMemo, useState } from 'react';
+import { memo, type ReactNode, useMemo, useState } from 'react';
 import { ArrowDownWideNarrow, ChevronDown, ChevronUp, Lock, RefreshCw, Search, X } from 'lucide-react';
 import { apiPost } from '../lib/api';
 import { cn } from '../lib/cn';
 import { formatBytes } from '../lib/format';
-import { useTelemetry } from '../lib/useTelemetry';
+import { useRunningApps, useTelemetryStatus } from '../lib/useTelemetry';
 import type { AppProgram, RunningApp } from '../types/rigpulse';
 import { AppTile } from './AppTile';
 
@@ -141,9 +141,9 @@ function AppRow({ app, share, children }: { app: RunningApp; share: number; chil
 }
 
 /** The apps that use the most memory, one line each. */
-export function RunningApps() {
-  const { telemetry, connected, refreshing, refreshSnapshot } = useTelemetry();
-  const apps = telemetry?.apps ?? [];
+export const RunningApps = memo(function RunningApps() {
+  const apps = useRunningApps();
+  const { connected, refreshing, refreshSnapshot } = useTelemetryStatus();
   const [showAll, setShowAll] = useState(false);
   const [query, setQuery] = useState('');
   const [userAppsOnly, setUserAppsOnly] = useState(false);
@@ -373,4 +373,4 @@ export function RunningApps() {
       </ul>
     </section>
   );
-}
+});

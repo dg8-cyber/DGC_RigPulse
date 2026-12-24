@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import { ArrowRight, Check, CircleAlert, CircleHelp, Gauge, RefreshCw, TriangleAlert } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { formatBytes, formatRelativeDate, formatUptime, joinWords } from '../lib/format';
@@ -12,7 +13,7 @@ import {
   type PcFinding,
 } from '../lib/pcChecks';
 import { startSlowCheck, useSlowCheck } from '../lib/useSlowCheck';
-import { useDisks, useTelemetry } from '../lib/useTelemetry';
+import { useDisks, useTelemetryStatus, useUptimeMinutes } from '../lib/useTelemetry';
 import type { LinkedTab, NavSection, SystemProfile } from '../types/rigpulse';
 
 /** "AMD Ryzen 5 5600X 6-Core Processor" becomes "Ryzen 5 5600X". */
@@ -116,14 +117,19 @@ interface PcStatusProps {
 }
 
 /** The first thing on the Overview: whether the PC is fine, and what is worth a look. */
-export function PcStatus({ profile, onNavigate }: PcStatusProps) {
+export const PcStatus = memo(function PcStatus({ profile, onNavigate }: PcStatusProps) {
   const checks = usePcChecks();
-  const { telemetry, connected } = useTelemetry();
+  const { connected } = useTelemetryStatus();
+  const uptimeSeconds = useUptimeMinutes();
   const disks = useDisks();
   const slowCheckRunning = useSlowCheck().startedAt !== null;
-  const findings = findWhatNeedsALook(checks, disks, Boolean(profile?.isAdmin));
-  const fine = listWhatIsFine(checks);
-  const unknown = listWhatIsUnknown(checks, disks);
+  const isAdmin = Boolean(profile?.isAdmin);
+  const findings = useMemo(
+    () => findWhatNeedsALook(checks, disks, isAdmin),
+    [checks, disks, isAdmin]
+  );
+  const fine = useMemo(() => listWhatIsFine(checks), [checks]);
+  const unknown = useMemo(() => listWhatIsUnknown(checks, disks), [checks, disks]);
   const runs = Object.values(checks.runs);
   const isFirstTime = runs.length < PC_CHECK_COUNT;
   const { look, title, text } = summarize(runs.length, findings, fine, unknown);
@@ -162,7 +168,7 @@ export function PcStatus({ profile, onNavigate }: PcStatusProps) {
             </div>
           </div>
           <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-3 @2xl:grid-cols-3 @2xl:gap-y-5">
-            {listFacts(profile, telemetry?.uptimeSeconds).map(([name, value]) => (
+            {listFacts(profile, uptimeSeconds).map(([name, value]) => (
               <div key={name} className="min-w-0">
                 <dt className="text-xs text-on-anchor-muted">{name}</dt>
                 <dd title={value} className="mt-0.5 truncate text-[13px] font-medium text-on-anchor numeric-table">
@@ -237,4 +243,4 @@ export function PcStatus({ profile, onNavigate }: PcStatusProps) {
       </div>
     </section>
   );
-}
+});

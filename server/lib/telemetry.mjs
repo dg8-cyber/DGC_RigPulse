@@ -108,7 +108,8 @@ let cachedHeavy = {
 let prevDiskIoRaw = null;
 let prevNetworkIoRaw = null;
 let appsReadAt = -Infinity;
-let heavyInFlight = false;
+let appsRevision = 0;
+let lastCpuSampleAt = 0;
 let heavyInFlightPromise = null;
 let pendingFreshHeavyPromise = null;
 let workerProc = null;
@@ -157,7 +158,7 @@ export function stopTelemetryWorker({ resetBackoff = true } = {}) {
     }
     setTimeout(() => {
       try {
-        if (!procToKill.killed) procToKill.kill();
+        if (!procToKill.killed && procToKill.exitCode === null) procToKill.kill();
       } catch {
         // ignore
       }
@@ -374,6 +375,10 @@ function queryTelemetryWorker({ gpu = false, apps = false }, timeoutMs = apps ? 
 }
 
 function computeCpuUsage() {
+  const now = performance.now();
+  if (lastCpuSampleAt > 0 && now - lastCpuSampleAt < 500) {
+    return lastCpuUsage;
+  }
   const current = os.cpus();
   const perCore = [];
   let totalIdleDelta = 0;
@@ -401,6 +406,7 @@ function computeCpuUsage() {
   }
 
   prevCpuTimes = current.map((c) => ({ ...c.times }));
+  lastCpuSampleAt = now;
   const totalPct =
     totalTickDelta > 0
       ? Math.max(0, Math.min(100, Math.round(((totalTickDelta - totalIdleDelta) / totalTickDelta) * 100)))
@@ -679,7 +685,6 @@ export async function getStaticProfile() {
   if (staticProfileInFlight) return staticProfileInFlight;
 
   staticProfileInFlight = (async () => {
-    const isAdmin = await checkIsAdmin();
     const cpus = os.cpus();
     const script = `
       $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
@@ -741,7 +746,10 @@ export async function getStaticProfile() {
       } | ConvertTo-Json -Depth 4 -Compress
     `;
 
-    const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+    const [isAdmin, res] = await Promise.all([
+      checkIsAdmin(),
+      runPowerShellJson(script, { timeoutMs: 15000 }),
+    ]);
     const info = res.ok && res.data ? res.data : {};
 
     const profile = {
@@ -935,7 +943,6 @@ export function listBiggestApps({ programs, programDetails, ownWindows }) {
 }
 
 async function runSingleHeavyRefresh() {
-  heavyInFlight = true;
   const gen = workerGeneration;
   const startedAt = performance.now();
   const includeApps = startedAt - appsReadAt >= READ_APPS_EVERY_MS;
@@ -981,14 +988,8 @@ async function runSingleHeavyRefresh() {
       let effectiveGpuFallback = d.gpuFallback ?? null;
       let clearedStaleGpu = false;
       if (!nvResult && !includeGpuFallback) {
-        const fallbackResult = await queryTelemetryWorker({ gpu: true });
-        if (gen !== workerGeneration) return cachedHeavy;
-        if (fallbackResult.ok && fallbackResult.data) {
-          effectiveGpuFallback = fallbackResult.data.gpuFallback ?? null;
-          includeGpuFallback = true;
-        } else {
-          clearedStaleGpu = true;
-        }
+        // Avoid a duplicate full worker poll on transient nvidia-smi failure; next 3s tick will query CIM GPU counters.
+        clearedStaleGpu = true;
       }
       const rawVramTotalMb =
         primaryGpu?.vramBytes && primaryGpu.vramBytes > 0
@@ -1065,6 +1066,7 @@ async function runSingleHeavyRefresh() {
       };
       // Pace follow-up signature checks across normal ticks instead of saturating the 3s loop back-to-back
       if (d.running) {
+        appsRevision += 1;
         appsReadAt = d.running.hasUncheckedFiles ? startedAt - READ_APPS_EVERY_MS + 3500 : startedAt;
       }
     } else if (nvResult) {
@@ -1073,8 +1075,6 @@ async function runSingleHeavyRefresh() {
     }
   } catch {
     // Preserve last known heavy telemetry on transient error
-  } finally {
-    heavyInFlight = false;
   }
 
   return cachedHeavy;
@@ -1108,7 +1108,15 @@ export async function refreshHeavyMetrics({ forceFresh = false } = {}) {
   return runPromise;
 }
 
-export function buildLiveTelemetrySnapshot() {
+export function getAppsRevision() {
+  return appsRevision;
+}
+
+export function getLatestApps() {
+  return cachedHeavy.apps;
+}
+
+export function buildLiveTelemetrySnapshot({ includeApps = true } = {}) {
   const cpu = computeCpuUsage();
   const totalRam = os.totalmem();
   const freeRam = os.freemem();
@@ -1132,7 +1140,7 @@ export function buildLiveTelemetrySnapshot() {
     diskIo: cachedHeavy.diskIo,
     networkIo: cachedHeavy.networkIo,
     disks: cachedHeavy.disks,
-    apps: cachedHeavy.apps,
+    ...(includeApps ? { apps: cachedHeavy.apps } : {}),
   };
 }
 

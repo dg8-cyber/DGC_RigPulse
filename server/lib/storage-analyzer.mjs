@@ -179,7 +179,20 @@ async function detectWslVhdxHogs(localAppData) {
   return hogs;
 }
 
+let storageOverviewInFlight = null;
+
 export async function getStorageOverview() {
+  if (storageOverviewInFlight) return storageOverviewInFlight;
+  const run = getStorageOverviewImpl();
+  storageOverviewInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (storageOverviewInFlight === run) storageOverviewInFlight = null;
+  }
+}
+
+async function getStorageOverviewImpl() {
   // These folders belong to the account this service runs as, so leave them out if that is someone else
   const personalBlocked = Boolean(await getPersonalFeaturesBlock());
   const homeDir = os.homedir();
@@ -190,19 +203,40 @@ export async function getStorageOverview() {
   const driveScript = `
     $drives = @()
     try {
-      foreach ($d in @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop)) {
-        $total = if ($null -ne $d.Size) { [int64]$d.Size } else { 0 }
-        $free = if ($null -ne $d.FreeSpace) { [int64]$d.FreeSpace } else { 0 }
+      foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+        if ($d.DriveType -ne [System.IO.DriveType]::Fixed -or -not $d.IsReady) { continue }
+        $total = [int64]$d.TotalSize
+        $free = [int64]$d.AvailableFreeSpace
         if ($total -le 0) { continue }
+        $volLabel = ''
+        $fsFormat = ''
+        try { $volLabel = [string]$d.VolumeLabel } catch {}
+        try { $fsFormat = [string]$d.DriveFormat } catch {}
         $drives += [PSCustomObject]@{
-          drive = [string]$d.DeviceID
-          label = [string]$d.VolumeName
-          fileSystem = [string]$d.FileSystem
+          drive = $d.Name.TrimEnd('\\')
+          label = $volLabel
+          fileSystem = $fsFormat
           totalBytes = $total
           freeBytes = $free
         }
       }
     } catch {}
+    if ($drives.Count -eq 0) {
+      try {
+        foreach ($d in @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop)) {
+          $total = if ($null -ne $d.Size) { [int64]$d.Size } else { 0 }
+          $free = if ($null -ne $d.FreeSpace) { [int64]$d.FreeSpace } else { 0 }
+          if ($total -le 0) { continue }
+          $drives += [PSCustomObject]@{
+            drive = [string]$d.DeviceID
+            label = [string]$d.VolumeName
+            fileSystem = [string]$d.FileSystem
+            totalBytes = $total
+            freeBytes = $free
+          }
+        }
+      } catch {}
+    }
 
     # Read hidden kernel-locked root system file sizes via directory enumeration (lstat throws EBUSY on pagefile.sys/hiberfil.sys)
     $sysFiles = @()
@@ -736,6 +770,12 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
   const args = selectFile && (isLockedSystemFile || stat.isFile()) ? ['/select,', resolved] : [resolved];
 
   return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
     try {
       const child = spawn(windowsProgram('explorer.exe'), args, {
         detached: true,
@@ -744,16 +784,18 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
         windowsHide: false,
       });
       child.once('error', (err) => {
-        resolve({
+        finish({
           ok: false,
           status: 500,
           error: explainNoAnswer('explorer.exe', err),
         });
       });
-      child.unref();
-      resolve({ ok: true, openedPath: resolved });
+      child.once('spawn', () => {
+        child.unref();
+        finish({ ok: true, openedPath: resolved });
+      });
     } catch (err) {
-      resolve({
+      finish({
         ok: false,
         status: 500,
         error: explainNoAnswer('explorer.exe', err) || 'Could not open File Explorer.',

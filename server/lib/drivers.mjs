@@ -86,7 +86,20 @@ function driverKey({ infName, version }) {
   return `${infName}|${version}`.toLowerCase();
 }
 
+let driverInventoryInFlight = null;
+
 export async function getDriverInventory() {
+  if (driverInventoryInFlight) return driverInventoryInFlight;
+  const run = getDriverInventoryImpl();
+  driverInventoryInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (driverInventoryInFlight === run) driverInventoryInFlight = null;
+  }
+}
+
+async function getDriverInventoryImpl() {
   // DriverDate can't be trusted: Windows reads "3-9-2026" (9 March) in the PC's own date format, which makes it
   // 3 September with British settings, and it is a day early west of Greenwich. The registry has a number instead.
   const script = `
@@ -345,7 +358,20 @@ function normalizeDateString(val) {
   return typeof val === 'string' && val.trim() ? val.trim() : null;
 }
 
+let wuaDriversInFlight = null;
+
 export async function scanWindowsUpdateDrivers() {
+  if (wuaDriversInFlight) return wuaDriversInFlight;
+  const run = scanWindowsUpdateDriversImpl();
+  wuaDriversInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (wuaDriversInFlight === run) wuaDriversInFlight = null;
+  }
+}
+
+async function scanWindowsUpdateDriversImpl() {
   const script = `
     $ErrorActionPreference = 'Stop'
     function Format-IsoDate($v) {
@@ -777,7 +803,20 @@ function startWingetJob(action, packageId, { title, stopNote }) {
   };
 }
 
+let wingetScanInFlight = null;
+
 export async function scanWingetUpgrades() {
+  if (wingetScanInFlight) return wingetScanInFlight;
+  const run = scanWingetUpgradesImpl();
+  wingetScanInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (wingetScanInFlight === run) wingetScanInFlight = null;
+  }
+}
+
+async function scanWingetUpgradesImpl() {
   const scopeArgs = await getWingetScopeArgs();
   const res = await runWinget(
     ['upgrade', '--source', 'winget', ...scopeArgs, '--accept-source-agreements', '--disable-interactivity'],

@@ -1285,10 +1285,23 @@ export function normalizePrivacyLog(raw = {}, { nowMs = Date.now() } = {}) {
   };
 }
 
+let securityCheckupInFlight = null;
+
 /**
  * Live Windows inspection: PC Security Checkup.
  */
 export async function getSecurityCheckup() {
+  if (securityCheckupInFlight) return securityCheckupInFlight;
+  const run = getSecurityCheckupImpl();
+  securityCheckupInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (securityCheckupInFlight === run) securityCheckupInFlight = null;
+  }
+}
+
+async function getSecurityCheckupImpl() {
   const isAdmin = await checkIsAdmin();
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'
@@ -1374,14 +1387,16 @@ export async function getSecurityCheckup() {
         }
       } catch {}
     }
-    try {
-      $shell = New-Object -ComObject Shell.Application
-      $ns = $shell.NameSpace($sysDrive)
-      if ($ns -and $ns.Self) {
-        $code = $ns.Self.ExtendedProperty('System.Volume.BitLockerProtection')
-        if ($null -ne $code) { $bl.shellCode = [int]$code }
-      }
-    } catch {}
+    if ($bl.protectionStatus -ne 1) {
+      try {
+        $shell = New-Object -ComObject Shell.Application
+        $ns = $shell.NameSpace($sysDrive)
+        if ($ns -and $ns.Self) {
+          $code = $ns.Self.ExtendedProperty('System.Volume.BitLockerProtection')
+          if ($null -ne $code) { $bl.shellCode = [int]$code }
+        }
+      } catch {}
+    }
 
     # 4. Hardware Security: Secure Boot, TPM, Memory Integrity (HVCI)
     $secureBoot = $null
@@ -1524,10 +1539,23 @@ export async function getSecurityCheckup() {
   return buildSecurityCheckup(res.data || {}, { isAdmin });
 }
 
+let defenderExclusionsInFlight = null;
+
 /**
  * Live Windows inspection: Windows Defender Exclusions Audit.
  */
 export async function getDefenderExclusions() {
+  if (defenderExclusionsInFlight) return defenderExclusionsInFlight;
+  const run = getDefenderExclusionsImpl();
+  defenderExclusionsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (defenderExclusionsInFlight === run) defenderExclusionsInFlight = null;
+  }
+}
+
+async function getDefenderExclusionsImpl() {
   const isAdmin = await checkIsAdmin();
   if (!isAdmin) {
     return normalizeDefenderExclusions({ accessDenied: true }, { isAdmin: false });
@@ -1747,15 +1775,29 @@ export async function restoreDefenderExclusion({ type, value } = {}) {
   return { ok: true };
 }
 
+let privacyAccessLogInFlight = null;
+
 /**
  * Live Windows inspection: Camera, Microphone & Location Privacy Log.
  */
 export async function getPrivacyAccessLog() {
+  if (privacyAccessLogInFlight) return privacyAccessLogInFlight;
+  const run = getPrivacyAccessLogImpl();
+  privacyAccessLogInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (privacyAccessLogInFlight === run) privacyAccessLogInFlight = null;
+  }
+}
+
+async function getPrivacyAccessLogImpl() {
   const blocked = await getPersonalFeaturesBlock();
   if (blocked) return blocked;
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'
     $running = @(Get-Process | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
+    $metaCache = @{}
     $caps = @{}
 
     foreach ($cap in @('webcam', 'microphone', 'location')) {
@@ -1778,15 +1820,23 @@ export async function getPrivacyAccessLog() {
           $stopStr = if ($null -ne $props.LastUsedTimeStop) { [string]$props.LastUsedTimeStop } else { $null }
           $exePath = $item.PSChildName -replace '#', '\\'
           $fileDesc = $null
-          if ($exePath -match '^[A-Za-z]:\\\\' -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
-            try {
-              $vi = (Get-Item -LiteralPath $exePath -Force).VersionInfo
-              if ($vi.ProductName -and $vi.ProductName.Trim().Length -ge 2 -and $vi.ProductName -notmatch '^Microsoft® Windows® Operating System$') {
-                $fileDesc = $vi.ProductName.Trim()
-              } elseif ($vi.FileDescription -and $vi.FileDescription.Trim().Length -ge 2) {
-                $fileDesc = $vi.FileDescription.Trim()
+          if ($exePath -match '^[A-Za-z]:\\\\') {
+            $metaKey = $exePath.ToLowerInvariant()
+            if ($metaCache.ContainsKey($metaKey)) {
+              $fileDesc = $metaCache[$metaKey]
+            } else {
+              if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+                try {
+                  $vi = (Get-Item -LiteralPath $exePath -Force).VersionInfo
+                  if ($vi.ProductName -and $vi.ProductName.Trim().Length -ge 2 -and $vi.ProductName -notmatch '^Microsoft® Windows® Operating System$') {
+                    $fileDesc = $vi.ProductName.Trim()
+                  } elseif ($vi.FileDescription -and $vi.FileDescription.Trim().Length -ge 2) {
+                    $fileDesc = $vi.FileDescription.Trim()
+                  }
+                } catch {}
               }
-            } catch {}
+              $metaCache[$metaKey] = $fileDesc
+            }
           }
           [void]$apps.Add([PSCustomObject]@{
             rawName = [string]$item.PSChildName
@@ -2238,10 +2288,23 @@ export function normalizeThreatHistory(raw = {}) {
   };
 }
 
+let defenderThreatsInFlight = null;
+
 /**
  * Live Windows inspection: Windows Defender scan timestamps, virus definition status, and threat history.
  */
 export async function getDefenderThreatHistory() {
+  if (defenderThreatsInFlight) return defenderThreatsInFlight;
+  const run = getDefenderThreatHistoryImpl();
+  defenderThreatsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (defenderThreatsInFlight === run) defenderThreatsInFlight = null;
+  }
+}
+
+async function getDefenderThreatHistoryImpl() {
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'
     $available = $false
@@ -2889,10 +2952,23 @@ export function normalizeFirewallAppRules(rawRules = [], { isAdmin = false } = {
   };
 }
 
+let firewallRulesInFlight = null;
+
 /**
  * Live Windows inspection: Inbound Allow Windows Firewall App Rules.
  */
 export async function getFirewallAppRules() {
+  if (firewallRulesInFlight) return firewallRulesInFlight;
+  const run = getFirewallAppRulesImpl();
+  firewallRulesInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (firewallRulesInFlight === run) firewallRulesInFlight = null;
+  }
+}
+
+async function getFirewallAppRulesImpl() {
   const isAdmin = await checkIsAdmin();
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'

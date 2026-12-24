@@ -69,9 +69,12 @@ function ThreadBars({ busyPct }: { busyPct: number[] }) {
   );
 }
 
-function useReadings(profile: SystemProfile | null): Reading[] {
+function buildReadings(
+  profile: SystemProfile | null,
+  state: ReturnType<typeof useTelemetry>
+): Reading[] {
   const { telemetry, cpuHistory, ramHistory, diskIoHistory, netIoHistory, gpuHistory, sessionPeaks } =
-    useTelemetry();
+    state;
   if (!telemetry) return [];
   const { cpu, memory, gpu, diskIo, networkIo } = telemetry;
   const netShare = networkIo?.linkSpeedBps ? networkIo.totalBitsPerSec / networkIo.linkSpeedBps : 0;
@@ -162,8 +165,9 @@ const HEADER_BUTTON =
 
 /** What the PC is doing right now, small enough to fit into one row. */
 export function LiveReadings({ profile }: { profile: SystemProfile | null }) {
-  const readings = useReadings(profile);
-  const { connected, resetSessionPeaks } = useTelemetry();
+  const telemetryState = useTelemetry();
+  const readings = buildReadings(profile, telemetryState);
+  const { connected, resetSessionPeaks } = telemetryState;
   // Show details by default on standard desktop screens (1080p and up); collapse on compact viewports
   const [showDetails, setShowDetails] = useState(() => window.innerHeight >= 760);
   const Chevron = showDetails ? ChevronUp : ChevronDown;

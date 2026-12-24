@@ -1,12 +1,12 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { ApiRequestError, apiGet, getSessionToken, resetSessionToken } from './api';
 import { setRunningJobs } from './useJobs';
-import type { DiskItem, RunningJob, TelemetrySnapshot } from '../types/rigpulse';
+import type { DiskItem, RunningApp, RunningJob, TelemetrySnapshot } from '../types/rigpulse';
 
 const HISTORY_LIMIT = 28;
 const INITIAL_RETRY_MS = 1500;
 const MAX_RETRY_MS = 15000;
-const PROBE_TIMEOUT_MS = 5000;
+const PROBE_TIMEOUT_MS = 1500;
 
 export interface TelemetrySessionPeaks {
   sampleCount: number;
@@ -137,7 +137,15 @@ let reconnectAttempt = 0;
 let connectGeneration = 0;
 let refreshInFlightCount = 0;
 
-function applyTelemetrySample(snap: TelemetrySnapshot, { fromSse }: { fromSse: boolean }) {
+function applyTelemetrySample(
+  rawSnap: TelemetrySnapshot | (Omit<TelemetrySnapshot, 'apps'> & { apps?: RunningApp[] }),
+  { fromSse }: { fromSse: boolean }
+) {
+  // Slim 1.5s SSE telemetry frames omit unchanged `apps` (~32 KB); keep previous list until `event: apps` arrives.
+  const snap: TelemetrySnapshot = {
+    ...rawSnap,
+    apps: Array.isArray(rawSnap.apps) ? rawSnap.apps : (state.telemetry?.apps ?? []),
+  };
   setState({
     telemetry: snap,
     cpuHistory: [...state.cpuHistory.slice(-(HISTORY_LIMIT - 1)), snap.cpu.totalPct],
@@ -157,6 +165,16 @@ function applyTelemetrySample(snap: TelemetrySnapshot, { fromSse }: { fromSse: b
       : state.connected
         ? { connectionError: null }
         : {}),
+  });
+}
+
+function applyRunningApps(apps: RunningApp[]) {
+  if (!state.telemetry) return;
+  setState({
+    telemetry: {
+      ...state.telemetry,
+      apps,
+    },
   });
 }
 
@@ -218,6 +236,18 @@ async function openStream(generation: number) {
       }
     });
 
+    es.addEventListener('apps', (evt) => {
+      if (generation !== connectGeneration || refCount <= 0) return;
+      try {
+        const apps = JSON.parse((evt as MessageEvent).data) as RunningApp[];
+        if (Array.isArray(apps)) {
+          applyRunningApps(apps);
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+
     es.addEventListener('jobs', (evt) => {
       if (generation !== connectGeneration || refCount <= 0) return;
       try {
@@ -244,7 +274,7 @@ async function openStream(generation: number) {
           controller.abort();
         }, PROBE_TIMEOUT_MS);
 
-        void fetch('/api/profile', {
+        void fetch('/api/session/check', {
           headers: { 'X-RigPulse-Token': token },
           cache: 'no-store',
           signal: controller.signal,
@@ -384,4 +414,58 @@ export function useDisks(): DiskItem[] {
     if (!disksEqual(disks, lastDisks)) lastDisks = disks;
     return lastDisks;
   });
+}
+
+export interface TelemetryConnectionStatus {
+  connected: boolean;
+  connectionError: string | null;
+  refreshing: boolean;
+}
+
+let lastStatus: TelemetryConnectionStatus = {
+  connected: state.connected,
+  connectionError: state.connectionError,
+  refreshing: state.refreshing,
+};
+
+function getConnectionStatus(): TelemetryConnectionStatus {
+  if (
+    lastStatus.connected !== state.connected ||
+    lastStatus.connectionError !== state.connectionError ||
+    lastStatus.refreshing !== state.refreshing
+  ) {
+    lastStatus = {
+      connected: state.connected,
+      connectionError: state.connectionError,
+      refreshing: state.refreshing,
+    };
+  }
+  return lastStatus;
+}
+
+/** Narrow connection/refresh selector so Overview shell & non-chart cards don't re-render every 1.5s. */
+export function useTelemetryStatus() {
+  const status = useSyncExternalStore(subscribe, getConnectionStatus, getConnectionStatus);
+  const refreshSnapshot = useCallback(() => refreshTelemetrySnapshot(), []);
+  const retryStream = useCallback(() => retryTelemetryStream(), []);
+  return {
+    ...status,
+    refreshSnapshot,
+    retryStream,
+  };
+}
+
+/** Uptime rounded down to whole minutes so PcStatus only re-renders once a minute instead of every 1.5s. */
+export function useUptimeMinutes(): number | undefined {
+  return useSyncExternalStore(subscribe, () => {
+    const secs = state.telemetry?.uptimeSeconds;
+    return typeof secs === 'number' ? Math.floor(secs / 60) * 60 : undefined;
+  });
+}
+
+const NO_APPS: RunningApp[] = [];
+
+/** Running apps list (changes only on the ~8s apps refresh, not every 1.5s telemetry tick). */
+export function useRunningApps(): RunningApp[] {
+  return useSyncExternalStore(subscribe, () => state.telemetry?.apps ?? NO_APPS);
 }

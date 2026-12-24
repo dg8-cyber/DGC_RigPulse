@@ -671,7 +671,20 @@ function joinNetworkAdapters({ cards, interfaces, addresses, routers, dnsServers
   return adapters.sort((a, b) => (b.status === 'Up') - (a.status === 'Up'));
 }
 
+let networkDiagnosticsInFlight = null;
+
 export async function getNetworkDiagnostics() {
+  if (networkDiagnosticsInFlight) return networkDiagnosticsInFlight;
+  const run = getNetworkDiagnosticsImpl();
+  networkDiagnosticsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (networkDiagnosticsInFlight === run) networkDiagnosticsInFlight = null;
+  }
+}
+
+async function getNetworkDiagnosticsImpl() {
   const isAdmin = await checkIsAdmin();
   const script = `
     # Get-NetIPConfiguration would put this together, but it gives up on all adapters if two have the same number.
@@ -809,32 +822,38 @@ export function summarizePingSamples(timesMs, sentCount) {
 }
 
 export async function runNetworkProbe() {
-  const snapshot = await getNetworkDiagnostics();
-  const primaryAdapter = snapshot.ok
-    ? snapshot.adapters.find((a) => a.status === 'Up' && a.gateway && isValidIpv4(a.gateway))
-    : null;
-
-  const targets = [];
-  if (primaryAdapter?.gateway && isValidIpv4(primaryAdapter.gateway)) {
-    targets.push({
-      id: 'gateway',
-      label: `Default Gateway (${primaryAdapter.name})`,
-      host: primaryAdapter.gateway,
-      kind: 'lan',
-    });
-  }
-  targets.push(...STATIC_PING_TARGETS);
-
-  // Strict allowlist check: every target host must be a validated trimmed IPv4 literal
-  const safeTargets = targets
-    .filter((t) => isValidIpv4(t.host))
-    .map((t) => ({ ...t, host: String(t.host).trim() }));
-  const targetListPs = safeTargets.map((t) => `'${t.host}'`).join(', ');
-
+  // Resolve the active IPv4 default gateway directly via .NET NetworkInterface (~50ms vs 1.2-17s for full Get-NetAdapter/Route CIM)
+  const staticTargetsJson = JSON.stringify(STATIC_PING_TARGETS);
   const pingScript = `
-    $hosts = @(${targetListPs})
+    $gwIp = $null
+    $gwName = $null
+    try {
+      foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+        if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+        $props = $nic.GetIPProperties()
+        if (-not $props) { continue }
+        foreach ($gw in $props.GatewayAddresses) {
+          if ($gw -and $gw.Address -and $gw.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+            $addr = $gw.Address.ToString()
+            if ($addr -and $addr -ne '0.0.0.0') {
+              $gwIp = $addr
+              $gwName = [string]$nic.Name
+              break
+            }
+          }
+        }
+        if ($gwIp) { break }
+      }
+    } catch {}
+
+    $hosts = New-Object System.Collections.Generic.List[string]
+    if ($gwIp) { [void]$hosts.Add($gwIp) }
+    foreach ($sh in @(${STATIC_PING_TARGETS.map((t) => `'${t.host}'`).join(', ')})) {
+      if (-not $hosts.Contains($sh)) { [void]$hosts.Add($sh) }
+    }
     if ($hosts.Count -eq 0) {
-      '[]'
+      [PSCustomObject]@{ gatewayIp = $null; gatewayName = $null; results = @() } | ConvertTo-Json -Compress
       return
     }
     $timesByHost = @{}
@@ -873,7 +892,11 @@ export async function runNetworkProbe() {
     $results = foreach ($h in $hosts) {
       [PSCustomObject]@{ host = $h; times = @($timesByHost[$h]); sent = 4 }
     }
-    @($results) | ConvertTo-Json -Depth 4 -Compress
+    [PSCustomObject]@{
+      gatewayIp = $gwIp
+      gatewayName = $gwName
+      results = @($results)
+    } | ConvertTo-Json -Depth 4 -Compress
   `;
 
   const dnsResolver = new dns.Resolver({ timeout: 2500, tries: 1 });
@@ -931,8 +954,27 @@ export async function runNetworkProbe() {
   ]);
 
   const pingFailed = !pingRes.ok;
-  const rawPings =
-    pingRes.ok && pingRes.data ? (Array.isArray(pingRes.data) ? pingRes.data : [pingRes.data]) : [];
+  const gwIp = pingRes.ok && isValidIpv4(pingRes.data?.gatewayIp) ? String(pingRes.data.gatewayIp).trim() : null;
+  const gwName =
+    pingRes.ok && typeof pingRes.data?.gatewayName === 'string' && pingRes.data.gatewayName.trim()
+      ? pingRes.data.gatewayName.trim()
+      : 'Router';
+  const targets = [];
+  if (gwIp) {
+    targets.push({
+      id: 'gateway',
+      label: `Default Gateway (${gwName})`,
+      host: gwIp,
+      kind: 'lan',
+    });
+  }
+  targets.push(...STATIC_PING_TARGETS);
+  const safeTargets = targets
+    .filter((t) => isValidIpv4(t.host))
+    .map((t) => ({ ...t, host: String(t.host).trim() }));
+
+  const rawList = pingRes.ok ? pingRes.data?.results : null;
+  const rawPings = rawList ? (Array.isArray(rawList) ? rawList : [rawList]) : [];
   const pingByHost = new Map(rawPings.map((r) => [r.host, r]));
 
   const pingTargets = safeTargets.map((target) => {
@@ -1008,6 +1050,7 @@ export async function runNetworkAction(actionId) {
 
   const res = await runExe(windowsProgram('System32', action.exe), action.args, {
     timeoutMs: action.timeoutMs,
+    encoding: 'oem',
   });
   const output = cleanIntegrityOutput([res.stdout, res.stderr].filter(Boolean).join('\n'));
 
@@ -1441,8 +1484,22 @@ export function normalizeReliabilitySnapshot(
   };
 }
 
+const reliabilityInFlight = new Map();
+
 export async function getReliabilityDiagnostics({ days = 7 } = {}) {
   const safeDays = normalizeReliabilityDays(days);
+  const existing = reliabilityInFlight.get(safeDays);
+  if (existing) return existing;
+  const run = getReliabilityDiagnosticsImpl(safeDays);
+  reliabilityInFlight.set(safeDays, run);
+  try {
+    return await run;
+  } finally {
+    if (reliabilityInFlight.get(safeDays) === run) reliabilityInFlight.delete(safeDays);
+  }
+}
+
+async function getReliabilityDiagnosticsImpl(safeDays) {
   const windowMs = safeDays * 86_400_000;
   // Filter by BOTH Provider[@Name] and EventID in XPath so noisy unrelated providers
   // sharing IDs 18/19/129/153/1000/1001/1002 never exhaust -MaxEvents and drop real crashes.
@@ -1937,11 +1994,26 @@ export function normalizeActiveSocketsSnapshot(rawTcp, rawUdp, rawProcesses = {}
   };
 }
 
+let activeSocketsInFlight = null;
+
 export async function getActiveSocketsDiagnostics() {
+  if (activeSocketsInFlight) return activeSocketsInFlight;
+  const run = getActiveSocketsDiagnosticsImpl();
+  activeSocketsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (activeSocketsInFlight === run) activeSocketsInFlight = null;
+  }
+}
+
+async function getActiveSocketsDiagnosticsImpl() {
   const isAdmin = await checkIsAdmin();
   const script = `
     $tcp = @()
     $udp = @()
+    $tcpOk = $false
+    $udpOk = $false
     $pids = New-Object 'System.Collections.Generic.HashSet[int]'
 
     try {
@@ -1957,6 +2029,7 @@ export async function getActiveSocketsDiagnostics() {
           pid = $pidVal
         }
       }
+      $tcpOk = $true
     } catch {}
 
     try {
@@ -1969,6 +2042,7 @@ export async function getActiveSocketsDiagnostics() {
           pid = $pidVal
         }
       }
+      $udpOk = $true
     } catch {}
 
     $procs = @()
@@ -2002,6 +2076,8 @@ export async function getActiveSocketsDiagnostics() {
     [PSCustomObject]@{
       tcp = $tcp
       udp = $udp
+      tcpOk = $tcpOk
+      udpOk = $udpOk
       processes = $procs
     } | ConvertTo-Json -Depth 4 -Compress
   `;
@@ -2011,6 +2087,12 @@ export async function getActiveSocketsDiagnostics() {
     return {
       ok: false,
       error: res.error || 'Failed to inspect active Windows TCP/UDP ports and sockets.',
+    };
+  }
+  if (res.data.tcpOk === false && res.data.udpOk === false) {
+    return {
+      ok: false,
+      error: 'Windows did not allow reading active TCP or UDP sockets.',
     };
   }
 

@@ -1052,7 +1052,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 const needsAdminToRevert =
                   SECURITY_INDIVIDUAL_REVERT_ACTIONS.has(entry.action) && !isAdmin;
                 const isBusy = revertingId === entry.id;
-                const prompt = undoPrompt?.id === entry.id ? undoPrompt : null;
+                const prompt = canRevert && undoPrompt?.id === entry.id ? undoPrompt : null;
                 return (
                   <div
                     key={entry.id}

@@ -18,7 +18,7 @@ import {
 import { cn } from '../lib/cn';
 import { apiGet } from '../lib/api';
 import { formatBytes } from '../lib/format';
-import { recordPcCheckResult } from '../lib/pcChecks';
+import { getPcChecksSnapshot, recordPcCheckResult } from '../lib/pcChecks';
 import type { HardwareInventory } from '../types/rigpulse';
 
 function formatCacheKb(kb: number | null): string {
@@ -52,7 +52,7 @@ function buildSpecSheet(hw: HardwareInventory): string {
   const gpuLines = hw.gpus
     .map(
       (g) =>
-        `- **GPU:** ${g.name} (${formatBytes(g.vramBytes, 0)} VRAM${g.resolution ? `, ${g.resolution}${g.refreshRateHz ? ` @ ${g.refreshRateHz} Hz` : ''}` : ''})`
+        `- **GPU:** ${g.name} (${g.vramBytes > 0 ? `${formatBytes(g.vramBytes, 0)} VRAM` : 'Shared VRAM'}${g.resolution ? `, ${g.resolution}${g.refreshRateHz ? ` @ ${g.refreshRateHz} Hz` : ''}` : ''})`
     )
     .join('\n');
   const speed = hw.memory.modules[0]?.speedMhz;
@@ -105,11 +105,13 @@ function buildSpecSheet(hw: HardwareInventory): string {
 }
 
 export function HardwareView() {
+  const initialHw = getPcChecksSnapshot().answers.hardware;
+  const hasUsableCachedHw = Boolean(initialHw && (!initialHw.error || initialHw.storage.length > 0));
   const [state, setState] = useState<
     | { status: 'loading' }
     | { status: 'error'; error: string }
     | { status: 'ready'; data: HardwareInventory }
-  >({ status: 'loading' });
+  >(() => (hasUsableCachedHw && initialHw ? { status: 'ready', data: initialHw } : { status: 'loading' }));
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [showMac, setShowMac] = useState(false);
@@ -144,7 +146,9 @@ export function HardwareView() {
 
   useEffect(() => {
     mountedRef.current = true;
-    void loadHardware(false);
+    if (!hasUsableCachedHw) {
+      void loadHardware(false);
+    }
     return () => {
       mountedRef.current = false;
       scanAbortRef.current?.abort();

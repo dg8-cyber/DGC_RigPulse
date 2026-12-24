@@ -36,6 +36,7 @@ export function buildCleanPowerShellEnv(baseEnv = process.env) {
 }
 const TASKKILL_EXE = windowsProgram('System32', 'taskkill.exe');
 const REG_EXE = windowsProgram('System32', 'reg.exe');
+const FLTMC_EXE = windowsProgram('System32', 'fltmc.exe');
 
 // Exact Windows .NET OEM single-byte tables (bytes 0x80..0xFF) for codepages not in WHATWG TextDecoder
 const OEM_SINGLE_BYTE_TABLES = {
@@ -272,6 +273,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
     let bufferExceeded = false;
     let settled = false;
     let graceTimer = null;
+    let outputTimer = null;
 
     const cleanupStreams = () => {
       try {
@@ -295,6 +297,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(outputTimer);
       signal?.removeEventListener('abort', stop);
       if (graceTimer) {
         clearTimeout(graceTimer);
@@ -394,6 +397,11 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
         code: err.code,
         timedOut,
       });
+    });
+    child.once('exit', () => {
+      if (settled) return;
+      outputTimer = setTimeout(cleanupStreams, OUTPUT_CLOSE_GRACE_MS);
+      outputTimer.unref?.();
     });
     child.on('close', (code) => {
       if (bufferExceeded || stopped) {
@@ -782,6 +790,23 @@ async function resolveIsAdminStrict() {
   if (cachedAdmin !== null) return cachedAdmin;
   if (adminInFlight) return adminInFlight;
   adminInFlight = (async () => {
+    // Fast native path (~18ms vs ~165ms PS 5.1): fltmc.exe exits 0 when elevated and prints 0x80070005 when not.
+    if (process.platform === 'win32') {
+      try {
+        const fast = await runExe(FLTMC_EXE, [], { timeoutMs: 4000 });
+        if (fast.ok && fast.exitCode === 0) {
+          cachedAdmin = true;
+          return true;
+        }
+        const combined = `${fast.stdout || ''} ${fast.stderr || ''}`.toLowerCase();
+        if (combined.includes('0x80070005')) {
+          cachedAdmin = false;
+          return false;
+        }
+      } catch {
+        // fall through to PowerShell check
+      }
+    }
     const res = await runPowerShell(
       '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)'
     );

@@ -4,9 +4,11 @@ import { cleanSmbiosValue } from './smbios.mjs';
 import { scoreGpuPriority } from './telemetry.mjs';
 
 let cachedHardware = null;
+let cachedHardwareAt = 0;
 let cachedHardwareGen = 0;
 let hardwareGen = 0;
 let hardwareInFlight = null;
+const HARDWARE_CACHE_TTL_MS = 120_000;
 
 const SMBIOS_MEM_TYPES = {
   20: 'DDR',
@@ -296,7 +298,9 @@ export function isVirtualizationEnabled({ virtualizationFirmwareEnabled, hypervi
 }
 
 export async function getHardwareInventory(forceRefresh = false) {
-  if (cachedHardware && !forceRefresh) return cachedHardware;
+  if (cachedHardware && !forceRefresh && Date.now() - cachedHardwareAt < HARDWARE_CACHE_TTL_MS) {
+    return cachedHardware;
+  }
   if (hardwareInFlight && !forceRefresh) return hardwareInFlight;
 
   const gen = ++hardwareGen;
@@ -501,14 +505,6 @@ export async function getHardwareInventory(forceRefresh = false) {
         }
       }
     } catch {}
-    if ($null -eq $tpmPresent) {
-      try {
-        $tpmDev = Get-CimInstance -ClassName Win32_PnPEntity -Filter "Name LIKE '%Trusted Platform Module%'" -ErrorAction Stop | Select-Object -First 1
-        if ($tpmDev) {
-          $tpmPresent = $true
-        }
-      } catch {}
-    }
     if ($null -eq $tpmReady) {
       try {
         $tpmReg = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TPM\\WMI' -ErrorAction Stop
@@ -517,6 +513,14 @@ export async function getHardwareInventory(forceRefresh = false) {
             $tpmReady = $true
             if ($null -eq $tpmPresent) { $tpmPresent = $true }
           }
+        }
+      } catch {}
+    }
+    if ($null -eq $tpmPresent) {
+      try {
+        $tpmDev = Get-CimInstance -ClassName Win32_PnPEntity -Filter "Name LIKE '%Trusted Platform Module%'" -ErrorAction Stop | Select-Object -First 1
+        if ($tpmDev) {
+          $tpmPresent = $true
         }
       } catch {}
     }
@@ -655,6 +659,7 @@ export async function getHardwareInventory(forceRefresh = false) {
 
     if (hasUseful && gen >= cachedHardwareGen) {
       cachedHardware = inventory;
+      cachedHardwareAt = Date.now();
       cachedHardwareGen = gen;
       return inventory;
     }

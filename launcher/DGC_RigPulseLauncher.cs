@@ -163,10 +163,9 @@ namespace DGC_RigPulseLauncher
                             if (!health.IsBusy && (!health.IsAdmin || staleServer || missingToken))
                             {
                                 TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, false);
-                                Thread.Sleep(400);
                                 health = null;
                                 sessionToken = null;
-                                if (!IsPortAvailable(selectedPort))
+                                if (!WaitForPortAvailable(selectedPort, 400))
                                 {
                                     selectedPort = -1;
                                 }
@@ -188,10 +187,9 @@ namespace DGC_RigPulseLauncher
                                 if (string.IsNullOrEmpty(bootstrapNonce))
                                 {
                                     TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, launcherElevated);
-                                    Thread.Sleep(400);
                                     health = null;
                                     sessionToken = null;
-                                    if (!IsPortAvailable(selectedPort))
+                                    if (!WaitForPortAvailable(selectedPort, 400))
                                     {
                                         selectedPort = -1;
                                     }
@@ -495,9 +493,16 @@ namespace DGC_RigPulseLauncher
 
         private static string FindChromiumAppBrowser()
         {
+            return FindChromiumAppBrowserCore(null);
+        }
+
+        private static string FindChromiumAppBrowserCore(string cachedShellLocalApp)
+        {
             string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-            string shellLocalApp = TryGetShellUserLocalAppData();
+            string shellLocalApp = !string.IsNullOrEmpty(cachedShellLocalApp)
+                ? cachedShellLocalApp
+                : TryGetShellUserLocalAppData();
             string localApp = !string.IsNullOrEmpty(shellLocalApp)
                 ? shellLocalApp
                 : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -585,6 +590,11 @@ namespace DGC_RigPulseLauncher
 
         private static string ResolveAppProfileDir(string rootDir, bool elevated)
         {
+            return ResolveAppProfileDirCore(rootDir, elevated, null);
+        }
+
+        private static string ResolveAppProfileDirCore(string rootDir, bool elevated, string cachedShellLocalApp)
+        {
             string portableMarker = Path.Combine(rootDir, "portable.txt");
             if (File.Exists(portableMarker) &&
                 !IsReparsePoint(portableMarker) &&
@@ -604,7 +614,9 @@ namespace DGC_RigPulseLauncher
                 }
             }
 
-            string shellLocalApp = TryGetShellUserLocalAppData();
+            string shellLocalApp = !string.IsNullOrEmpty(cachedShellLocalApp)
+                ? cachedShellLocalApp
+                : TryGetShellUserLocalAppData();
             if (!string.IsNullOrEmpty(shellLocalApp))
             {
                 return Path.Combine(shellLocalApp, "DGC_RigPulse", "app-profile");
@@ -633,12 +645,13 @@ namespace DGC_RigPulseLauncher
         private static void LaunchAppWindow(string rootDir, string baseUrl)
         {
             bool elevated = IsCurrentProcessElevated();
-            string browserExe = FindChromiumAppBrowser();
+            string shellLocalApp = TryGetShellUserLocalAppData();
+            string browserExe = FindChromiumAppBrowserCore(shellLocalApp);
             string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
 
             if (browserExe != null)
             {
-                string profileDir = ResolveAppProfileDir(rootDir, elevated);
+                string profileDir = ResolveAppProfileDirCore(rootDir, elevated, shellLocalApp);
                 if (!elevated)
                 {
                     try { Directory.CreateDirectory(profileDir); } catch { }
@@ -817,17 +830,36 @@ namespace DGC_RigPulseLauncher
             }
         }
 
+        private static bool WaitForPortAvailable(int port, int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (true)
+            {
+                if (IsPortAvailable(port)) return true;
+                if (sw.ElapsedMilliseconds >= timeoutMs) return false;
+                Thread.Sleep(20);
+            }
+        }
+
         // The server only says where it runs, and as what, to someone who has its session token
         private static HealthInfo ProbeHealth(int port, string sessionToken)
+        {
+            return ProbeHealthCore(port, sessionToken, true, 80);
+        }
+
+        private static HealthInfo ProbeHealthCore(int port, string sessionToken, bool checkElevation, int connectTimeoutMs)
         {
             try
             {
                 using (var tcp = new TcpClient())
                 {
                     IAsyncResult ar = tcp.BeginConnect(IPAddress.Loopback, port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(80))
+                    using (WaitHandle wh = ar.AsyncWaitHandle)
                     {
-                        return null;
+                        if (!wh.WaitOne(connectTimeoutMs))
+                        {
+                            return null;
+                        }
                     }
                     tcp.EndConnect(ar);
                 }
@@ -849,8 +881,8 @@ namespace DGC_RigPulseLauncher
                     int pid = 0;
                     Match m = Regex.Match(body, "\"pid\"\\s*:\\s*(\\d+)");
                     if (m.Success) int.TryParse(m.Groups[1].Value, out pid);
-                    // The server answers before it knows whether it is elevated, so ask Windows
-                    bool isAdmin = IsProcessElevated(pid);
+                    // The server answers before it knows whether it is elevated, so ask Windows when needed
+                    bool isAdmin = checkElevation ? IsProcessElevated(pid) : false;
                     bool isBusy = Regex.IsMatch(body, "\"busy\"\\s*:\\s*true");
                     string version = ExtractJsonString(body, "version");
                     string rootDir = ExtractJsonString(body, "rootDir");
@@ -873,16 +905,21 @@ namespace DGC_RigPulseLauncher
 
         private static bool WaitForServerReady(int port, int timeoutMs, Process serverProc, string expectedRootDir, string sessionToken)
         {
+            int[] backoffMs = new int[] { 20, 35, 60, 100, 150 };
+            int attempt = 0;
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < timeoutMs)
             {
-                HealthInfo h = ProbeHealth(port, sessionToken);
+                if (serverProc != null && serverProc.HasExited) return false;
+                HealthInfo h = ProbeHealthCore(port, sessionToken, false, 20);
                 if (h != null && h.IsRigPulse && !string.IsNullOrEmpty(h.RootDir) && PathsEqual(h.RootDir, expectedRootDir))
                 {
                     if (serverProc == null || h.Pid == serverProc.Id) return true;
                 }
                 if (serverProc != null && serverProc.HasExited) return false;
-                Thread.Sleep(150);
+                int sleepMs = backoffMs[Math.Min(attempt, backoffMs.Length - 1)];
+                attempt++;
+                Thread.Sleep(sleepMs);
             }
             return false;
         }

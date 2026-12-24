@@ -1,6 +1,7 @@
+import { memo } from 'react';
 import { cn } from '../lib/cn';
 import { formatBytes, freeSpaceTone } from '../lib/format';
-import { useDisks, useTelemetry } from '../lib/useTelemetry';
+import { useDisks, useTelemetryStatus } from '../lib/useTelemetry';
 import type { LinkedTab, NavSection } from '../types/rigpulse';
 
 const BAR = { emerald: 'bg-emerald-accent', amber: 'bg-amber-accent', coral: 'bg-coral-accent' };
@@ -9,13 +10,13 @@ const BAR = { emerald: 'bg-emerald-accent', amber: 'bg-amber-accent', coral: 'bg
 const formatSpace = (bytes: number) => formatBytes(bytes, bytes < 1024 ** 4 ? 0 : 1);
 
 /** How full each drive is. */
-export function DriveSpace({
+export const DriveSpace = memo(function DriveSpace({
   onNavigate,
 }: {
   onNavigate: (section: NavSection, tab?: LinkedTab) => void;
 }) {
   const disks = useDisks();
-  const { connected } = useTelemetry();
+  const { connected } = useTelemetryStatus();
   return (
     <section className="surface-card-crafted min-w-0 rounded-[20px] px-5 pt-4 pb-5">
       <h2 className="font-display text-base font-bold text-ink">Space on your drives</h2>
@@ -59,4 +60,4 @@ export function DriveSpace({
       </button>
     </section>
   );
-}
+});

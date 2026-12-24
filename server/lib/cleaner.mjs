@@ -805,7 +805,20 @@ async function resolveVerifiedBaseReal(baseEntry) {
   }
 }
 
+let cleanerScanInFlight = null;
+
 export async function scanCleanerTargets() {
+  if (cleanerScanInFlight) return cleanerScanInFlight;
+  const run = scanCleanerTargetsImpl();
+  cleanerScanInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (cleanerScanInFlight === run) cleanerScanInFlight = null;
+  }
+}
+
+async function scanCleanerTargetsImpl() {
   const [personalBlocked, isAdmin] = await Promise.all([
     getPersonalFeaturesBlock().then(Boolean),
     checkIsAdmin(),

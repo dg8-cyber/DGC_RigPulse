@@ -691,7 +691,26 @@ function truncateNotes(body) {
   return cleaned.length > 2200 ? `${cleaned.slice(0, 2200)}\n...` : cleaned;
 }
 
+let updateCheckInFlight = null;
+
 async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
+  // Coalesce concurrent default-fetch checks so parallel startup callers don't burn GitHub rate limit
+  if (!force && fetchImpl === fetch && updateCheckInFlight) {
+    return updateCheckInFlight;
+  }
+  const run = performUpdateCheckImpl({ force, fetchImpl });
+  if (!force && fetchImpl === fetch) {
+    updateCheckInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (updateCheckInFlight === run) updateCheckInFlight = null;
+    }
+  }
+  return run;
+}
+
+async function performUpdateCheckImpl({ force = false, fetchImpl = fetch } = {}) {
   const currentVersion = getAppVersion();
   const repo = getUpdateRepo();
   const installMode = detectInstallMode();

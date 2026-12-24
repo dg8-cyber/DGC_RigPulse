@@ -137,17 +137,29 @@ const OUTSIDE_WINDOWS = Object.freeze({
 });
 
 let cachedContext = null;
+let cachedUnknownContext = null;
+let cachedUnknownAt = 0;
 let contextInFlight = null;
+const UNKNOWN_RETRY_COOLDOWN_MS = 10_000;
 
 export async function getAccountContext() {
   if (cachedContext) return cachedContext;
   if (process.platform !== 'win32') return OUTSIDE_WINDOWS;
+  if (cachedUnknownContext && Date.now() - cachedUnknownAt < UNKNOWN_RETRY_COOLDOWN_MS) {
+    return cachedUnknownContext;
+  }
   if (contextInFlight) return contextInFlight;
   contextInFlight = (async () => {
     const res = await runPowerShellJson(ACCOUNT_SCRIPT, { timeoutMs: 20000 });
     const context = evaluateAccountContext(res.ok ? res.data : null);
-    // Neither account can change while this process lives, but a failed check must be tried again
-    if (context.status !== 'unknown') cachedContext = context;
+    // Neither account can change while this process lives, but a failed check retries after a short cooldown
+    if (context.status !== 'unknown') {
+      cachedContext = context;
+      cachedUnknownContext = null;
+    } else {
+      cachedUnknownContext = context;
+      cachedUnknownAt = Date.now();
+    }
     return context;
   })();
   try {

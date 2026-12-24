@@ -239,7 +239,6 @@ export function OptimizerView({
       if (controller.signal.aborted || !mountedRef.current) return;
       setTasks(res.tasks);
       setTasksLoaded(true);
-      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to load scheduled tasks.';
@@ -271,7 +270,6 @@ export function OptimizerView({
       if (controller.signal.aborted || !mountedRef.current) return;
       setServices(res.services);
       setServicesLoaded(true);
-      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to load third-party services.';
@@ -287,6 +285,10 @@ export function OptimizerView({
       }
     }
   }, []);
+
+  const hasBatteryRef = useRef(hasBattery);
+  hasBatteryRef.current = hasBattery;
+  const initialHasBatteryRef = useRef(hasBattery);
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
@@ -309,7 +311,7 @@ export function OptimizerView({
             effectiveSignal
           ),
           apiGet<{ ok: true; presets: OptimizerPreset[] }>(
-            `/api/optimizer/presets?hasBattery=${hasBattery ? '1' : '0'}`,
+            `/api/optimizer/presets?hasBattery=${hasBatteryRef.current ? '1' : '0'}`,
             effectiveSignal
           ),
           apiGet<StartupItemsResponse>('/api/optimizer/startup', effectiveSignal),
@@ -378,8 +380,26 @@ export function OptimizerView({
         }
       }
     },
-    [hasBattery]
+    []
   );
+
+  // Only refetch presets (not all 4 endpoints) if laptop battery detection settles after mount
+  useEffect(() => {
+    if (hasBattery === initialHasBatteryRef.current) return;
+    initialHasBatteryRef.current = hasBattery;
+    const controller = new AbortController();
+    apiGet<{ ok: true; presets: OptimizerPreset[] }>(
+      `/api/optimizer/presets?hasBattery=${hasBattery ? '1' : '0'}`,
+      controller.signal
+    )
+      .then((res) => {
+        if (!controller.signal.aborted && mountedRef.current) {
+          setPresets(res.presets);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [hasBattery]);
 
   // Track mount/unmount lifecycle separately so hasBattery updates never abort tasks/services fetches
   useEffect(() => {
@@ -956,9 +976,9 @@ export function OptimizerView({
           type="button"
           disabled={loading || tasksLoading || servicesLoading || busyKey !== null}
           onClick={() => {
-            void loadAll();
-            if (tab === 'tasks' || tasksLoaded) void loadTasks();
-            if (tab === 'services' || servicesLoaded) void loadServices();
+            if (tab === 'tasks') void loadTasks();
+            else if (tab === 'services') void loadServices();
+            else void loadAll();
           }}
           className="inline-flex shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50 sm:self-auto"
         >

@@ -18,7 +18,7 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
-import { recordPcCheckResult } from '../lib/pcChecks';
+import { getPcChecksSnapshot, recordPcCheckResult } from '../lib/pcChecks';
 import { useJobs } from '../lib/useJobs';
 import type {
   DriverInventoryResult,
@@ -198,19 +198,29 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
 
   useEffect(() => {
     mountedRef.current = true;
-    const controller = new AbortController();
-    invAbortRef.current = controller;
-    void loadInventory(controller.signal);
+    const cachedDrivers = getPcChecksSnapshot().answers.drivers;
+    let controller: AbortController | null = null;
+    if (cachedDrivers) {
+      setInvState({ status: 'ready', data: cachedDrivers });
+    } else {
+      controller = new AbortController();
+      invAbortRef.current = controller;
+      void loadInventory(controller.signal);
+    }
     void syncWingetJobStatus();
     return () => {
       mountedRef.current = false;
-      controller.abort();
+      controller?.abort();
       invAbortRef.current?.abort();
       wuaAbortRef.current?.abort();
       wingetAbortRef.current?.abort();
       clearWingetStatusPoll();
     };
   }, [loadInventory, syncWingetJobStatus, clearWingetStatusPoll]);
+
+  useEffect(() => {
+    setConfirmUninstallId(null);
+  }, [subTab]);
 
   async function handleBackupDrivers() {
     if (isBackingUp || backupPostRef.current || !isAdmin) return;

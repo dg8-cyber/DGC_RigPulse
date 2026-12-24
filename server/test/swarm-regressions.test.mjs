@@ -398,4 +398,46 @@ describe('Swarm bug-hunt regressions', () => {
     assert.equal(win10_21h2.status, 'off');
     assert.doesNotMatch(win10_21h2.explanation, /enroll in Extended Security Updates/i);
   });
+
+  it('serves lightweight /api/session/check and closes cleanly even with an active SSE client', async () => {
+    const { server, sessionToken } = createRigPulseServer();
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Unauthenticated rejected
+    const unauth = await fetch(`${baseUrl}/api/session/check`);
+    assert.equal(unauth.status, 401);
+
+    // Authenticated returns fast 200
+    const auth = await fetch(`${baseUrl}/api/session/check`, {
+      headers: { 'X-RigPulse-Token': sessionToken },
+    });
+    assert.equal(auth.status, 200);
+    assert.deepEqual(await auth.json(), { ok: true });
+
+    // Open an active SSE stream and ensure server.close() completes quickly without deadlock
+    const sseReq = http.get(
+      `${baseUrl}/api/telemetry/stream?token=${encodeURIComponent(sessionToken)}`
+    );
+    sseReq.on('error', () => {});
+    await new Promise((resolve, reject) => {
+      sseReq.once('response', (res) => {
+        res.once('data', () => resolve());
+      });
+      setTimeout(() => reject(new Error('SSE did not respond')), 3000);
+    });
+
+    const t0 = performance.now();
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('server.close() deadlocked with open SSE client')), 1500);
+      server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      server.closeIdleConnections?.();
+    });
+    assert.ok(performance.now() - t0 < 1500);
+    sseReq.destroy();
+  });
 });

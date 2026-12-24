@@ -23,7 +23,7 @@ import {
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate } from '../lib/format';
-import { recordPcCheckResult } from '../lib/pcChecks';
+import { getPcChecksSnapshot, recordPcCheckResult } from '../lib/pcChecks';
 import type {
   ActiveSocketItem,
   ActiveSocketsSnapshot,
@@ -310,7 +310,6 @@ export function DiagnosticsView({
       setReliability(res);
       setReliabilityError(null);
       if (days === 7) recordPcCheckResult('diagnostics', { crashes: res });
-      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
       const msg =
@@ -339,7 +338,6 @@ export function DiagnosticsView({
       if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
       setSockets(res);
       setSocketsError(null);
-      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
       const msg =
@@ -353,8 +351,24 @@ export function DiagnosticsView({
     }
   }, []);
 
+  const coreLoadedRef = useRef(false);
+
+  useEffect(() => {
+    if ((tab === 'integrity' || tab === 'network') && !coreLoadedRef.current) {
+      coreLoadedRef.current = true;
+      void loadAll();
+    }
+  }, [tab, loadAll]);
+
   useEffect(() => {
     if (tab === 'reliability' && (!reliability || reliability.days !== reliabilityDays) && !reliabilityError && !reliabilityLoading) {
+      if (reliabilityDays === 7 && !reliability) {
+        const cached = getPcChecksSnapshot().answers.crashes;
+        if (cached && cached.days === 7) {
+          setReliability(cached);
+          return;
+        }
+      }
       void loadReliability(reliabilityDays);
     }
   }, [tab, reliability, reliabilityDays, reliabilityError, reliabilityLoading, loadReliability]);
@@ -367,12 +381,8 @@ export function DiagnosticsView({
 
   useEffect(() => {
     mountedRef.current = true;
-    const controller = new AbortController();
-    loadAbortRef.current = controller;
-    void loadAll(controller.signal);
     return () => {
       mountedRef.current = false;
-      controller.abort();
       loadAbortRef.current?.abort();
       reliabilityAbortRef.current?.abort();
       socketsAbortRef.current?.abort();
@@ -386,7 +396,7 @@ export function DiagnosticsView({
         window.clearTimeout(copySocketTimerRef.current);
       }
     };
-  }, [loadAll]);
+  }, []);
 
   const showIntegrityResult = useCallback((result: IntegrityRunResult) => {
     setSelectedLog(result);
@@ -738,9 +748,12 @@ export function DiagnosticsView({
           type="button"
           disabled={loading || reliabilityLoading || socketsLoading}
           onClick={() => {
-            void loadAll();
-            if (tab === 'sockets' || sockets) void loadSockets();
-            if (tab === 'reliability' || reliability) void loadReliability(reliabilityDays);
+            if (tab === 'sockets') void loadSockets();
+            else if (tab === 'reliability') void loadReliability(reliabilityDays);
+            else {
+              coreLoadedRef.current = true;
+              void loadAll();
+            }
           }}
           className="inline-flex shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-border-strong disabled:opacity-50 sm:self-auto"
         >

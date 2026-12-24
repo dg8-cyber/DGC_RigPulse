@@ -54,6 +54,7 @@ type PrivacyFilter = 'all' | PrivacyCapabilityId;
 
 let cachedCheckup: SecurityCheckupSnapshot | null = null;
 let cachedThreats: DefenderThreatHistorySnapshot | null = null;
+let cachedScanStatus: DefenderActionStatus | null = null;
 let cachedFirewallRules: FirewallAppRulesSnapshot | null = null;
 let cachedExclusions: DefenderExclusionsSnapshot | null = null;
 let cachedPrivacy: PrivacyAccessLogSnapshot | null = null;
@@ -222,7 +223,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   const [threats, setThreats] = useState<DefenderThreatHistorySnapshot | null>(() => cachedThreats);
   const [threatsLoading, setThreatsLoading] = useState(false);
   const [threatsError, setThreatsError] = useState<string | null>(null);
-  const [scanStatus, setScanStatus] = useState<DefenderActionStatus | null>(null);
+  const [scanStatus, setScanStatus] = useState<DefenderActionStatus | null>(() => cachedScanStatus);
   const [startingScanAction, setStartingScanAction] = useState<
     'quick-scan' | 'update-definitions' | null
   >(null);
@@ -275,6 +276,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   const scanPollTimerRef = useRef<number | null>(null);
   const defenderActionLockRef = useRef(false);
   const firewallToggleLockRef = useRef(false);
+  const exclusionRemoveLockRef = useRef(false);
   const threatsLoadedRef = useRef(false);
   const firewallLoadedRef = useRef(false);
   const exclusionsLoadedRef = useRef(false);
@@ -325,6 +327,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       cachedThreats = historyRes;
       setThreats(historyRes);
       if (statusRes && !defenderActionLockRef.current && statusSeq === scanStatusSeqRef.current) {
+        cachedScanStatus = statusRes;
         setScanStatus(statusRes);
       }
     } catch (err) {
@@ -463,11 +466,20 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     if (!scanStatus?.running) return;
     let cancelled = false;
+    let activeController: AbortController | null = null;
     const poll = async () => {
       const pollSeq = ++scanStatusSeqRef.current;
+      const controller = new AbortController();
+      activeController = controller;
       try {
-        const next = await apiGet<DefenderActionStatus>('/api/security/defender/scan-status');
-        if (cancelled || !mountedRef.current || pollSeq !== scanStatusSeqRef.current) return;
+        const next = await apiGet<DefenderActionStatus>(
+          '/api/security/defender/scan-status',
+          controller.signal
+        );
+        if (cancelled || controller.signal.aborted || !mountedRef.current || pollSeq !== scanStatusSeqRef.current) {
+          return;
+        }
+        cachedScanStatus = next;
         setScanStatus(next);
         if (next.running) {
           scanPollTimerRef.current = window.setTimeout(() => void poll(), 1500);
@@ -476,14 +488,17 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
           void loadCheckup();
         }
       } catch {
-        if (!cancelled && mountedRef.current && pollSeq === scanStatusSeqRef.current) {
+        if (!cancelled && !controller.signal.aborted && mountedRef.current && pollSeq === scanStatusSeqRef.current) {
           scanPollTimerRef.current = window.setTimeout(() => void poll(), 2500);
         }
+      } finally {
+        if (activeController === controller) activeController = null;
       }
     };
     scanPollTimerRef.current = window.setTimeout(() => void poll(), 1500);
     return () => {
       cancelled = true;
+      activeController?.abort();
       if (scanPollTimerRef.current !== null) {
         window.clearTimeout(scanPollTimerRef.current);
         scanPollTimerRef.current = null;
@@ -506,6 +521,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
         });
         if (!mountedRef.current) return;
         scanStatusSeqRef.current += 1;
+        cachedScanStatus = res;
         setScanStatus(res);
       } catch (err) {
         if (!mountedRef.current) return;
@@ -587,11 +603,12 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
 
   const handleRemoveExclusion = useCallback(
     async (item: DefenderExclusionItem) => {
-      if (removingId !== null) return;
+      if (exclusionRemoveLockRef.current || removingId !== null) return;
       if (confirmRemoveId !== item.id) {
         setConfirmRemoveId(item.id);
         return;
       }
+      exclusionRemoveLockRef.current = true;
       setRemovingId(item.id);
       setBanner(null);
       try {
@@ -613,6 +630,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
           text: err instanceof Error ? err.message : 'Failed to remove Windows Defender exclusion.',
         });
       } finally {
+        exclusionRemoveLockRef.current = false;
         if (mountedRef.current) {
           setRemovingId(null);
         }

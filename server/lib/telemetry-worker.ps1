@@ -5,7 +5,40 @@ $ProgressPreference = 'SilentlyContinue'
 $script:Paths = @{}      # Which file a running program comes from
 $script:Files = @{}      # The title and the signature of a program file
 $script:OwnWindows = @{} # Whether a running browser is the window of RigPulse
+$script:PrevGpuEngines = @{}
+$script:CimSession = $null
 $BROWSERS = 'chrome', 'msedge', 'brave'
+
+function Get-WorkerCimSession {
+  if ($null -eq $script:CimSession) {
+    try {
+      $script:CimSession = New-CimSession -ErrorAction Stop
+    } catch {
+      $script:CimSession = $null
+    }
+  }
+  return $script:CimSession
+}
+
+function Invoke-WorkerCim([string]$ClassName, [string[]]$Property = $null, [string]$Filter = $null, [bool]$StopOnError = $false) {
+  $params = @{ ClassName = $ClassName; ErrorAction = $(if ($StopOnError) { 'Stop' } else { 'SilentlyContinue' }) }
+  if ($Property) { $params['Property'] = $Property }
+  if ($Filter) { $params['Filter'] = $Filter }
+  $session = Get-WorkerCimSession
+  if ($session) {
+    $params['CimSession'] = $session
+    try {
+      return Get-CimInstance @params
+    } catch {
+      try { Remove-CimSession -CimSession $script:CimSession -ErrorAction SilentlyContinue } catch {}
+      $script:CimSession = $null
+      $params.Remove('CimSession')
+      if ($StopOnError) { return Get-CimInstance @params }
+      try { return Get-CimInstance @params } catch { return $null }
+    }
+  }
+  return Get-CimInstance @params
+}
 
 function ConvertTo-SafeInt64($Value, [bool]$Nullable = $false) {
   $fallback = if ($Nullable) { $null } else { [int64]0 }
@@ -50,13 +83,13 @@ function ConvertTo-SafeInt64($Value, [bool]$Nullable = $false) {
 # Everything that runs. This happens every few seconds, so it only reads what Windows has at hand.
 function Get-Programs($Processes) {
   $counters = @{}
-  foreach ($row in Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,CreatingProcessID,ElapsedTime,WorkingSetPrivate -ErrorAction SilentlyContinue) {
+  foreach ($row in Invoke-WorkerCim 'Win32_PerfRawData_PerfProc_Process' @('IDProcess','CreatingProcessID','ElapsedTime','WorkingSetPrivate')) {
     $counters["$($row.IDProcess)"] = $row
   }
   # These counters are broken on some PCs. Then it takes a slower way to see which program started which.
   $parents = @{}
   if ($counters.Count -eq 0) {
-    foreach ($row in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId -ErrorAction SilentlyContinue) {
+    foreach ($row in Invoke-WorkerCim 'Win32_Process' @('ProcessId','ParentProcessId')) {
       $parents["$($row.ProcessId)"] = $row.ParentProcessId
     }
   }
@@ -84,7 +117,8 @@ function Find-OwnWindows($Programs, $ById) {
     if ($BROWSERS -notcontains $p.name -or $ById["$($p.parentPid)"].name -eq $p.name) { continue }
     $key = "$($p.pid) $($p.startTime)"
     if (-not $script:OwnWindows.ContainsKey($key)) {
-      $command = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.pid)" -Property CommandLine -ErrorAction SilentlyContinue).CommandLine
+      if ($script:OwnWindows.Count -ge 500) { $script:OwnWindows.Clear() }
+      $command = (Invoke-WorkerCim 'Win32_Process' @('CommandLine') "ProcessId=$($p.pid)").CommandLine
       $script:OwnWindows[$key] = $command -like '*--app=*//127.0.0.1:*' -and $command -like '*\app-profile*'
     }
     if ($script:OwnWindows[$key]) { $p.pid }
@@ -177,20 +211,37 @@ function Get-RunningPrograms {
 }
 
 function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
-  $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -Property DeviceID,VolumeName,Size,FreeSpace -ErrorAction SilentlyContinue |
-    ForEach-Object {
-      [PSCustomObject]@{
-        drive = $_.DeviceID
-        label = $_.VolumeName
-        totalBytes = (ConvertTo-SafeInt64 $_.Size)
-        freeBytes = (ConvertTo-SafeInt64 $_.FreeSpace)
+  $disks = @()
+  try {
+    foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+      if ($d.DriveType -ne [System.IO.DriveType]::Fixed -or -not $d.IsReady) { continue }
+      $driveId = $d.Name.TrimEnd('\')
+      $volLabel = ''
+      try { $volLabel = [string]$d.VolumeLabel } catch {}
+      $disks += [PSCustomObject]@{
+        drive = $driveId
+        label = $volLabel
+        totalBytes = (ConvertTo-SafeInt64 $d.TotalSize)
+        freeBytes = (ConvertTo-SafeInt64 $d.AvailableFreeSpace)
       }
-    })
+    }
+  } catch {
+    $disks = @(Invoke-WorkerCim 'Win32_LogicalDisk' @('DeviceID','VolumeName','Size','FreeSpace') 'DriveType=3' |
+      ForEach-Object {
+        [PSCustomObject]@{
+          drive = $_.DeviceID
+          label = $_.VolumeName
+          totalBytes = (ConvertTo-SafeInt64 $_.Size)
+          freeBytes = (ConvertTo-SafeInt64 $_.FreeSpace)
+        }
+      })
+  }
 
-  $memPerf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -Property StandbyCacheNormalPriorityBytes,StandbyCacheCoreBytes,CommittedBytes,CommitLimit -ErrorAction SilentlyContinue | Select-Object -First 1
+  # PerfRaw exposes the exact same instantaneous byte gauges without PerfFormatted's ~250ms cooking stall.
+  $memPerf = Invoke-WorkerCim 'Win32_PerfRawData_PerfOS_Memory' @('StandbyCacheNormalPriorityBytes','StandbyCacheCoreBytes','CommittedBytes','CommitLimit') | Select-Object -First 1
 
   # Idle time shows how busy a drive is. PercentDiskTime counts waiting requests instead, so it can pass 100 on a healthy drive.
-  $diskRows = @(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Property Name,DiskReadBytesPersec,DiskWriteBytesPersec,PercentIdleTime,PercentIdleTime_Base,Timestamp_Sys100NS -ErrorAction SilentlyContinue)
+  $diskRows = @(Invoke-WorkerCim 'Win32_PerfRawData_PerfDisk_PhysicalDisk' @('Name','DiskReadBytesPersec','DiskWriteBytesPersec','PercentIdleTime','PercentIdleTime_Base','Timestamp_Sys100NS'))
   $diskRaw = $diskRows | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
   $diskIdle = @($diskRows | Where-Object { $_.Name -ne '_Total' } | ForEach-Object {
       [PSCustomObject]@{
@@ -199,7 +250,7 @@ function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
         clock100ns = (ConvertTo-SafeInt64 $_.PercentIdleTime_Base $true)
       }
     })
-  $netRaw = @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -Property Name,BytesReceivedPersec,BytesSentPersec,CurrentBandwidth,Timestamp_Sys100NS -ErrorAction SilentlyContinue |
+  $netRaw = @(Invoke-WorkerCim 'Win32_PerfRawData_Tcpip_NetworkInterface' @('Name','BytesReceivedPersec','BytesSentPersec','CurrentBandwidth','Timestamp_Sys100NS') |
     ForEach-Object {
       [PSCustomObject]@{
         name = if ($null -ne $_.Name) { ([string]$_.Name).Trim() } else { '' }
@@ -215,7 +266,7 @@ function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
   if ($IncludeGpuFallback) {
     $primaryLuid = $null
     try {
-      $memSamples = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -Property Name,DedicatedUsage -ErrorAction Stop)
+      $memSamples = @(Invoke-WorkerCim 'Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory' @('Name','DedicatedUsage') $null $true)
       if ($memSamples.Count -gt 0) {
         $bestMem = $memSamples | Sort-Object -Property DedicatedUsage -Descending | Select-Object -First 1
         if ($null -ne $bestMem) {
@@ -232,26 +283,37 @@ function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
       }
     } catch {}
 
+    # PerfRaw avoids PerfFormatted's ~250ms per-tick cooking delay; compute delta % across consecutive ticks.
     try {
-      $engSamples = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%'" -Property Name,UtilizationPercentage -ErrorAction Stop)
-      if ($engSamples.Count -gt 0) {
-        $byLuid = @{}
-        foreach ($s in $engSamples) {
-          if ($null -eq $s.UtilizationPercentage) { continue }
-          $utilDbl = 0.0
-          try {
-            $utilDbl = [double]$s.UtilizationPercentage
-          } catch {
-            continue
+      $engSamples = @(Invoke-WorkerCim 'Win32_PerfRawData_GPUPerformanceCounters_GPUEngine' @('Name','UtilizationPercentage','Timestamp_Sys100NS') "Name LIKE '%engtype_3D%'" $true)
+      $nextEngines = @{}
+      $byLuid = @{}
+      $hasDelta = $false
+      foreach ($s in $engSamples) {
+        $engName = $s.Name -as [string]
+        if ([string]::IsNullOrEmpty($engName)) { continue }
+        $currUtil = ConvertTo-SafeInt64 $s.UtilizationPercentage $true
+        $currTs = ConvertTo-SafeInt64 $s.Timestamp_Sys100NS $true
+        if ($null -eq $currUtil -or $null -eq $currTs) { continue }
+        $nextEngines[$engName] = @{ util = $currUtil; ts = $currTs }
+        $prev = $script:PrevGpuEngines[$engName]
+        if ($null -ne $prev) {
+          $dt = $currTs - $prev.ts
+          $du = $currUtil - $prev.util
+          if ($dt -gt 0 -and $du -ge 0) {
+            $hasDelta = $true
+            $pct = [math]::Min(100.0, ($du / [double]$dt) * 100.0)
+            $luidKey = '__default__'
+            if ($engName -match '(luid_0x[0-9a-f]+_0x[0-9a-f]+)') {
+              $luidKey = $Matches[1].ToLowerInvariant()
+            }
+            if (-not $byLuid.ContainsKey($luidKey)) { $byLuid[$luidKey] = 0.0 }
+            $byLuid[$luidKey] += $pct
           }
-          if ([double]::IsNaN($utilDbl) -or [double]::IsInfinity($utilDbl) -or $utilDbl -lt 0) { continue }
-          $luidKey = '__default__'
-          if (($s.Name -as [string]) -match '(luid_0x[0-9a-f]+_0x[0-9a-f]+)') {
-            $luidKey = $Matches[1].ToLowerInvariant()
-          }
-          if (-not $byLuid.ContainsKey($luidKey)) { $byLuid[$luidKey] = 0.0 }
-          $byLuid[$luidKey] += $utilDbl
         }
+      }
+      $script:PrevGpuEngines = $nextEngines
+      if ($hasDelta) {
         $chosenSum = $null
         if ($primaryLuid) {
           if ($byLuid.ContainsKey($primaryLuid)) {
