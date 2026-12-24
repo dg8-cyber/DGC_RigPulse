@@ -1,6 +1,6 @@
 import { cn } from '../lib/cn';
 import { formatBytes, freeSpaceTone } from '../lib/format';
-import { useDisks } from '../lib/useTelemetry';
+import { useDisks, useTelemetry } from '../lib/useTelemetry';
 import type { LinkedTab, NavSection } from '../types/rigpulse';
 
 const BAR = { emerald: 'bg-emerald-accent', amber: 'bg-amber-accent', coral: 'bg-coral-accent' };
@@ -15,6 +15,7 @@ export function DriveSpace({
   onNavigate: (section: NavSection, tab?: LinkedTab) => void;
 }) {
   const disks = useDisks();
+  const { connected } = useTelemetry();
   return (
     <section className="surface-card-crafted min-w-0 rounded-[20px] px-5 pt-4 pb-5">
       <h2 className="font-display text-base font-bold text-ink">Space on your drives</h2>
@@ -44,7 +45,11 @@ export function DriveSpace({
           );
         })}
       </ul>
-      {disks.length === 0 && <p className="text-[13px] text-ink-muted">Reading your drives...</p>}
+      {disks.length === 0 && (
+        <p className="mt-2 text-[13px] text-ink-muted">
+          {connected ? 'Reading your drives...' : 'Connection paused.'}
+        </p>
+      )}
       <button
         type="button"
         onClick={() => onNavigate('cleaner', 'storage')}

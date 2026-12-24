@@ -28,6 +28,7 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
 import { formatRelativeDate } from '../lib/format';
+import { recordPcCheckResult } from '../lib/pcChecks';
 import type {
   DefenderActionStatus,
   DefenderExclusionItem,
@@ -290,6 +291,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       if (controller.signal.aborted || !mountedRef.current || seq !== checkupSeqRef.current) return;
       cachedCheckup = res;
       setCheckup(res);
+      recordPcCheckResult('security', { security: res });
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== checkupSeqRef.current) return;
       setCheckupError(
@@ -416,6 +418,13 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       if (!controller.signal.aborted && mountedRef.current && seq === privacySeqRef.current) {
         setPrivacyLoading(false);
       }
+    }
+  }, [personalOffReason]);
+
+  useEffect(() => {
+    if (personalOffReason) {
+      cachedPrivacy = null;
+      setPrivacy(null);
     }
   }, [personalOffReason]);
 

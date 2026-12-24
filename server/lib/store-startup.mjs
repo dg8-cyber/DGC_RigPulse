@@ -19,22 +19,26 @@ export async function getStoreStartupApps() {
       $manifest = $null
       try { $manifest = [IO.File]::ReadAllText((Join-Path $app.InstallLocation 'AppxManifest.xml')) } catch {}
       if (-not $manifest -or -not $manifest.Contains('StartupTask')) { continue }
-      $xml = [xml]$manifest
-      foreach ($task in @($xml.SelectNodes("//*[local-name()='StartupTask']"))) {
-        $appId = $task.SelectSingleNode("ancestor::*[local-name()='Application']/@Id").Value
-        $entry = $appsFolder.ParseName("$($app.PackageFamilyName)!$appId")
-        $state = $null
-        $key = "$states\\$($app.PackageFamilyName)\\$($task.TaskId)"
-        if (Test-Path -LiteralPath $key) { $state = (Get-Item -LiteralPath $key).GetValue('State') }
-        $tasks += [PSCustomObject]@{
-          family = $app.PackageFamilyName
-          taskId = $task.TaskId
-          names = @($task.DisplayName, $entry.Name, $app.Name)
-          publisher = $xml.Package.Properties.PublisherDisplayName
-          state = $state
-          onByDefault = ($task.Enabled -eq 'true')
+      try {
+        $xml = [xml]$manifest
+        foreach ($task in @($xml.SelectNodes("//*[local-name()='StartupTask']"))) {
+          $appIdNode = $task.SelectSingleNode("ancestor::*[local-name()='Application']/@Id")
+          if (-not $appIdNode -or -not $appIdNode.Value) { continue }
+          $appId = $appIdNode.Value
+          $entry = $appsFolder.ParseName("$($app.PackageFamilyName)!$appId")
+          $state = $null
+          $key = "$states\\$($app.PackageFamilyName)\\$($task.TaskId)"
+          if (Test-Path -LiteralPath $key) { $state = (Get-Item -LiteralPath $key).GetValue('State') }
+          $tasks += [PSCustomObject]@{
+            family = $app.PackageFamilyName
+            taskId = $task.TaskId
+            names = @($task.DisplayName, $entry.Name, $app.Name)
+            publisher = $xml.Package.Properties.PublisherDisplayName
+            state = $state
+            onByDefault = ($task.Enabled -eq 'true')
+          }
         }
-      }
+      } catch {}
     }
     ConvertTo-Json $tasks -Depth 3 -Compress
     `,

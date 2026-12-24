@@ -27,10 +27,12 @@ function shortenName(name: string): string {
 
 function listFacts(profile: SystemProfile | null, uptimeSeconds: number | undefined): Array<[string, string]> {
   if (!profile) return [];
-  const { osCaption, cpuName, gpus, totalRamBytes, boardProduct } = profile;
+  const { osCaption, cpuName, cpuCores, cpuThreads, gpus, totalRamBytes, boardProduct } = profile;
+  const cpuTitle =
+    cpuCores && cpuThreads ? `Processor · ${cpuCores}C / ${cpuThreads}T` : 'Processor';
   const facts: Array<[string, string | undefined]> = [
     ['System', shortenName(osCaption)],
-    ['Processor', shortenName(cpuName)],
+    [cpuTitle, shortenName(cpuName)],
     ['Memory', formatBytes(totalRamBytes, 0)],
     ['Graphics', gpus[0] && shortenName(gpus[0].name)],
     ['Turned on for', formatUptime(uptimeSeconds)],
@@ -116,21 +118,38 @@ interface PcStatusProps {
 /** The first thing on the Overview: whether the PC is fine, and what is worth a look. */
 export function PcStatus({ profile, onNavigate }: PcStatusProps) {
   const checks = usePcChecks();
-  const { telemetry } = useTelemetry();
+  const { telemetry, connected } = useTelemetry();
   const disks = useDisks();
   const slowCheckRunning = useSlowCheck().startedAt !== null;
-  const findings = findWhatNeedsALook(checks, disks);
+  const findings = findWhatNeedsALook(checks, disks, Boolean(profile?.isAdmin));
   const fine = listWhatIsFine(checks);
   const unknown = listWhatIsUnknown(checks, disks);
   const runs = Object.values(checks.runs);
   const isFirstTime = runs.length < PC_CHECK_COUNT;
   const { look, title, text } = summarize(runs.length, findings, fine, unknown);
-  const checkedAt = new Date(Math.min(...runs.map(({ at }) => at)));
+  const checkedAt = runs.length > 0 ? new Date(Math.min(...runs.map(({ at }) => at))) : new Date();
 
   return (
     <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <div className="surface-anchor-crafted @container flex flex-col justify-between gap-6 rounded-[22px] p-6 lg:col-span-5">
         <div>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <span
+              className={cn(
+                'inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wide',
+                connected
+                  ? 'bg-[#10b981]/20 text-[#34d399]'
+                  : 'bg-[#f59e0b]/20 text-[#fbbf24]'
+              )}
+            >
+              {connected ? 'Live' : 'Paused'}
+            </span>
+            {profile?.osBuild && (
+              <span className="font-mono text-[11px] text-on-anchor-muted numeric-table">
+                Build {profile.osBuild}
+              </span>
+            )}
+          </div>
           <div role="status" className="flex items-center gap-4">
             <span className={cn('flex size-14 shrink-0 items-center justify-center rounded-full', look.circle)}>
               <look.Icon size={30} strokeWidth={2.4} className={cn(isFirstTime && 'animate-spin')} />
@@ -167,7 +186,7 @@ export function PcStatus({ profile, onNavigate }: PcStatusProps) {
           <button
             type="button"
             disabled={checks.running}
-            onClick={() => void checkPc()}
+            onClick={() => void checkPc(undefined, { force: true })}
             className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/6 px-4 py-2.5 text-[13px] font-semibold text-on-anchor transition-colors hover:bg-white/12 disabled:opacity-60"
           >
             <RefreshCw size={15} className={cn(checks.running && 'animate-spin')} />

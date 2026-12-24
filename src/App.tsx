@@ -227,7 +227,16 @@ export function App() {
     };
   }, []);
 
-  // Something may have been fixed on the screen that was just left, so its check runs again
+  // Re-check Overview summary when personal features transition back on after an account re-check
+  const prevPersonalOff = useRef(personalOff);
+  useEffect(() => {
+    if (prevPersonalOff.current && !personalOff) {
+      void checkPc(undefined, { force: true });
+    }
+    prevPersonalOff.current = personalOff;
+  }, [personalOff]);
+
+  // Something may have been fixed on the screen that was just left, so its check runs again (if stale)
   useEffect(() => {
     if (lastSection.current !== section) void checkPc(lastSection.current);
     lastSection.current = section;

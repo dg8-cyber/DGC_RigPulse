@@ -1004,7 +1004,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         </div>
 
         <div className="divide-y divide-border">
-          {loading ? (
+          {loading && entries.length === 0 ? (
             <div className="flex items-center justify-center gap-3 p-8 text-sm text-ink-muted">
               <RefreshCw size={15} className="animate-spin text-emerald-strong dark:text-emerald-accent" />
               <span>Loading action history...</span>

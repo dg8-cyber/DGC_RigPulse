@@ -203,8 +203,10 @@ describe('A failed check is never shown as good news', () => {
     await isNone([NOTHING, '3 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.']);
 
     await isError(/no clear answer/, []);
-    // What winget answers without a connection.
+    // What winget answers without a connection (including decimal HTTP / WinInet status codes).
     await isError(/no clear answer.*Failed in attempting/, ['Failed in attempting to update the source: winget', NOTHING], 0x8a150014);
+    await isError(/no clear answer.*HTTP 503/, ['Failed when searching source: winget (HTTP 503)', NOTHING], 0x8a15002b);
+    await isError(/no clear answer.*12007/, ['WinInet error 12007 while contacting CDN', NOTHING], 0x8a15002b);
     await isError(/no clear answer.*0x8a15000f/, ['0x8a15000f : Data required by the source is missing'], 0x8a15000f);
     await isError(/no clear answer/, [NOTHING], 0x8a15000f);
     await isError(/found updates/, ['Naam Iets', '--------------------', '7-Zip 7zip.7zip']);

@@ -18,6 +18,7 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
+import { recordPcCheckResult } from '../lib/pcChecks';
 import { useJobs } from '../lib/useJobs';
 import type {
   DriverInventoryResult,
@@ -185,6 +186,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       );
       if (effectiveSignal.aborted || !mountedRef.current) return;
       setInvState({ status: 'ready', data });
+      recordPcCheckResult('drivers', { drivers: data });
     } catch (err) {
       if (effectiveSignal.aborted || !mountedRef.current) return;
       setInvState({
@@ -258,14 +260,14 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
-  async function handleScanWinget(switchTab = true) {
+  async function handleScanWinget(switchTab = true, background = false) {
     if (switchTab && (isWingetBusy || wingetPostRef.current)) return;
     wingetAbortRef.current?.abort();
     const controller = new AbortController();
     wingetAbortRef.current = controller;
     setConfirmUninstallId(null);
     if (switchTab) setSubTab('winget');
-    setWingetState({ status: 'loading' });
+    if (!background) setWingetState({ status: 'loading' });
     try {
       const res = await apiGet<{
         ok: true;
@@ -337,7 +339,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
       setUpgradeLog(res.output || 'Update completed.');
       setShowUpgradeLog(false);
       setRemoteWingetJob(null);
-      await handleScanWinget(false);
+      await handleScanWinget(false, true);
     } catch (err) {
       if (!mountedRef.current) return;
       setBanner({

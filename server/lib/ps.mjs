@@ -237,6 +237,20 @@ export function readPowerShellError(stderr) {
 
 function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
   return new Promise((resolve) => {
+    const stoppedResult = {
+      ok: false,
+      stdout: '',
+      stderr: '',
+      exitCode: 1,
+      timedOut: false,
+      stopped: true,
+    };
+
+    if (signal?.aborted) {
+      resolve(stoppedResult);
+      return;
+    }
+
     const child = spawn(
       PS_EXE,
       [
@@ -317,15 +331,6 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
       exitCode: 1,
       code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
       timedOut: false,
-    };
-
-    const stoppedResult = {
-      ok: false,
-      stdout: '',
-      stderr: '',
-      exitCode: 1,
-      timedOut: false,
-      stopped: true,
     };
 
     const failOnMaxBuffer = () => {
@@ -454,6 +459,16 @@ export function execFileWithTreeTimeout(
       timeoutErr.timedOut = true;
       return timeoutErr;
     };
+
+    if (signal?.aborted) {
+      const stopErr = new Error('Operation was stopped.');
+      stopErr.stdout = emptyOut();
+      stopErr.stderr = emptyOut();
+      stopErr.timedOut = false;
+      stopErr.stopped = true;
+      reject(stopErr);
+      return;
+    }
 
     const child = execFile(
       exe,

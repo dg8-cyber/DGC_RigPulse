@@ -229,7 +229,8 @@ async function openStream(generation: number) {
     es.onerror = () => {
       if (generation !== connectGeneration || refCount <= 0) return;
       setState({ connected: false });
-      setRunningJobs([]); // The server sends the list again after reconnecting
+      // Preserve last known runningJobs across transient EventSource blips so active-job banners
+      // and guards don't flicker; the server always emits a fresh `jobs` frame upon reconnect.
       if (es.readyState === EventSource.CLOSED) {
         es.close();
         if (activeSource === es) activeSource = null;
@@ -342,11 +343,27 @@ export function useTelemetry(): UseTelemetryResult {
 const NO_DISKS: DiskItem[] = [];
 let lastDisks = NO_DISKS;
 
+function disksEqual(a: DiskItem[], b: DiskItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].drive !== b[i].drive ||
+      a[i].label !== b[i].label ||
+      a[i].totalBytes !== b[i].totalBytes ||
+      a[i].freeBytes !== b[i].freeBytes
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Only the drives, for parts of the app that don't have to follow every reading. */
 export function useDisks(): DiskItem[] {
   return useSyncExternalStore(subscribe, () => {
     const disks = state.telemetry?.disks ?? NO_DISKS;
-    if (JSON.stringify(disks) !== JSON.stringify(lastDisks)) lastDisks = disks;
+    if (!disksEqual(disks, lastDisks)) lastDisks = disks;
     return lastDisks;
   });
 }

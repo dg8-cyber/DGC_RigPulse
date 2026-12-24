@@ -72,7 +72,7 @@ export async function getSessionToken(): Promise<string> {
     const nonce = pendingBootstrapNonce;
     const gen = tokenGeneration;
     const reqPromise = (async () => {
-      const res = await fetch('/api/session/exchange', {
+      const res = await request('/api/session/exchange', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nonce }),

@@ -1030,9 +1030,11 @@ export async function getStartupItems() {
     function Read-RunScope($scope, $runKey, $source, $approvedPath) {
       $items = @()
       $props = if ($runKey -eq 'StartupFolder') {
-        foreach ($file in @(Get-StartupFiles $source)) {
-          @{ Name = $file.Name; Value = (Get-StartupFileCommand $file) }
-        }
+        try {
+          foreach ($file in @(Get-StartupFiles $source)) {
+            @{ Name = $file.Name; Value = (Get-StartupFileCommand $file) }
+          }
+        } catch { @() }
       } elseif (Test-Path -LiteralPath $source) {
         (Get-ItemProperty -LiteralPath $source -ErrorAction SilentlyContinue).PSObject.Properties
       }
@@ -1927,9 +1929,16 @@ export async function applyTweak(
   const change = async () => {
     const writeRes = await runPowerShell(writeScript, { timeoutMs: 8000 });
     if (!writeRes.ok) {
+      const isAccessDenied =
+        !writeRes.timedOut &&
+        /access\s+(?:is\s+)?denied|unauthorized|not allowed|permission/i.test(writeRes.stderr || '');
       return {
         ok: false,
-        error: tweak.refusedHelp || writeRes.stderr || 'Failed to update registry tweak.',
+        error:
+          (isAccessDenied && tweak.refusedHelp) ||
+          writeRes.stderr ||
+          tweak.refusedHelp ||
+          'Failed to update registry tweak.',
       };
     }
     return { ok: true, tweakId: tweak.id, value: targetValue, rebootRequired: tweak.rebootRequired };

@@ -1292,6 +1292,7 @@ export async function getSecurityCheckup() {
   const isAdmin = await checkIsAdmin();
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'
+    $isAdmin = $${isAdmin ? 'true' : 'false'}
     $sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
 
     # 1. Windows Defender status + SecurityCenter2 registered AV products
@@ -1364,13 +1365,15 @@ export async function getSecurityCheckup() {
       conversionStatus = $null
       shellCode = $null
     }
-    try {
-      $vol = Get-CimInstance -Namespace root\\CIMV2\\Security\\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter ("DriveLetter='" + $sysDrive.Replace("'", "''") + "'") -ErrorAction Stop
-      if ($vol) {
-        $bl.protectionStatus = [int]$vol.ProtectionStatus
-        $bl.conversionStatus = [int]$vol.ConversionStatus
-      }
-    } catch {}
+    if ($isAdmin) {
+      try {
+        $vol = Get-CimInstance -Namespace root\\CIMV2\\Security\\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter ("DriveLetter='" + $sysDrive.Replace("'", "''") + "'") -ErrorAction Stop
+        if ($vol) {
+          $bl.protectionStatus = [int]$vol.ProtectionStatus
+          $bl.conversionStatus = [int]$vol.ConversionStatus
+        }
+      } catch {}
+    }
     try {
       $shell = New-Object -ComObject Shell.Application
       $ns = $shell.NameSpace($sysDrive)
@@ -1394,13 +1397,16 @@ export async function getSecurityCheckup() {
 
     $tpmReady = $null
     $tpmSpec = $null
-    try {
-      $tpm = Get-CimInstance -Namespace root\\CIMV2\\Security\\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop
-      if ($tpm) {
-        $tpmReady = [bool]($tpm.IsEnabled_InitialValue -and $tpm.IsActivated_InitialValue)
-        $tpmSpec = [string]$tpm.SpecVersion
-      }
-    } catch {
+    if ($isAdmin) {
+      try {
+        $tpm = Get-CimInstance -Namespace root\\CIMV2\\Security\\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop
+        if ($tpm) {
+          $tpmReady = [bool]($tpm.IsEnabled_InitialValue -and $tpm.IsActivated_InitialValue)
+          $tpmSpec = [string]$tpm.SpecVersion
+        }
+      } catch {}
+    }
+    if ($null -eq $tpmReady) {
       try {
         $tpmReg = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TPM\\WMI' -ErrorAction Stop
         if ($tpmReg) {
@@ -1508,7 +1514,7 @@ export async function getSecurityCheckup() {
     } | ConvertTo-Json -Depth 5 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  const res = await runPowerShellJson(script, { timeoutMs: 30000 });
   if (!res.ok) {
     return {
       ok: false,
@@ -1824,7 +1830,7 @@ export async function getPrivacyAccessLog() {
     } | ConvertTo-Json -Depth 6 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  const res = await runPowerShellJson(script, { timeoutMs: 30000 });
   if (!res.ok) {
     return {
       ok: false,
@@ -2318,7 +2324,7 @@ export async function getDefenderThreatHistory() {
     } | ConvertTo-Json -Depth 5 -Compress
   `;
 
-  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  const res = await runPowerShellJson(script, { timeoutMs: 30000 });
   if (!res.ok) {
     return {
       ok: false,
@@ -2461,7 +2467,7 @@ async function countDetectionsSince(startedAtIso) {
     })
     [PSCustomObject]@{ count = $recent.Count } | ConvertTo-Json -Compress
   `;
-  const res = await runPowerShellJson(script, { timeoutMs: 15000 });
+  const res = await runPowerShellJson(script, { timeoutMs: 30000 });
   const count = res.ok ? res.data?.count : null;
   return Number.isInteger(count) ? count : null;
 }
@@ -2545,9 +2551,15 @@ export async function startDefenderAction(actionId) {
     }
   };
 
+  let stopKillTimer = null;
+
   const finalize = ({ outcome, summary, exitCode }) => {
     if (settled) return;
     settled = true;
+    if (stopKillTimer) {
+      clearTimeout(stopKillTimer);
+      stopKillTimer = null;
+    }
     flushPartialLine();
     defenderActionState = {
       ...defenderActionState,
@@ -2563,16 +2575,28 @@ export async function startDefenderAction(actionId) {
   const stopAction = () => {
     if (child.exitCode !== null) return; // It has finished. Only its result is still being looked up.
     defenderActionState.summary = `Stopping ${def.label}...`;
-    const endCommand = () => child.kill();
+    const endCommand = () => {
+      try {
+        child.kill();
+      } catch {
+        // ignore if already exited
+      }
+    };
     if (!def.cancelArgs) {
       endCommand();
       return;
     }
-    // Windows Defender itself does the scanning, so ask it to cancel. The scan command then ends by
-    // itself. It is only ended here if it has not reacted after a while.
+    // Windows Defender itself does the scanning, so ask it to cancel. Always arm a bounded fallback
+    // kill timer so a hung MpCmdRun -Scan -Cancel cannot leave the scan job stuck indefinitely.
+    stopKillTimer = setTimeout(endCommand, 15_000);
+    stopKillTimer.unref?.();
     const cancel = spawn(exePath, def.cancelArgs, { shell: false, windowsHide: true, stdio: 'ignore' });
     cancel.once('error', endCommand);
-    cancel.once('close', () => setTimeout(endCommand, 10_000).unref());
+    cancel.once('close', () => {
+      if (stopKillTimer) clearTimeout(stopKillTimer);
+      stopKillTimer = setTimeout(endCommand, 10_000);
+      stopKillTimer.unref?.();
+    });
   };
   job.signal.addEventListener('abort', stopAction, { once: true });
 

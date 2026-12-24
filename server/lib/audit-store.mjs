@@ -502,12 +502,14 @@ async function ensureStoreUnlocked() {
     if (accessErr?.code !== 'ENOENT') {
       throw accessErr;
     }
-    // One-time non-destructive migration from legacy RigPulse app data or repo-local data/audit-log.json
-    // Skip legacy migration when an explicit data dir env override is configured (e.g., tests/custom paths).
+    // One-time non-destructive migration from legacy RigPulse app data or repo-local data/audit-log.json.
+    // Skip legacy migration when an explicit data dir env override is configured or in portable/Scoop mode
+    // so portable copies stay strictly self-contained.
     const hasEnvOverride = Boolean(
       (process.env.DGC_RIGPULSE_DATA_DIR || process.env.RIGPULSE_DATA_DIR || '').trim()
     );
-    if (!migratedLegacy && !hasEnvOverride) {
+    const isPortable = fsSync.existsSync(path.join(PROJECT_ROOT, 'portable.txt'));
+    if (!migratedLegacy && !hasEnvOverride && !isPortable) {
       migratedLegacy = true;
       const legacyCandidates = [];
       if (process.platform === 'win32') {

@@ -1632,7 +1632,13 @@ async function startUpdateHelper(scriptPath, stagingRoot) {
     if (fsSync.existsSync(lockPath)) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  if (isProcessRunning(helperPid)) process.kill(helperPid);
+  if (isProcessRunning(helperPid)) {
+    try {
+      process.kill(helperPid);
+    } catch {
+      // ignore if helper exited just before kill
+    }
+  }
   throw new Error(
     'Windows did not start the update, so nothing was changed. A security setting on this PC may block it. You can download the update from GitHub Releases instead.'
   );

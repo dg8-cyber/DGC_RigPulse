@@ -39,37 +39,44 @@ interface PcCheck {
   name: string;
   /** The screen that shows it in detail. */
   section: NavSection;
-  ask: () => Promise<Answers>;
+  ask: (signal: AbortSignal) => Promise<Answers>;
 }
+
+const CHECK_TIMEOUT_MS = 35_000;
+const AUTO_RECHECK_STALE_MS = 60_000;
 
 const CHECKS: PcCheck[] = [
   {
     name: 'security',
     section: 'security',
-    ask: async () => ({ security: await apiGet<SecurityCheckupSnapshot>('/api/security/checkup') }),
+    ask: async (signal) => ({
+      security: await apiGet<SecurityCheckupSnapshot>('/api/security/checkup', signal),
+    }),
   },
   {
     name: 'junk files',
     section: 'cleaner',
-    ask: async () => ({ junk: await apiGet<CleanerScanResult>('/api/cleaner/scan') }),
+    ask: async (signal) => ({ junk: await apiGet<CleanerScanResult>('/api/cleaner/scan', signal) }),
   },
   {
     name: 'drivers',
     section: 'drivers',
-    ask: async () => ({ drivers: await apiGet<DriverInventoryResult>('/api/drivers/inventory') }),
+    ask: async (signal) => ({
+      drivers: await apiGet<DriverInventoryResult>('/api/drivers/inventory', signal),
+    }),
   },
   {
     name: 'crashes',
     section: 'diagnostics',
-    ask: async () => ({
-      crashes: await apiGet<ReliabilitySnapshot>('/api/diagnostics/reliability?days=7'),
+    ask: async (signal) => ({
+      crashes: await apiGet<ReliabilitySnapshot>('/api/diagnostics/reliability?days=7', signal),
     }),
   },
   {
     name: 'drive health',
     section: 'hardware',
-    ask: async () => ({
-      hardware: (await apiGet<{ hardware: HardwareInventory }>('/api/hardware')).hardware,
+    ask: async (signal) => ({
+      hardware: (await apiGet<{ hardware: HardwareInventory }>('/api/hardware', signal)).hardware,
     }),
   },
 ];
@@ -91,30 +98,54 @@ function update(next: Partial<PcChecksState>) {
   listeners.forEach((notify) => notify());
 }
 
+/** Shares a fresh result loaded by a dedicated screen back into the Overview status summary. */
+export function recordPcCheckResult(section: NavSection, partial: Partial<Answers>): void {
+  const check = CHECKS.find((c) => c.section === section);
+  if (!check) return;
+  update({
+    answers: { ...state.answers, ...partial },
+    runs: { ...state.runs, [check.name]: { at: Date.now(), ok: true } },
+  });
+}
+
 /**
  * Goes through all checks, or only through the one that belongs to a screen. They only read, and they
  * run one after another, so that the PC stays free for other things.
  */
-export async function checkPc(section?: NavSection): Promise<void> {
+export async function checkPc(
+  section?: NavSection,
+  { force = false }: { force?: boolean } = {}
+): Promise<void> {
+  const now = Date.now();
   for (const check of CHECKS) {
-    if (!section || check.section === section) waiting.add(check);
+    if (section && check.section !== section) continue;
+    const prev = state.runs[check.name];
+    if (!force && prev?.ok && now - prev.at < AUTO_RECHECK_STALE_MS) continue;
+    waiting.add(check);
   }
   if (state.running || waiting.size === 0) return;
   update({ running: true });
-  for (const check of waiting) {
-    waiting.delete(check);
-    let answer: Answers | null = null;
-    try {
-      answer = await check.ask();
-    } catch {
-      // The older answer stays, and the screen says that this check did not work
+  try {
+    for (const check of waiting) {
+      waiting.delete(check);
+      let answer: Answers | null = null;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
+      try {
+        answer = await check.ask(controller.signal);
+      } catch {
+        // The older answer stays, and the screen says that this check did not work
+      } finally {
+        window.clearTimeout(timer);
+      }
+      update({
+        answers: { ...state.answers, ...answer },
+        runs: { ...state.runs, [check.name]: { at: Date.now(), ok: answer !== null } },
+      });
     }
-    update({
-      answers: { ...state.answers, ...answer },
-      runs: { ...state.runs, [check.name]: { at: Date.now(), ok: answer !== null } },
-    });
+  } finally {
+    update({ running: false });
   }
-  update({ running: false });
 }
 
 function subscribe(notify: () => void) {
@@ -151,20 +182,32 @@ function nameProtection({ id, title, headline }: SecurityCheckItem): string {
 const isOff = ({ headline }: SecurityCheckItem) => /\boff\b|not encrypted|not enabled|silenced/i.test(headline);
 
 /** The junk files on a drive that the cleaner may remove without a second thought. */
-function countJunkBytes(drive: string, junk: CleanerScanResult | undefined): number {
+function countJunkBytes(
+  drive: string,
+  junk: CleanerScanResult | undefined,
+  isAdmin: boolean
+): number {
   return (junk?.targets ?? [])
     .filter(
-      ({ risk, blockedReason, paths }) =>
-        risk === 'safe' && !blockedReason && paths.every((path) => path.toUpperCase().startsWith(drive.toUpperCase()))
+      ({ ok, risk, requiresAdmin, blockedReason, paths }) =>
+        ok !== false &&
+        risk === 'safe' &&
+        (!requiresAdmin || isAdmin) &&
+        !blockedReason &&
+        paths.every((path) => path.toUpperCase().startsWith(drive.toUpperCase()))
     )
     .reduce((total, { bytes }) => total + bytes, 0);
 }
 
-function findLowSpace(disks: DiskItem[], junk: CleanerScanResult | undefined): PcFinding[] {
+function findLowSpace(
+  disks: DiskItem[],
+  junk: CleanerScanResult | undefined,
+  isAdmin: boolean
+): PcFinding[] {
   return disks.flatMap(({ drive, freeBytes, totalBytes }) => {
     const freePct = totalBytes > 0 ? (freeBytes / totalBytes) * 100 : 100;
     if (freePct >= 20) return [];
-    const junkBytes = countJunkBytes(drive, junk);
+    const junkBytes = countJunkBytes(drive, junk, isAdmin);
     return [
       {
         id: `space:${drive}`,
@@ -272,10 +315,14 @@ function findFailingDrives(hardware: HardwareInventory | undefined): PcFinding[]
 }
 
 /** Everything that is worth a look, the most urgent first. */
-export function findWhatNeedsALook({ answers }: PcChecksState, disks: DiskItem[]): PcFinding[] {
+export function findWhatNeedsALook(
+  { answers }: PcChecksState,
+  disks: DiskItem[],
+  isAdmin = true
+): PcFinding[] {
   return [
     ...findFailingDrives(answers.hardware),
-    ...findLowSpace(disks, answers.junk),
+    ...findLowSpace(disks, answers.junk, isAdmin),
     ...findMissingFixes(answers.security),
     ...findWeakProtections(answers.security),
     ...findFaultyDevices(answers.drivers),

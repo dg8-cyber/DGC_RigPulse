@@ -18,6 +18,7 @@ import {
 import { cn } from '../lib/cn';
 import { apiGet } from '../lib/api';
 import { formatBytes } from '../lib/format';
+import { recordPcCheckResult } from '../lib/pcChecks';
 import type { HardwareInventory } from '../types/rigpulse';
 
 function formatCacheKb(kb: number | null): string {
@@ -129,6 +130,7 @@ export function HardwareView() {
       );
       if (signal.aborted || !mountedRef.current) return;
       setState({ status: 'ready', data: res.hardware });
+      recordPcCheckResult('hardware', { hardware: res.hardware });
     } catch (err) {
       if (signal.aborted || !mountedRef.current) return;
       setState({

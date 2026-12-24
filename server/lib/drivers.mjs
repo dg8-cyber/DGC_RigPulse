@@ -716,12 +716,14 @@ export function readWingetUpgradeAnswer(res) {
     };
   }
 
-  // Lines with a number only count the apps winget skipped, unless the number is an error code.
+  // Ignore winget's skip-count footer (which always names --include-unknown or --include-pinned in every language),
+  // while keeping HTTP/WinInet error lines that contain decimal error codes.
   const sentences = String(res.stdout || '')
     .split(/[\r\n]+/)
     .map((line) => line.trim())
+    .filter(Boolean)
     .filter((line) => !WINGET_PROGRESS_RE.test(line))
-    .filter((line) => !/\d/.test(line) || /0x[0-9a-f]{8}/i.test(line));
+    .filter((line) => !/--include-(?:unknown|pinned)\b/i.test(line));
   if (sentences.length === 1 && WINGET_CHECKED_CODES.has(Number(res.exitCode) >>> 0)) {
     return { ok: true, upgrades: [], unreadableCount: 0 };
   }

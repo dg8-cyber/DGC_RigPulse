@@ -37,16 +37,34 @@ const chartTop = (history: number[], atLeast: number) => Math.max(atLeast, ...hi
 
 /** One bar for each thread of the processor. */
 function ThreadBars({ busyPct }: { busyPct: number[] }) {
+  const shown = busyPct.slice(0, 32);
+  const extra = busyPct.length - shown.length;
   return (
-    <span className="flex h-4 items-end gap-px">
-      {busyPct.map((pct, index) => (
-        <span key={index} className="h-full max-w-2 min-w-0 flex-1 rounded-[1px] bg-sunken">
-          <span
-            className="block h-full origin-bottom rounded-[1px] bg-emerald-accent"
-            style={{ transform: `scaleY(${pct / 100})` }}
-          />
-        </span>
-      ))}
+    <span className="flex items-center gap-1.5">
+      <span className="flex h-4 flex-1 items-end gap-px">
+        {shown.map((pct, index) => {
+          const clamped = Math.max(0, Math.min(100, pct));
+          const toneClass =
+            clamped >= 85
+              ? 'bg-coral-accent'
+              : clamped >= 60
+                ? 'bg-amber-accent'
+                : 'bg-emerald-strong dark:bg-emerald-accent';
+          return (
+            <span
+              key={index}
+              title={`Thread ${index + 1}: ${Math.round(clamped)}%`}
+              className="h-full max-w-2 min-w-0 flex-1 rounded-[1px] bg-sunken"
+            >
+              <span
+                className={`block h-full origin-bottom rounded-[1px] ${toneClass}`}
+                style={{ transform: `scaleY(${Math.max(0.08, clamped / 100)})` }}
+              />
+            </span>
+          );
+        })}
+      </span>
+      {extra > 0 && <span className="shrink-0 font-mono text-[10px] text-ink-muted">+{extra}</span>}
     </span>
   );
 }
@@ -92,8 +110,8 @@ function useReadings(profile: SystemProfile | null): Reading[] {
       label: 'Graphics',
       icon: Monitor,
       value: gpu.utilizationPct === null ? '—' : `${gpu.utilizationPct}%`,
-      note: gpu.tempC === null ? '' : `${gpu.tempC}°C`,
-      tone: 'emerald',
+      note: gpu.tempC !== null ? `${gpu.tempC}°C` : '',
+      tone: toneFor(gpu.utilizationPct ?? 0, 75, 92),
       history: gpuHistory,
       details: [
         ['Highest so far', sessionPeaks.gpuPeakPct === null ? '—' : `${sessionPeaks.gpuPeakPct}%`],
@@ -145,9 +163,9 @@ const HEADER_BUTTON =
 /** What the PC is doing right now, small enough to fit into one row. */
 export function LiveReadings({ profile }: { profile: SystemProfile | null }) {
   const readings = useReadings(profile);
-  const { resetSessionPeaks } = useTelemetry();
-  // A tall window has room for the details
-  const [showDetails, setShowDetails] = useState(() => window.innerHeight >= 950);
+  const { connected, resetSessionPeaks } = useTelemetry();
+  // Show details by default on standard desktop screens (1080p and up); collapse on compact viewports
+  const [showDetails, setShowDetails] = useState(() => window.innerHeight >= 760);
   const Chevron = showDetails ? ChevronUp : ChevronDown;
 
   return (
@@ -174,7 +192,11 @@ export function LiveReadings({ profile }: { profile: SystemProfile | null }) {
           <Chevron size={15} />
         </button>
       </div>
-      {readings.length === 0 && <p className="px-5 pt-2 pb-4 text-[13px] text-ink-muted">Reading your PC...</p>}
+      {readings.length === 0 && (
+        <p className="px-5 pt-2 pb-4 text-[13px] text-ink-muted">
+          {connected ? 'Reading your PC...' : 'Connection paused — waiting for DGC_RigPulse service...'}
+        </p>
+      )}
       {/* In a narrow window, all five still fit into one row, but without the notes */}
       <div className="grid grid-cols-2 divide-border pb-1 @2xl:grid-cols-5 @2xl:divide-x @2xl:px-2 @min-[60rem]:px-0">
         {readings.map(({ id, label, icon: Icon, value, note, tone, history, max, details }) => (

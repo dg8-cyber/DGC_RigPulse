@@ -17,6 +17,7 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, freeSpaceTone } from '../lib/format';
+import { recordPcCheckResult } from '../lib/pcChecks';
 import type {
   CleanerScanResult,
   CleanerTarget,
@@ -145,6 +146,7 @@ export function CleanerView({
   const [storageAnalysis, setStorageAnalysis] = useState<StorageAnalysisResult | null>(null);
   const [storageAnalyzingPath, setStorageAnalyzingPath] = useState<string | null>(null);
   const [storageAnalyzeError, setStorageAnalyzeError] = useState<string | null>(null);
+  const [storageFailedPath, setStorageFailedPath] = useState<string | null>(null);
   const [explorerBanner, setExplorerBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -177,6 +179,7 @@ export function CleanerView({
       const data = await apiGet<CleanerScanResult & { ok: true }>('/api/cleaner/scan', effectiveSignal);
       if (effectiveSignal.aborted || !mountedRef.current || seq !== scanSeqRef.current) return;
       setScanState({ status: 'ready', data });
+      recordPcCheckResult('cleaner', { junk: data });
       // Auto-select safe, non-zero, non-blocked targets
       const defaults = new Set<string>();
       for (const t of data.targets) {
@@ -207,6 +210,7 @@ export function CleanerView({
     const seq = ++storageAnalyzeSeqRef.current;
     setStorageAnalyzingPath(targetPath);
     setStorageAnalyzeError(null);
+    setStorageFailedPath(null);
     setExplorerBanner(null);
     try {
       const res = await apiGet<StorageAnalysisResult>(
@@ -218,10 +222,12 @@ export function CleanerView({
       }
       setStorageAnalysis(res);
       setStorageAnalyzeError(null);
+      setStorageFailedPath(null);
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== storageAnalyzeSeqRef.current) {
         return;
       }
+      setStorageFailedPath(targetPath);
       setStorageAnalyzeError(
         err instanceof Error ? err.message : `Failed to inspect ${targetPath}.`
       );
@@ -1139,10 +1145,10 @@ export function CleanerView({
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"
             >
               <span>{storageAnalyzeError}</span>
-              {storageAnalysis?.rootPath && (
+              {(storageFailedPath || storageAnalysis?.rootPath) && (
                 <button
                   type="button"
-                  onClick={() => void runStorageAnalyze(storageAnalysis.rootPath)}
+                  onClick={() => void runStorageAnalyze(storageFailedPath || storageAnalysis!.rootPath)}
                   className="rounded-lg border border-coral-accent/40 bg-card px-3 py-1 text-xs font-semibold text-ink hover:bg-elevated"
                 >
                   Retry

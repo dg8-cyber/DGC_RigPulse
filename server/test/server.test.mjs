@@ -4419,6 +4419,27 @@ describe('DGC_RigPulse only claims what it has checked', () => {
     assert.match(reportLine({ ...updateWaiting, rebootPending: false }), /No$/);
   });
 
+  it('does not spawn child processes when AbortSignal is already aborted', async () => {
+    const { runExe, runPowerShell } = await import('../lib/ps.mjs');
+    const ac = new AbortController();
+    ac.abort();
+    const exeRes = await runExe(process.execPath, ['-e', 'console.log("RAN")'], {
+      signal: ac.signal,
+      timeoutMs: 5000,
+    });
+    assert.equal(exeRes.ok, false);
+    assert.equal(exeRes.stopped, true);
+    assert.equal(exeRes.stdout, '');
+
+    const psRes = await runPowerShell('Write-Output "RAN"', {
+      signal: ac.signal,
+      timeoutMs: 5000,
+    });
+    assert.equal(psRes.ok, false);
+    assert.equal(psRes.stopped, true);
+    assert.equal(psRes.stdout, '');
+  });
+
   it('uses no undefined names in any server or script file', async () => {
     const { default: ts } = await import('typescript');
     const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

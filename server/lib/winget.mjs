@@ -23,7 +23,9 @@ async function findProtectedWinget() {
     `,
     { timeoutMs: 15000 }
   );
-  if (!res.ok || !res.data) return { installed: true, exe: null };
+  if (!res.ok || !res.data) {
+    return { installed: true, exe: null, lookupError: res.error || null };
+  }
 
   const { appsFolder, installed, folder, libraryFolders } = res.data;
   const isProtected = (f) => path.win32.dirname(f).toLowerCase() === appsFolder.toLowerCase();
@@ -44,6 +46,9 @@ export async function runWinget(args, options) {
   const winget = await findProtectedWinget();
   if (!winget.installed) {
     return { ok: false, stdout: '', stderr: 'winget is not installed.', exitCode: 1, code: 'ENOENT' };
+  }
+  if (winget.lookupError) {
+    return { ok: false, notStarted: true, stdout: '', stderr: winget.lookupError, exitCode: 1 };
   }
   const res = winget.exe ? await runExe(winget.exe, args, { ...options, env: winget.env }) : null;
   const started = res && !res.code && Number(res.exitCode) >>> 0 !== DLL_NOT_FOUND;

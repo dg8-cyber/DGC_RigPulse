@@ -58,7 +58,7 @@ export const Sidebar = memo(function Sidebar({
   hostname,
   updater,
 }: SidebarProps) {
-  const findings = findWhatNeedsALook(usePcChecks(), useDisks());
+  const findings = findWhatNeedsALook(usePcChecks(), useDisks(), Boolean(isAdmin));
 
   return (
     <aside className="sticky top-0 flex h-screen w-[236px] shrink-0 flex-col overflow-y-auto border-r border-border bg-card px-4 py-5">
@@ -86,7 +86,7 @@ export const Sidebar = memo(function Sidebar({
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelect(item.id, itsFindings[0]?.tab)}
+              onClick={() => onSelect(item.id, isSelected ? undefined : itsFindings[0]?.tab)}
               aria-current={isSelected ? 'page' : undefined}
               className={cn(
                 'group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13.5px] font-medium transition-colors',

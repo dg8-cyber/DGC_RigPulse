@@ -119,13 +119,24 @@ describe('The apps on the Overview', () => {
     assert.deepEqual([...nameAndSize(own), own.kind, own.canClose], ['RigPulse', 350, 'own', false]);
   });
 
+  it('does not swallow a shell or Explorer parent into RigPulse when started from source/CLI', () => {
+    const { pc, start } = makePc();
+    const shell = start('powershell', 45, { pid: process.ppid, startTime: '2026-12-23T08:59:00Z' });
+    start('node', 80, { pid: process.pid, parentPid: shell });
+
+    const apps = listBiggestApps(pc);
+    const own = apps.find((app) => app.kind === 'own');
+    assert.equal(own?.memoryBytes, 80 * MB);
+    assert.ok(apps.some((app) => app.id === 'A script' && app.memoryBytes === 45 * MB));
+  });
+
   it('are the biggest ones only, and none when Windows gave no answer', () => {
     const { pc, start } = makePc();
     for (let i = 1; i <= 30; i += 1) start(`tool${i}`, i, { details: null });
     const apps = listBiggestApps(pc);
-    assert.equal(apps.length, 12);
+    assert.equal(apps.length, 24);
     assert.deepEqual(apps.slice(0, 2).map(nameAndSize), [['File Explorer', 120], ['tool30', 30]]);
-    assert.equal(new Set(apps.map((app) => app.id)).size, 12);
+    assert.equal(new Set(apps.map((app) => app.id)).size, 24);
     assert.deepEqual(listBiggestApps({}), []);
   });
 });

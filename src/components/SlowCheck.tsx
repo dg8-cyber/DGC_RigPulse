@@ -87,7 +87,8 @@ function Progress({ startedAt }: { startedAt: number }) {
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, []);
-  const done = Math.min(1, Math.max(0, (now - startedAt) / 1000 / SLOW_CHECK_SECONDS));
+  const elapsedSec = Math.max(0, (now - startedAt) / 1000);
+  const done = Math.min(1, elapsedSec / SLOW_CHECK_SECONDS);
   const secondsLeft = Math.ceil((1 - done) * SLOW_CHECK_SECONDS);
 
   return (
@@ -100,7 +101,9 @@ function Progress({ startedAt }: { startedAt: number }) {
             </h2>
           </div>
           <p className="mt-1 text-[13px] text-ink-secondary">
-            Keep using your PC as usual. If an app feels slow, use it right now.
+            {elapsedSec >= SLOW_CHECK_SECONDS + 8
+              ? 'Still waiting for Windows counters on a busy PC — you can cancel anytime.'
+              : 'Keep using your PC as usual. If an app feels slow, use it right now.'}
           </p>
         </div>
         <PlainButton onClick={closeSlowCheck}>Cancel</PlainButton>

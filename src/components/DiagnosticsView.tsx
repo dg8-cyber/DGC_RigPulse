@@ -23,6 +23,7 @@ import {
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate } from '../lib/format';
+import { recordPcCheckResult } from '../lib/pcChecks';
 import type {
   ActiveSocketItem,
   ActiveSocketsSnapshot,
@@ -308,13 +309,14 @@ export function DiagnosticsView({
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
       setReliability(res);
       setReliabilityError(null);
-      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
+      if (days === 7) recordPcCheckResult('diagnostics', { crashes: res });
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
       const msg =
         err instanceof Error ? err.message : 'Could not load Windows crash history.';
       setReliabilityError(msg);
-      setBanner({ kind: 'err', text: msg });
+      setBanner({ kind: 'err', text: msg, fromLoading: true });
     } finally {
       if (mountedRef.current && seq === reliabilitySeqRef.current) {
         setReliabilityLoading(false);
@@ -337,13 +339,13 @@ export function DiagnosticsView({
       if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
       setSockets(res);
       setSocketsError(null);
-      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
       const msg =
         err instanceof Error ? err.message : 'Could not load active app connections.';
       setSocketsError(msg);
-      setBanner({ kind: 'err', text: msg });
+      setBanner({ kind: 'err', text: msg, fromLoading: true });
     } finally {
       if (mountedRef.current && seq === socketsSeqRef.current) {
         setSocketsLoading(false);
@@ -474,7 +476,7 @@ export function DiagnosticsView({
       integritySynced = await loadAll(undefined, true);
     } catch (err) {
       if (!mountedRef.current) return;
-      if (!(err instanceof ApiRequestError)) {
+      if (!(err instanceof ApiRequestError) || err.status === 0) {
         // Only the connection was lost. The tool may still be running, so go by what the server says.
         localIntegrityPostActiveRef.current = false;
         integritySynced = await loadAll();

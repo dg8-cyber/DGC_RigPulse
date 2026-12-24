@@ -126,14 +126,14 @@ function Get-ProgramDetails($Programs, $ById, $Processes) {
     $file = $null
     if ($path) {
       if (-not $script:Files.ContainsKey($path)) {
-        if ($script:Files.Count -ge 200) { $script:Files.Clear() }
+        if ($script:Files.Count -ge 500) { $script:Files.Clear() }
         $script:Files[$path] = @{}
         try { $script:Files[$path].title = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileDescription } catch {}
       }
       $file = $script:Files[$path]
-      # Checking a signature reads the whole file, so only a few of them at a time
+      # Checking a signature reads the whole file, so check at most one per poll to stay well inside the 3s loop
       if (-not $file.checked -and -not $fromWindows) {
-        if ($newSignatures -lt 3) {
+        if ($newSignatures -lt 1) {
           $newSignatures += 1
           $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue
           $file.checked = $true
@@ -145,7 +145,10 @@ function Get-ProgramDetails($Programs, $ById, $Processes) {
       }
     }
     $priority = $null
-    try { $priority = [string]$process.PriorityClass } catch {}
+    try {
+      $pc = $process.PriorityClass
+      if ($null -ne $pc) { $priority = [string]$pc }
+    } catch {}
     [PSCustomObject]@{
       pid = $p.pid
       title = $file.title

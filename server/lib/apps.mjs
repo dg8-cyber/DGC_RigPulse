@@ -218,7 +218,9 @@ export function groupIntoApps(programs, serverPid) {
       .sort((a, b) => startedAt(b) - startedAt(a))[0];
   }
 
-  const launcher = byPid.get(serverPid)?.[0].parent;
+  const launcherParent = byPid.get(serverPid)?.[0]?.parent;
+  const launcher =
+    launcherParent && /^(dgc_)?rigpulse$/i.test(launcherParent.id) ? launcherParent : null;
   const isOwn = (program) => {
     if (program === launcher) return true;
     for (let p = program; p; p = p.parent) {
@@ -240,7 +242,7 @@ export function groupIntoApps(programs, serverPid) {
   return [...groups].map(([key, members]) => {
     const owners = members.map(ownerOf);
     return {
-      id: key.name ?? key,
+      id: key.name ?? (typeof key === 'object' && key.pid != null ? `${key.id}:${key.pid}` : key),
       ...(key.kind ? key : describeApp(owners[0], members)),
       file: [...new Set(owners.map((owner) => owner.name))].join(', '),
       programs: members,

@@ -22,7 +22,7 @@ const ERR_PREFIX = '@@RIGPULSE_ERR@@';
 const MAX_WORKER_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_WORKER_STDERR_CHARS = 2048;
 // How many apps the Overview lists, and how many programs of each
-const MAX_APPS = 12;
+const MAX_APPS = 24;
 const MAX_PROGRAMS_PER_APP = 12;
 // Asking Windows about every running program is the most work, so not every reading does it
 const READ_APPS_EVERY_MS = 8000;
@@ -330,7 +330,7 @@ function ensureTelemetryWorker() {
   return child;
 }
 
-function queryTelemetryWorker({ gpu = false, apps = false }, timeoutMs = 12000) {
+function queryTelemetryWorker({ gpu = false, apps = false }, timeoutMs = apps ? 20000 : 12000) {
   if (workerPending) {
     return workerPending.promise;
   }
@@ -924,7 +924,7 @@ export function listBiggestApps({ programs, programDetails, ownWindows }) {
             pid: program.pid,
             name: program.name,
             memoryBytes: program.memoryBytes,
-            priority: program.priority ?? null,
+            priority: program.priority || null,
             startTime: program.startTime ?? null,
             isMain: isMain(program),
             isProtected: isProtectedProcess(program.pid, program.name),
@@ -1063,8 +1063,10 @@ async function runSingleHeavyRefresh() {
         networkIo,
         gpu: nextGpu,
       };
-      // The first readings can't check the signature of every app yet, so the next one goes on with it
-      if (d.running) appsReadAt = d.running.hasUncheckedFiles ? -Infinity : startedAt;
+      // Pace follow-up signature checks across normal ticks instead of saturating the 3s loop back-to-back
+      if (d.running) {
+        appsReadAt = d.running.hasUncheckedFiles ? startedAt - READ_APPS_EVERY_MS + 3500 : startedAt;
+      }
     } else if (nvResult) {
       cachedHeavy.gpu = nvResult;
       cachedHeavy.gpuUpdatedAt = new Date().toISOString();

@@ -203,7 +203,11 @@ export function OptimizerView({
   const [tasksQuery, setTasksQuery] = useState('');
   const [servicesQuery, setServicesQuery] = useState('');
   const [hideUnsupported, setHideUnsupported] = useState(false);
-  const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+    fromLoading?: boolean;
+  } | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [customTitle, setCustomTitle] = useState('');
   const [customDesc, setCustomDesc] = useState('');
@@ -235,7 +239,7 @@ export function OptimizerView({
       if (controller.signal.aborted || !mountedRef.current) return;
       setTasks(res.tasks);
       setTasksLoaded(true);
-      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to load scheduled tasks.';
@@ -243,6 +247,7 @@ export function OptimizerView({
       setBanner({
         kind: 'err',
         text: msg,
+        fromLoading: true,
       });
     } finally {
       if (mountedRef.current && tasksAbortRef.current === controller) {
@@ -266,7 +271,7 @@ export function OptimizerView({
       if (controller.signal.aborted || !mountedRef.current) return;
       setServices(res.services);
       setServicesLoaded(true);
-      setBanner((prev) => (prev?.kind === 'err' ? null : prev));
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to load third-party services.';
@@ -274,6 +279,7 @@ export function OptimizerView({
       setBanner({
         kind: 'err',
         text: msg,
+        fromLoading: true,
       });
     } finally {
       if (mountedRef.current && servicesAbortRef.current === controller) {
@@ -362,9 +368,9 @@ export function OptimizerView({
         }
 
         if (errors.length > 0) {
-          setBanner({ kind: 'err', text: errors.join(' · ') });
+          setBanner({ kind: 'err', text: errors.join(' · '), fromLoading: true });
         } else {
-          setBanner((prev) => (prev?.kind === 'err' ? null : prev));
+          setBanner((prev) => (prev?.fromLoading ? null : prev));
         }
       } finally {
         if (!effectiveSignal.aborted && mountedRef.current && seq === loadSeqRef.current) {
