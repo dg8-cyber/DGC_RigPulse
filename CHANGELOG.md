@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-24
+
+### Changed
+- **Automatic App-Close & Seamless Update Handoff** (`server/lib/updater.mjs`, `server/index.mjs`, `launcher/DGC_RigPulseLauncher.cs`, `scripts/DGC_RigPulse.iss`, `src/App.tsx`, `src/lib/useTelemetry.ts`, `src/components/SafetyView.tsx`, `src/components/OverviewView.tsx`, `src/components/Sidebar.tsx`):
+  - Added an SSE `updating` handoff event before server shutdown so open RigPulse windows preserve install state, avoid false disconnect banners or infinite polling, attempt to close automatically, and show a clear tab-close fallback banner when opened in a normal browser tab.
+  - Updated the PowerShell update helper, Windows launcher (`DGC_RigPulseLauncher.cs`), and Inno Setup `PrepareToInstall` hook (`CloseApplications=force` + `/FORCECLOSEAPPLICATIONS`) to cleanly stop running RigPulse backend/worker process trees and close only RigPulse's dedicated `--app` / `app-profile` Chromium window before replacing files or restarting into a newer version.
+  - Hardened portable updates with file-lock retries (`Invoke-WithRetry`) and rollback nesting protection, detected Scoop installations (`installMode: 'scoop'`) so in-app updates do not mutate Scoop version folders in place, and blocked silent launcher restarts while an older backend is still running an active job.
+
+### Fixed
+- **Backend & Frontend Audit Hardening** (`server/lib/ps.mjs`, `server/lib/slow-check-verdict.mjs`, `server/lib/telemetry-worker.ps1`, `server/lib/optimizer.mjs`, `server/lib/diagnostics.mjs`, `server/lib/drivers.mjs`, `server/lib/background-audit.mjs`, `server/lib/security.mjs`, `server/lib/cleaner.mjs`, `server/lib/report.mjs`, `server/lib/storage-analyzer.mjs`, `src/components/SafetyView.tsx`, `src/components/CleanerView.tsx`, `src/components/DiagnosticsView.tsx`, `src/components/OptimizerView.tsx`):
+  - Fixed `execFileWithTreeTimeout` hanging when aborted during its post-timeout grace window, rejected `null`/non-wrap negative CIM counters in `slow-check-verdict.mjs`, and guarded short-interval `PerfRaw` GPU deltas in `telemetry-worker.ps1`.
+  - Bypassed stale in-flight caches in `getPowerPlans({ fresh: true })` (preventing `unlockUltimatePerformancePlan` from deleting a newly created plan) and `removeDefenderExclusion` `isUnchanged`, reset `$fi` per startup-item loop iteration, and stopped caching transient `UnknownError` Authenticode statuses.
+  - Switched `runNetworkProbe()` gateway resolution to lowest-metric `Find-NetRoute` (with `.NET NetworkInterface` fallback), exposed unreadable TCP/UDP socket states, rejected truncated `winget upgrade` output on `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`, improved `DelayedAutostart` service retry handling, preserved Recycle Bin partial-clear error details, labeled unknown firewall profiles accurately, redacted `integrity.recentRuns[].summary` in sanitized health reports, and returned HTTP `403` for unreadable protected directories in `openPathInExplorer`.
+  - Resolved `SafetyView` `auditSeqRef` loading lock after `Undo All`, React 19 `<StrictMode>` unmount-abort stuck-loading guards in `CleanerView` and `DiagnosticsView`, and cold-start `hasBattery` preset overwrite races in `OptimizerView`.
+
 ## [1.6.3] - 2026-12-24
 
 ### Changed
@@ -217,7 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.0...v1.6.1
