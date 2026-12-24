@@ -193,11 +193,11 @@ export async function getDriverInventory() {
       String(d.provider || '').toLowerCase() === 'microsoft' &&
       (date === '2006-06-21' || String(d.version || '').startsWith('10.0.'));
 
-    // GPU drivers age after 1 year; stable NIC/Audio drivers after 2 years; OS inbox drivers never false-flag
+    // GPU drivers age after half a year; stable NIC/Audio drivers after 2 years; OS inbox drivers never false-flag
     const isAging =
       !isMicrosoftInbox &&
       ageDays !== null &&
-      ((upperClass === 'DISPLAY' && ageDays > 365) ||
+      ((upperClass === 'DISPLAY' && ageDays > 180) ||
         ((upperClass === 'NET' || upperClass === 'MEDIA') && ageDays > 730));
 
     let health = 'healthy';

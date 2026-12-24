@@ -47,6 +47,11 @@ function formatDeviceClass(deviceClass: string): string {
   return DEVICE_CLASS_LABELS[deviceClass.toUpperCase()] ?? deviceClass;
 }
 
+/** "9mo+" in the first year, then "1y+". */
+function formatDriverAge(days: number): string {
+  return days < 365 ? `${Math.floor(days / 30)}mo+` : `${Math.floor(days / 365)}y+`;
+}
+
 function getWingetRowKey(pkg: WingetUpgradeItem, idx: number): string {
   return `${pkg.id}::${pkg.currentVersion}::${idx}`;
 }
@@ -731,7 +736,7 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                             </span>
                           ) : d.health === 'aging' ? (
                             <span className="rounded-md border border-amber-accent/40 bg-amber-accent/12 px-2 py-0.5 text-[10.5px] font-semibold text-amber-strong dark:text-amber-accent">
-                              Aging ({Math.floor((d.ageDays ?? 0) / 365)}y+)
+                              Aging ({formatDriverAge(d.ageDays ?? 0)})
                             </span>
                           ) : d.isMicrosoftInbox ? (
                             <span className="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-semibold text-ink-secondary">

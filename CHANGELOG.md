@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Old Graphics Drivers Are Flagged Sooner** (`server/lib/drivers.mjs`, `DriversView`): **Installed Drivers** marked a graphics driver as **Aging** only after a year, although new ones come out all the time. It now does so after about six months (180 days). In the first year, the label shows the age in months.
+
 ### Fixed
 - **Driver Dates No Longer Swap Day and Month** (`server/lib/drivers.mjs`): On PCs that write the day first, such as British ones, **Installed Drivers** showed many wrong dates. A graphics driver from 9 March 2026 was listed as 3 September 2026, so it looked newer than it was. On PCs west of Greenwich, every date was a day early. Windows makes these mistakes when it converts a driver's date. RigPulse now reads the exact date that Windows keeps in the registry.
 

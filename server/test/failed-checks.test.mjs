@@ -279,6 +279,19 @@ describe('A failed check is never shown as good news', () => {
     });
   });
 
+  it('Drivers flags graphics drivers after 180 days, and network and sound drivers after two years', async () => {
+    const healthAfter = async (days, deviceClass) => {
+      const file = { infName: 'oem1.inf', version: '1.0' };
+      const date = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+      win.answer = { drivers: [{ deviceName: 'Device', deviceClass, isSigned: true, ...file }], dates: [{ ...file, date }], problems: [] };
+      return (await getDriverInventory()).drivers[0].health;
+    };
+    for (const [deviceClass, days] of [['DISPLAY', 180], ['NET', 730], ['MEDIA', 730]]) {
+      assert.equal(await healthAfter(days, deviceClass), 'healthy');
+      assert.equal(await healthAfter(days + 1, deviceClass), 'aging');
+    }
+  });
+
   it('Network Adapters tells "none" from a list that Windows did not give', async () => {
     const check = async (network) => {
       win.answer = { network, tcp: null, dnsCacheCount: null };
