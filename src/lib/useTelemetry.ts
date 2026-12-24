@@ -34,6 +34,7 @@ export interface TelemetryStoreState {
 
 export interface UseTelemetryResult extends TelemetryStoreState {
   refreshSnapshot: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  retryStream: () => Promise<{ ok: true } | { ok: false; error: string }>;
   resetSessionPeaks: () => void;
 }
 
@@ -329,13 +330,30 @@ export async function refreshTelemetrySnapshot(): Promise<
   }
 }
 
+export async function retryTelemetryStream(): Promise<
+  { ok: true } | { ok: false; error: string }
+> {
+  if (refCount > 0) {
+    connectGeneration += 1;
+    reconnectAttempt = 0;
+    clearRetryTimer();
+    abortActiveProbe();
+    activeSource?.close();
+    activeSource = null;
+    void openStream(connectGeneration);
+  }
+  return refreshTelemetrySnapshot();
+}
+
 export function useTelemetry(): UseTelemetryResult {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const refreshSnapshot = useCallback(() => refreshTelemetrySnapshot(), []);
+  const retryStream = useCallback(() => retryTelemetryStream(), []);
   const resetSessionPeaks = useCallback(() => resetTelemetrySessionPeaks(), []);
   return {
     ...snapshot,
     refreshSnapshot,
+    retryStream,
     resetSessionPeaks,
   };
 }

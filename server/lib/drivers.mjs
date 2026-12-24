@@ -108,14 +108,19 @@ export async function getDriverInventory() {
     $dates = @(Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class' -ErrorAction SilentlyContinue |
       Get-ChildItem -ErrorAction SilentlyContinue |
       ForEach-Object {
-        $fileTime = $_.GetValue('DriverDateData')
-        if ($fileTime -is [byte[]] -and $fileTime.Length -eq 8) {
-          [PSCustomObject]@{
-            infName = $_.GetValue('InfPath')
-            version = $_.GetValue('DriverVersion')
-            date = [DateTime]::FromFileTimeUtc([BitConverter]::ToInt64($fileTime, 0)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        try {
+          $fileTime = $_.GetValue('DriverDateData')
+          if ($fileTime -is [byte[]] -and $fileTime.Length -eq 8) {
+            $ticks = [BitConverter]::ToInt64($fileTime, 0)
+            if ($ticks -gt 0) {
+              [PSCustomObject]@{
+                infName = $_.GetValue('InfPath')
+                version = $_.GetValue('DriverVersion')
+                date = [DateTime]::FromFileTimeUtc($ticks).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+              }
+            }
           }
-        }
+        } catch {}
       })
 
     $problems = $null
@@ -784,8 +789,7 @@ export async function scanWingetUpgrades() {
     !res.ok &&
     (res.code === 'ENOENT' ||
       errText.includes('spawn winget enoent') ||
-      errText.includes('is not recognized as an internal or external command') ||
-      errText.includes('the system cannot find the file specified'))
+      errText.includes('is not recognized as an internal or external command'))
   ) {
     if (scopeArgs.length > 0) {
       return {

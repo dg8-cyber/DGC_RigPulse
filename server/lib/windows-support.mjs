@@ -77,7 +77,7 @@ function examine({ build, revision, edition, release, extended, lastFixesAt }, n
     version,
     support: enrolled === undefined ? `Support for ${version}` : `${enrolled ? 'Extended support' : 'Support'} for Windows 10`,
     enrolled,
-    canEnroll: enrolled === false && now < Date.parse(EXTENDED_LAST_DAYS[group]),
+    canEnroll: build === EXTENDED_BUILD && enrolled === false && now < Date.parse(EXTENDED_LAST_DAYS[group]),
     lastDay,
     // The last day still counts
     daysLeft: lastDay ? (Date.parse(lastDay) + DAY_MS - now) / DAY_MS : Infinity,

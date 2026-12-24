@@ -156,10 +156,37 @@ export function redactProblemDevice({ deviceName, deviceId, errorCode, status, m
   };
 }
 
+// Standard Windows binaries that are safe to keep readable as high-risk Defender exclusion signals.
+const KNOWN_SYSTEM_PROCESSES = new Set([
+  'bitsadmin.exe',
+  'certutil.exe',
+  'cmd.exe',
+  'conhost.exe',
+  'cscript.exe',
+  'explorer.exe',
+  'msiexec.exe',
+  'mshta.exe',
+  'powershell.exe',
+  'pwsh.exe',
+  'regsvr32.exe',
+  'rundll32.exe',
+  'schtasks.exe',
+  'svchost.exe',
+  'wmic.exe',
+  'wscript.exe',
+]);
+
 export function redactExclusionValue(type, value, hostname) {
   if (type === 'ip') return '[REDACTED-IP]';
   const isPath = type === 'path' || /[\\/]/.test(value);
-  return redactText(isPath ? redactPath(value) : value, hostname);
+  if (isPath) return redactText(redactPath(value), hostname);
+  if (type === 'process') {
+    const trimmed = String(value || '').trim();
+    if (KNOWN_SYSTEM_PROCESSES.has(trimmed.toLowerCase())) return trimmed;
+    const ext = /\.[a-z0-9]{1,8}$/i.exec(trimmed)?.[0] ?? '';
+    return `<FILE>${ext}`;
+  }
+  return redactText(value, hostname);
 }
 
 // History entries that RigPulse words itself. The others quote names of files, tasks, apps, or rules.

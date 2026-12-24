@@ -130,7 +130,9 @@ export function HardwareView() {
       );
       if (signal.aborted || !mountedRef.current) return;
       setState({ status: 'ready', data: res.hardware });
-      recordPcCheckResult('hardware', { hardware: res.hardware });
+      if (!res.hardware.error || res.hardware.storage.length > 0) {
+        recordPcCheckResult('hardware', { hardware: res.hardware });
+      }
     } catch (err) {
       if (signal.aborted || !mountedRef.current) return;
       setState({

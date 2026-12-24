@@ -144,7 +144,15 @@ namespace DGC_RigPulseLauncher
                         //    unless it is busy: stopping it would cut off a repair or an install
                         if (health != null && health.IsRigPulse && health.Pid > 0)
                         {
-                            DateTime newestAssetUtc = GetNewestAssetWriteTimeUtc(rootDir);
+                            bool isPackagedBuild =
+                                File.Exists(Path.Combine(rootDir, "portable.txt")) ||
+                                File.Exists(Path.Combine(rootDir, "runtime", "node.exe"));
+                            DateTime newestAssetUtc = isPackagedBuild ? DateTime.MinValue : GetNewestAssetWriteTimeUtc(rootDir);
+                            if (newestAssetUtc > DateTime.UtcNow.AddMinutes(2))
+                            {
+                                // Timezone-naive ZIP timestamps can appear hours ahead of UTC on UTC- PCs; never kill a healthy server on future mtimes
+                                newestAssetUtc = DateTime.MinValue;
+                            }
                             bool versionMismatch =
                                 !string.IsNullOrEmpty(expectedVersion) &&
                                 !string.IsNullOrEmpty(health.Version) &&
@@ -1132,9 +1140,9 @@ namespace DGC_RigPulseLauncher
             }
         }
 
-        private static void ApplyAdminOnlyDirectoryAcl(string dirPath)
+        private static void ApplyAdminOnlyDirectoryAcl(string dirPath, bool requireAdminOwner = true)
         {
-            VerifyHandleSecurity(dirPath, true, true, false, true, false);
+            VerifyHandleSecurity(dirPath, true, requireAdminOwner, false, true, false);
         }
 
         private static bool IsReparsePoint(string path)
@@ -1220,7 +1228,8 @@ namespace DGC_RigPulseLauncher
             string parentDir = Path.GetDirectoryName(dirPath);
             if (!string.IsNullOrEmpty(parentDir))
             {
-                if (Directory.Exists(parentDir))
+                bool parentExisted = Directory.Exists(parentDir);
+                if (parentExisted)
                 {
                     if (IsReparsePoint(parentDir))
                     {
@@ -1234,11 +1243,12 @@ namespace DGC_RigPulseLauncher
                 AssertNoReparsePointInChain(parentDir);
                 if (adminOnly)
                 {
-                    ApplyAdminOnlyDirectoryAcl(parentDir);
+                    ApplyAdminOnlyDirectoryAcl(parentDir, parentExisted);
                     AssertNoReparsePointInChain(parentDir);
                 }
             }
-            if (Directory.Exists(dirPath))
+            bool dirExisted = Directory.Exists(dirPath);
+            if (dirExisted)
             {
                 if (IsReparsePoint(dirPath))
                 {
@@ -1253,14 +1263,14 @@ namespace DGC_RigPulseLauncher
 
             if (adminOnly)
             {
-                ApplyAdminOnlyDirectoryAcl(dirPath);
+                ApplyAdminOnlyDirectoryAcl(dirPath, dirExisted);
                 AssertNoReparsePointInChain(dirPath);
             }
         }
 
-        private static void ApplyAdminOnlyFileAcl(string filePath)
+        private static void ApplyAdminOnlyFileAcl(string filePath, bool requireAdminOwner = true)
         {
-            VerifyHandleSecurity(filePath, false, true, false, true, true);
+            VerifyHandleSecurity(filePath, false, requireAdminOwner, false, true, true);
         }
 
         private static string EscapeJsonString(string value)
@@ -1325,7 +1335,7 @@ namespace DGC_RigPulseLauncher
                 }
                 if (adminOnly)
                 {
-                    ApplyAdminOnlyFileAcl(tmpPath);
+                    ApplyAdminOnlyFileAcl(tmpPath, false);
                 }
                 if (File.Exists(filePath))
                 {

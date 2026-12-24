@@ -107,9 +107,14 @@ function measure({ load, windows, serverPid }) {
     windowsDrive: windows.windowsDrive,
     powerPlan: windows.powerPlan,
     restart: windows.restart,
-    // Also a 32-bit counter
+    // Both pagesRead and PercentProcessorPerformance_Base are 32-bit counters that wrap every few hours.
     pagesPerSecond: orNull((((grownBy('pagesRead') + 2 ** 32) % 2 ** 32) * 1000) / milliseconds),
-    speedPct: orNull(grownBy('speed') / grownBy('speedBase')),
+    speedPct: (() => {
+      const speedDelta = grownBy('speed');
+      const speedBaseRaw = grownBy('speedBase');
+      const speedBaseDelta = Number.isFinite(speedBaseRaw) ? (speedBaseRaw + 2 ** 32) % 2 ** 32 : NaN;
+      return speedDelta >= 0 && speedBaseDelta > 0 ? orNull(speedDelta / speedBaseDelta) : null;
+    })(),
     deviceTimePct: orNull(grownBy('deviceTime') / 100 / milliseconds),
   };
 }
@@ -146,7 +151,14 @@ function endTask(app, program) {
  * them, with those it started, is behind at least 80% of what the app used.
  */
 function endTaskOfApp(app, use) {
-  const isUnder = (program, root) => program === root || (program.parent && isUnder(program.parent, root));
+  const isUnder = (program, root) => {
+    const seen = new Set();
+    for (let p = program; p && !seen.has(p); p = p.parent) {
+      if (p === root) return true;
+      seen.add(p);
+    }
+    return false;
+  };
   const root = findMainPrograms(app).find(
     (p) => sum(app.programs.filter((program) => isUnder(program, p)), use) >= 0.8 * app[use]
   );
@@ -325,7 +337,7 @@ function checkProcessor({ load, apps }) {
 }
 
 function checkProcessorSpeed({ load, speedPct }) {
-  if (!speedPct || speedPct >= 70 || load.busyPct < 60) return [];
+  if (!speedPct || speedPct <= 0 || speedPct >= 70 || load.busyPct < 60) return [];
   return [
     {
       area: 'processor',

@@ -442,14 +442,16 @@ export function createRigPulseServer(options = {}) {
       const flushed = client.write(frame);
       if (!flushed) {
         const postWriteBuffered = client.writableLength + (client.socket?.writableLength || 0);
-        if (postWriteBuffered > MAX_SSE_BUFFERED_BYTES || backpressuredClients.has(client)) {
+        if (postWriteBuffered > MAX_SSE_BUFFERED_BYTES) {
           disconnectSseClient(client);
           return;
         }
-        backpressuredClients.add(client);
-        client.once('drain', () => {
-          backpressuredClients.delete(client);
-        });
+        if (!backpressuredClients.has(client)) {
+          backpressuredClients.add(client);
+          client.once('drain', () => {
+            backpressuredClients.delete(client);
+          });
+        }
       } else {
         backpressuredClients.delete(client);
       }
@@ -1065,7 +1067,7 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'GET' && pathname === '/api/drivers/winget') {
           const result = await scanWingetUpgrades();
-          return sendJson(res, result.ok ? 200 : 500, result);
+          return sendJson(res, result.ok ? 200 : result.status || 500, result);
         }
 
         if (method === 'POST' && pathname === '/api/drivers/winget/upgrade') {

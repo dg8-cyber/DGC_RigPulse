@@ -75,9 +75,13 @@ const CHECKS: PcCheck[] = [
   {
     name: 'drive health',
     section: 'hardware',
-    ask: async (signal) => ({
-      hardware: (await apiGet<{ hardware: HardwareInventory }>('/api/hardware', signal)).hardware,
-    }),
+    ask: async (signal) => {
+      const { hardware } = await apiGet<{ hardware: HardwareInventory }>('/api/hardware', signal);
+      if (hardware.error && hardware.storage.length === 0) {
+        throw new Error(hardware.error);
+      }
+      return { hardware };
+    },
   },
 ];
 export const PC_CHECK_COUNT = CHECKS.length;
@@ -90,6 +94,7 @@ export interface PcChecksState {
 }
 
 let state: PcChecksState = { answers: {}, runs: {}, running: false };
+const checkVersions: Record<string, number> = {};
 const waiting = new Set<PcCheck>();
 const listeners = new Set<() => void>();
 
@@ -102,6 +107,7 @@ function update(next: Partial<PcChecksState>) {
 export function recordPcCheckResult(section: NavSection, partial: Partial<Answers>): void {
   const check = CHECKS.find((c) => c.section === section);
   if (!check) return;
+  checkVersions[check.name] = (checkVersions[check.name] ?? 0) + 1;
   update({
     answers: { ...state.answers, ...partial },
     runs: { ...state.runs, [check.name]: { at: Date.now(), ok: true } },
@@ -128,6 +134,8 @@ export async function checkPc(
   try {
     for (const check of waiting) {
       waiting.delete(check);
+      const version = (checkVersions[check.name] ?? 0) + 1;
+      checkVersions[check.name] = version;
       let answer: Answers | null = null;
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
@@ -138,6 +146,7 @@ export async function checkPc(
       } finally {
         window.clearTimeout(timer);
       }
+      if (checkVersions[check.name] !== version) continue;
       update({
         answers: { ...state.answers, ...answer },
         runs: { ...state.runs, [check.name]: { at: Date.now(), ok: answer !== null } },
@@ -356,8 +365,14 @@ export function listWhatIsUnknown({ answers, runs }: PcChecksState, disks: DiskI
   );
   // The free space comes with the live readings, long before the last check is done
   const isDone = CHECKS.every(({ name }) => runs[name]);
+  const failedChecks = CHECKS.filter(({ name }) => runs[name]?.ok === false).map(({ name }) => name);
+  const driveHealthMissing =
+    Boolean(answers.hardware?.error) &&
+    (answers.hardware?.storage?.length ?? 0) === 0 &&
+    !failedChecks.includes('drive health');
   return [
-    ...CHECKS.filter(({ name }) => runs[name]?.ok === false).map(({ name }) => name),
+    ...failedChecks,
+    ...(driveHealthMissing ? ['drive health'] : []),
     ...unknownProtections.map((check) => nameProtection(check).toLowerCase()),
     ...(answers.crashes?.unreadable.includes('bsod-power') ? ['blue screens'] : []),
     ...(answers.drivers?.summary.errors === null ? ['devices'] : []),

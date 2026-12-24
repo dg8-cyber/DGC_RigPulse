@@ -101,7 +101,8 @@ export function parseX500Subject(subject) {
   if (inQuotes) return null;
   segments.push(cur);
 
-  const attrs = new Map();
+  const cnValues = new Set();
+  const orgValues = new Set();
   for (const seg of segments) {
     const eqIdx = seg.indexOf('=');
     if (eqIdx <= 0) continue;
@@ -127,13 +128,19 @@ export function parseX500Subject(subject) {
     } else {
       val = rawVal.replace(/\\(.)/g, '$1').trim();
     }
-    if (!attrs.has(key)) {
-      attrs.set(key, val);
+    if (!val) continue;
+    if (key === 'CN' || key === 'OID.2.5.4.3') {
+      cnValues.add(val);
+    } else if (key === 'O' || key === 'OID.2.5.4.10') {
+      orgValues.add(val);
     }
   }
 
-  const cn = attrs.get('CN') || attrs.get('OID.2.5.4.3') || null;
-  const org = attrs.get('O') || attrs.get('OID.2.5.4.10') || null;
+  // Reject ambiguous subjects with conflicting CN or Organization RDNs
+  if (cnValues.size > 1 || orgValues.size > 1) return null;
+
+  const cn = cnValues.size === 1 ? Array.from(cnValues)[0] : null;
+  const org = orgValues.size === 1 ? Array.from(orgValues)[0] : null;
   if (!cn && !org) return null;
   return {
     raw: subject.trim(),
@@ -783,7 +790,7 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
     const checkedAt = new Date().toISOString();
 
     if (res.status === 404) {
-      await updateUpdaterSettings({ lastCheckedAt: checkedAt });
+      await updateUpdaterSettings({ lastCheckedAt: checkedAt }).catch(() => {});
       const freshSettings = await readUpdaterSettings();
       const result = {
         ok: true,
@@ -871,7 +878,7 @@ async function performUpdateCheck({ force = false, fetchImpl = fetch } = {}) {
     }
     const updateAvailable = state === 'update-available';
 
-    await updateUpdaterSettings({ lastCheckedAt: checkedAt });
+    await updateUpdaterSettings({ lastCheckedAt: checkedAt }).catch(() => {});
     const freshSettings = await readUpdaterSettings();
 
     let releaseUrl = `https://github.com/${repo}/releases`;
@@ -1231,6 +1238,8 @@ function Test-TrustedSubjectName([string]$subject, [string[]]$trusted) {
   }
   if ($inQuotes) { return $false }
   $segments.Add($sb.ToString())
+  $cnValues = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::Ordinal)
+  $orgValues = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::Ordinal)
   foreach ($seg in $segments) {
     $eqIdx = $seg.IndexOf('=')
     if ($eqIdx -le 0) { continue }
@@ -1239,10 +1248,29 @@ function Test-TrustedSubjectName([string]$subject, [string[]]$trusted) {
     $rawVal = $seg.Substring($eqIdx + 1).Trim()
     $val = $rawVal
     if ($rawVal.Length -ge 2 -and $rawVal.StartsWith('"') -and $rawVal.EndsWith('"')) {
-      $val = $rawVal.Substring(1, $rawVal.Length - 2).Replace('""', '"').Trim()
+      $inner = $rawVal.Substring(1, $rawVal.Length - 2)
+      $uv = New-Object System.Text.StringBuilder
+      for ($j = 0; $j -lt $inner.Length; $j++) {
+        $vc = $inner[$j]
+        if ($vc -eq '\\' -and ($j + 1) -lt $inner.Length) {
+          [void]$uv.Append($inner[$j + 1]); $j++
+        } elseif ($vc -eq '"' -and ($j + 1) -lt $inner.Length -and $inner[$j + 1] -eq '"') {
+          [void]$uv.Append('"'); $j++
+        } else {
+          [void]$uv.Append($vc)
+        }
+      }
+      $val = $uv.ToString().Trim()
+    } else {
+      $val = [System.Text.RegularExpressions.Regex]::Replace($rawVal, '\\\\(.)', '$1').Trim()
     }
-    if ($trusted -ccontains $val) { return $true }
+    if ([string]::IsNullOrEmpty($val)) { continue }
+    if ($key -eq 'CN' -or $key -eq 'OID.2.5.4.3') { [void]$cnValues.Add($val) }
+    else { [void]$orgValues.Add($val) }
   }
+  if ($cnValues.Count -gt 1 -or $orgValues.Count -gt 1) { return $false }
+  foreach ($v in $orgValues) { if ($trusted -ccontains $v) { return $true } }
+  foreach ($v in $cnValues) { if ($trusted -ccontains $v) { return $true } }
   return $false
 }
 function Assert-BinaryAuthenticode([string]$filePath, [bool]$mustBeSigned, [string]$pinnedThumbprint, [string[]]$trustedNames) {

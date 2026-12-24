@@ -806,7 +806,10 @@ async function resolveVerifiedBaseReal(baseEntry) {
 }
 
 export async function scanCleanerTargets() {
-  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
+  const [personalBlocked, isAdmin] = await Promise.all([
+    getPersonalFeaturesBlock().then(Boolean),
+    checkIsAdmin(),
+  ]);
   const results = await Promise.all(
     CLEANER_TARGETS.filter((t) => !personalBlocked || !isPersonalTarget(t)).map(async (target) => {
       const { browserSpec, minAgeMs = 0, ...publicTarget } = target;
@@ -845,7 +848,7 @@ export async function scanCleanerTargets() {
         if (st.truncated) anyTruncated = true;
       }
 
-      const canBeCleaned = totalBytes > 0 && (!target.requiresAdmin || (await checkIsAdmin()));
+      const canBeCleaned = totalBytes > 0 && (!target.requiresAdmin || isAdmin);
 
       return {
         ...publicTarget,
@@ -859,7 +862,10 @@ export async function scanCleanerTargets() {
     })
   );
 
-  const totalReclaimableBytes = results.reduce((sum, r) => sum + (r.blockedReason ? 0 : r.bytes), 0);
+  const totalReclaimableBytes = results.reduce(
+    (sum, r) => sum + (r.blockedReason || (r.requiresAdmin && !isAdmin) ? 0 : r.bytes),
+    0
+  );
   return {
     scannedAt: new Date().toISOString(),
     totalReclaimableBytes,

@@ -16,7 +16,7 @@ interface OverviewViewProps {
 }
 
 export function OverviewView({ profile, onNavigate, appConnectionError = null }: OverviewViewProps) {
-  const { connectionError, refreshing, refreshSnapshot } = useTelemetry();
+  const { connectionError, refreshing, retryStream } = useTelemetry();
 
   return (
     <div className="flex flex-col gap-4">
@@ -29,7 +29,7 @@ export function OverviewView({ profile, onNavigate, appConnectionError = null }:
           <button
             type="button"
             disabled={refreshing}
-            onClick={() => void refreshSnapshot()}
+            onClick={() => void retryStream()}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-coral-accent/30 bg-card px-3 py-1 text-xs font-semibold text-coral-accent transition-colors hover:bg-coral-accent/10 disabled:opacity-50"
           >
             <RefreshCw size={12} className={cn(refreshing && 'animate-spin')} />

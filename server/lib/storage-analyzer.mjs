@@ -334,6 +334,8 @@ export async function getStorageOverview() {
   return {
     ok: true,
     scannedAt: new Date().toISOString(),
+    drivesReadable: Boolean(driveRes.ok),
+    ...(driveRes.ok ? {} : { drivesError: driveRes.error || 'Could not inspect local drives.' }),
     drives,
     shortcuts,
     systemHogs,
@@ -571,6 +573,7 @@ export async function analyzeStoragePath(
               bucket.queue.push({ dir: fullPath, depth: depth + 1 });
             } else {
               bucket.truncated = true;
+              truncatedReason = truncatedReason || 'depth-limit';
             }
           } else if (entry.isFile()) {
             scannedEntries += 1;
@@ -659,6 +662,7 @@ export async function analyzeStoragePath(
     .sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
     .slice(0, maxChildren);
 
+  const anyBucketTruncated = buckets.some((b) => b.truncated);
   const durationMs = Math.round(performance.now() - t0);
   const driveRoot = path.parse(rootPath).root || rootPath;
 
@@ -674,7 +678,7 @@ export async function analyzeStoragePath(
     scannedFiles,
     scannedDirs,
     skippedDirs,
-    truncated: Boolean(truncatedReason) || combinedChildren.some((c) => c.truncated),
+    truncated: Boolean(truncatedReason) || anyBucketTruncated,
     truncatedReason,
     children: combinedChildren,
     largestFiles,
@@ -692,19 +696,36 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
   }
 
   const resolved = validated.path;
-  let stat;
+  let stat = null;
+  let isLockedSystemFile = false;
   try {
     stat = await fs.lstat(resolved);
-  } catch {
-    return { ok: false, status: 404, error: `Path does not exist: ${resolved}` };
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+      const parentDir = path.dirname(resolved);
+      const targetName = path.basename(resolved).toLowerCase();
+      try {
+        const entries = await fs.readdir(parentDir, { withFileTypes: true });
+        const match = entries.find((e) => e.name.toLowerCase() === targetName);
+        if (match && !match.isSymbolicLink() && !match.isDirectory()) {
+          isLockedSystemFile = true;
+        }
+      } catch {
+        // parent unreadable
+      }
+    }
+    if (!isLockedSystemFile) {
+      return { ok: false, status: 404, error: `Path does not exist: ${resolved}` };
+    }
   }
 
-  if (stat.isSymbolicLink()) {
+  if (stat?.isSymbolicLink()) {
     return { ok: false, status: 400, error: 'Opening symbolic links directly is not permitted.' };
   }
 
   try {
-    const real = await realpathNative(resolved);
+    const pathToVerify = isLockedSystemFile ? path.dirname(resolved) : resolved;
+    const real = await realpathNative(pathToVerify);
     if (process.platform === 'win32' && !/^[a-zA-Z]:\\/.test(real)) {
       return { ok: false, status: 400, error: 'Target path resolves outside local drives.' };
     }
@@ -712,7 +733,7 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
     return { ok: false, status: 400, error: 'Could not verify target path on disk.' };
   }
 
-  const args = selectFile && stat.isFile() ? ['/select,', resolved] : [resolved];
+  const args = selectFile && (isLockedSystemFile || stat.isFile()) ? ['/select,', resolved] : [resolved];
 
   return await new Promise((resolve) => {
     try {

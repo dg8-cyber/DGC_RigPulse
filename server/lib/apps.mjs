@@ -223,15 +223,27 @@ export function groupIntoApps(programs, serverPid) {
     launcherParent && /^(dgc_)?rigpulse$/i.test(launcherParent.id) ? launcherParent : null;
   const isOwn = (program) => {
     if (program === launcher) return true;
-    for (let p = program; p; p = p.parent) {
+    const seen = new Set();
+    for (let p = program; p && !seen.has(p); p = p.parent) {
+      seen.add(p);
       if (p.pid === serverPid || p.ownWindow) return true;
     }
     return false;
   };
-  const ownerOf = (program) =>
-    HELPERS.has(program.id) && program.parent && !STARTERS.has(program.parent.id)
-      ? ownerOf(program.parent)
-      : program;
+  const ownerOf = (program) => {
+    const seen = new Set();
+    let cur = program;
+    while (
+      HELPERS.has(cur.id) &&
+      cur.parent &&
+      !STARTERS.has(cur.parent.id) &&
+      !seen.has(cur.parent)
+    ) {
+      seen.add(cur);
+      cur = cur.parent;
+    }
+    return cur;
+  };
 
   // An app that is known by name stands for all of its programs, and any other app is one file name
   const groups = Map.groupBy(programs, (program) => {
@@ -252,5 +264,7 @@ export function groupIntoApps(programs, serverPid) {
 
 /** The programs of an app that no other one of it has started. When they end, the rest of the app does too. */
 export function findMainPrograms(app) {
-  return app.programs.filter((program) => !app.programs.includes(program.parent));
+  const mains = app.programs.filter((program) => !app.programs.includes(program.parent));
+  // If every member sits inside a parent-PID cycle, treat the group as its own roots instead of returning empty
+  return mains.length > 0 ? mains : app.programs;
 }

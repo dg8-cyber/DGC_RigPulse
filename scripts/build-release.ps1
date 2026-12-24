@@ -150,9 +150,13 @@ try {
   $NodeArch = $NodeParts[0]
   $NodeVerStr = if ($NodeParts.Count -ge 2) { $NodeParts[1] } else { '' }
   $NodeMajor = 0
-  if ($NodeVerStr -match '^(\d+)\.') { $NodeMajor = [int]$Matches[1] }
-  if ($NodeArch -ne 'x64' -or $NodeMajor -lt 22) {
-    throw "Bundled node.exe must be x64 Node.js >= 22 (found arch='$NodeArch', version='$NodeVerStr' at $NodeExe)."
+  $NodeMinor = 0
+  if ($NodeVerStr -match '^(\d+)\.(\d+)\.') {
+    $NodeMajor = [int]$Matches[1]
+    $NodeMinor = [int]$Matches[2]
+  }
+  if ($NodeArch -ne 'x64' -or $NodeMajor -lt 22 -or ($NodeMajor -eq 22 -and $NodeMinor -lt 15)) {
+    throw "Bundled node.exe must be x64 Node.js >= 22.15 (found arch='$NodeArch', version='$NodeVerStr' at $NodeExe)."
   }
 
   Write-Output "[3/5] Staging self-contained app payload (bundling $NodeExe)..."

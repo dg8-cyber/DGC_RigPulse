@@ -350,8 +350,8 @@ export function cleanIntegrityOutput(rawText) {
       .filter(Boolean);
     const line = nonEmpty.length > 0 ? nonEmpty[nonEmpty.length - 1] : '';
     if (!line) continue;
-    // Skip intermediate DISM progress bars like "[===  12.4%  ]" and partial SFC percentage ticks
-    if (/^\[[=\s]+\d+(?:\.\d+)?%[=\s]*\]$/.test(line)) continue;
+    // Skip intermediate DISM progress bars like "[===  12.4%  ]" (or locale comma "[===  12,4%  ]") and partial SFC percentage ticks
+    if (/^\[[=\s]+\d+(?:[.,]\d+)?%[=\s]*\]$/.test(line)) continue;
     if (/^Verification\s+\d+%\s+complete\.?$/i.test(line) && !/^Verification\s+100%/i.test(line)) {
       continue;
     }
@@ -393,7 +393,7 @@ export function parseIntegrityResult(actionId, stdout, stderr, exitCode) {
   } else if (isSuccessExit && /found corrupt files and successfully repaired them/i.test(lower)) {
     health = 'repaired';
     summary = 'SFC found and successfully repaired corrupted Windows system files.';
-  } else if (isSuccessExit && /pending system repair|pending reboot|restart windows/i.test(lower)) {
+  } else if (/pending system repair|pending reboot|restart windows/i.test(lower)) {
     health = 'needs-reboot';
     summary = 'A pending system repair requires restarting Windows before SFC/DISM can run again.';
   } else if (exitCode === 3010) {
@@ -617,16 +617,42 @@ const IPV6 = 23;
 /** Puts together what Windows says about each network adapter. */
 function joinNetworkAdapters({ cards, interfaces, addresses, routers, dnsServers }) {
   const adapters = [];
+  const seenKeys = new Set();
+  const candidates = [];
+
+  const addCandidate = (number, rawName) => {
+    const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : '';
+    const key = `${number}\0${name.toLowerCase()}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    candidates.push({ number, name });
+  };
+
   // The adapter that Windows prefers for the internet comes first.
-  for (const number of new Set([...routers, ...interfaces].map((i) => i.number))) {
-    const isThis = (item) => item.number === number;
+  for (const r of routers) {
+    const fallbackName =
+      interfaces.find((i) => i.number === r.number && i.family === IPV4 && i.name)?.name ??
+      interfaces.find((i) => i.number === r.number && i.name)?.name ??
+      '';
+    addCandidate(r.number, r.name || fallbackName);
+  }
+  for (const iface of interfaces) {
+    addCandidate(iface.number, iface.name);
+  }
+
+  for (const { number, name } of candidates) {
+    const sameNumber = (item) => item.number === number;
+    const isThis = (item) =>
+      sameNumber(item) && (!item.name || !name || item.name === name);
     // Windows can give two adapters the same number, such as a real one and a virtual one from Docker.
-    // Only one of them has a connection then, which goes by the name of that adapter.
-    const name = interfaces.find(isThis)?.name;
-    const card = cards.find((c) => isThis(c) && c.name === name) ?? cards.find(isThis);
+    // Match by (number, alias) whenever alias is known, falling back to number only when unnamed.
+    const card =
+      (name ? cards.find((c) => sameNumber(c) && c.name === name) : null) ??
+      cards.find(sameNumber);
     if (!card) continue; // Windows hides it, or it is no adapter at all.
 
-    const address = (family) => addresses.find((a) => isThis(a) && a.family === family)?.address ?? null;
+    const address = (family) =>
+      addresses.find((a) => isThis(a) && a.family === family)?.address ?? null;
     const ipv4 = address(IPV4);
     if (!ipv4 && card.status !== 'Up') continue;
     adapters.push({
@@ -673,16 +699,16 @@ export async function getNetworkDiagnostics() {
         addresses = @(Get-NetIPAddress -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
           $_.IPAddress -notlike 'fe80*' -and -not ($_.PrefixOrigin -eq 'RouterAdvertisement' -and $_.SuffixOrigin -eq 'Random')
         } | ForEach-Object {
-          [PSCustomObject]@{ number = [int]$_.InterfaceIndex; family = [int]$_.AddressFamily; address = [string]$_.IPAddress }
+          [PSCustomObject]@{ number = [int]$_.InterfaceIndex; name = [string]$_.InterfaceAlias; family = [int]$_.AddressFamily; address = [string]$_.IPAddress }
         })
         # Having no router counts as an error here. A VPN can say 0.0.0.0, which is no router either.
         routers = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
           Where-Object { $_.NextHop -ne '0.0.0.0' } |
           Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
-          ForEach-Object { [PSCustomObject]@{ number = [int]$_.InterfaceIndex; address = [string]$_.NextHop } })
+          ForEach-Object { [PSCustomObject]@{ number = [int]$_.InterfaceIndex; name = [string]$_.InterfaceAlias; address = [string]$_.NextHop } })
         # Without an answer to this one, the rest is still worth showing.
         dnsServers = @(Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object {
-          [PSCustomObject]@{ number = [int]$_.InterfaceIndex; addresses = @($_.ServerAddresses | Select-Object -Unique) }
+          [PSCustomObject]@{ number = [int]$_.InterfaceIndex; name = [string]$_.InterfaceAlias; addresses = @($_.ServerAddresses | Select-Object -Unique) }
         })
       }
     } catch {}

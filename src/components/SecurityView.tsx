@@ -265,6 +265,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   const checkupAbortRef = useRef<AbortController | null>(null);
   const threatsSeqRef = useRef(0);
   const threatsAbortRef = useRef<AbortController | null>(null);
+  const scanStatusSeqRef = useRef(0);
   const firewallSeqRef = useRef(0);
   const firewallAbortRef = useRef<AbortController | null>(null);
   const exclusionsSeqRef = useRef(0);
@@ -309,6 +310,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
     const controller = new AbortController();
     threatsAbortRef.current = controller;
     const seq = ++threatsSeqRef.current;
+    const statusSeq = scanStatusSeqRef.current;
     threatsLoadedRef.current = true;
     setThreatsLoading(true);
     setThreatsError(null);
@@ -322,7 +324,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       if (controller.signal.aborted || !mountedRef.current || seq !== threatsSeqRef.current) return;
       cachedThreats = historyRes;
       setThreats(historyRes);
-      if (statusRes) {
+      if (statusRes && !defenderActionLockRef.current && statusSeq === scanStatusSeqRef.current) {
         setScanStatus(statusRes);
       }
     } catch (err) {
@@ -462,9 +464,10 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
     if (!scanStatus?.running) return;
     let cancelled = false;
     const poll = async () => {
+      const pollSeq = ++scanStatusSeqRef.current;
       try {
         const next = await apiGet<DefenderActionStatus>('/api/security/defender/scan-status');
-        if (cancelled || !mountedRef.current) return;
+        if (cancelled || !mountedRef.current || pollSeq !== scanStatusSeqRef.current) return;
         setScanStatus(next);
         if (next.running) {
           scanPollTimerRef.current = window.setTimeout(() => void poll(), 1500);
@@ -473,7 +476,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
           void loadCheckup();
         }
       } catch {
-        if (!cancelled && mountedRef.current) {
+        if (!cancelled && mountedRef.current && pollSeq === scanStatusSeqRef.current) {
           scanPollTimerRef.current = window.setTimeout(() => void poll(), 2500);
         }
       }
@@ -494,6 +497,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
         return;
       }
       defenderActionLockRef.current = true;
+      scanStatusSeqRef.current += 1;
       setStartingScanAction(action);
       setBanner(null);
       try {
@@ -501,6 +505,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
           action,
         });
         if (!mountedRef.current) return;
+        scanStatusSeqRef.current += 1;
         setScanStatus(res);
       } catch (err) {
         if (!mountedRef.current) return;

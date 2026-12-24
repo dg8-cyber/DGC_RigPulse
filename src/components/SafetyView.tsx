@@ -228,21 +228,41 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const undoAllRunning = revertingAll || undoAllProgress !== null;
   useEffect(() => {
     if (!undoAllRunning) return;
-    const controller = new AbortController();
-    const timer = window.setInterval(() => {
-      apiGet<AuditHistory>('/api/safety/audit', controller.signal)
-        .then((res) => {
-          if (controller.signal.aborted) return;
-          setEntries(res.entries);
-          setUndoAllProgress(res.undoAllProgress);
-        })
-        .catch(() => {
-          // The next check tries again.
-        });
-    }, 1000);
+    let cancelled = false;
+    let timer: number | null = null;
+    let activeController: AbortController | null = null;
+
+    const poll = async () => {
+      if (cancelled || !mountedRef.current) return;
+      const controller = new AbortController();
+      activeController = controller;
+      const pollSeq = ++auditSeqRef.current;
+      try {
+        const res = await apiGet<AuditHistory>('/api/safety/audit', controller.signal);
+        if (cancelled || controller.signal.aborted || !mountedRef.current || pollSeq !== auditSeqRef.current) {
+          return;
+        }
+        setEntries(res.entries);
+        setUndoAllProgress(res.undoAllProgress);
+      } catch {
+        // The next check tries again.
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        if (!cancelled && mountedRef.current) {
+          timer = window.setTimeout(() => void poll(), 1000);
+        }
+      }
+    };
+
+    timer = window.setTimeout(() => void poll(), 1000);
     return () => {
-      window.clearInterval(timer);
-      controller.abort();
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      activeController?.abort();
     };
   }, [undoAllRunning]);
 

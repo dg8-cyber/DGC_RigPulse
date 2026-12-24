@@ -2049,6 +2049,11 @@ const THREAT_RESULTS = {
     label: 'No Action Taken',
     note: 'Windows Defender found this but did nothing about it, so it may still be on this PC.',
   },
+  abandoned: {
+    outcome: 'ignored',
+    label: 'Stopped',
+    note: 'Windows Defender stopped handling this — often because the file was already removed or skipped.',
+  },
   unknown: {
     outcome: 'unknown',
     label: 'Result Unknown',
@@ -2057,7 +2062,7 @@ const THREAT_RESULTS = {
 };
 
 // ThreatStatusID is what became of the threat. 7 is not in Microsoft's list, but it is what Windows records
-// after a file is restored from quarantine. 100 and higher are actions that failed.
+// after a file is restored from quarantine. 106 is Abandoned (e.g. file already gone or skipped); other 100+ values are failures.
 const THREAT_STATUS_RESULTS = {
   2: 'cleaned',
   3: 'quarantined',
@@ -2081,6 +2086,7 @@ function resolveThreatResult({ statusId, actionId, actionSuccess, isActive }) {
   let key;
   if (statusId === 0) key = THREAT_ACTION_RESULTS[actionId] || 'unknown';
   else if (statusId === 1) key = actionId === 9 ? 'ignored' : 'attention';
+  else if (statusId === 106) key = 'abandoned';
   else if (statusId >= 100) key = 'attention';
   else key = THREAT_STATUS_RESULTS[statusId] || 'unknown';
 
@@ -2753,7 +2759,7 @@ function parseFirewallProfiles(rawProfile) {
     else if (/^private$/i.test(t) && !valid.includes('Private')) valid.push('Private');
     else if (/^public$/i.test(t) && !valid.includes('Public')) valid.push('Public');
   }
-  return valid.length > 0 ? valid : ['Any'];
+  return valid.length > 0 ? valid : ['Unknown'];
 }
 
 /**
@@ -2977,8 +2983,11 @@ async function inspectFirewallRule(name) {
     `
       $ErrorActionPreference = 'Stop'
       $targetName = '${escapePsSingleQuoted(name)}'
-      $escapedWildcard = [System.Management.Automation.WildcardPattern]::Escape($targetName)
-      $r = Get-NetFirewallRule -Name $escapedWildcard -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      if ($targetName -match '[\\*\\?\\[\\]]') {
+        $r = Get-NetFirewallRule -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      } else {
+        $r = Get-NetFirewallRule -Name $targetName -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      }
       if (-not $r) { throw 'Firewall rule not found.' }
       $af = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue | Select-Object -First 1
       $prog = if ($af -and $af.Program) { [string]$af.Program } else { '' }
@@ -3086,9 +3095,18 @@ export async function setFirewallAppRuleEnabled({ name, enabled } = {}, { skipAu
     const toggleScript = `
       $ErrorActionPreference = 'Stop'
       $targetName = '${exactEscaped}'
-      $escapedWildcard = [System.Management.Automation.WildcardPattern]::Escape($targetName)
-      ${cmdlet} -Name $escapedWildcard
-      $after = Get-NetFirewallRule -Name $escapedWildcard | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      if ($targetName -match '[\\*\\?\\[\\]]') {
+        $rule = Get-NetFirewallRule -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      } else {
+        $rule = Get-NetFirewallRule -Name $targetName -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      }
+      if (-not $rule) { throw 'Firewall rule not found.' }
+      $rule | ${cmdlet} -ErrorAction Stop
+      if ($targetName -match '[\\*\\?\\[\\]]') {
+        $after = Get-NetFirewallRule -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      } else {
+        $after = Get-NetFirewallRule -Name $targetName -ErrorAction Stop | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1
+      }
       if (-not $after) { throw 'Firewall rule could not be verified after update.' }
       [PSCustomObject]@{
         ok = $true

@@ -584,6 +584,9 @@ async function quarantineCorruptAuditFileUnlocked() {
       await fs.copyFile(AUDIT_FILE, backupPath).catch(() => {});
     }
     await pruneCorruptBackups(DATA_DIR, path.basename(AUDIT_FILE));
+    // Never resurrect stale legacy RigPulse history on the next read after quarantining a corrupt active store.
+    migratedLegacy = true;
+    await fs.writeFile(AUDIT_FILE, '[]\n', { encoding: 'utf8', flag: 'wx' }).catch(() => {});
     return [];
   }
 }

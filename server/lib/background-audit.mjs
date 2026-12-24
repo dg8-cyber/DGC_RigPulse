@@ -223,11 +223,19 @@ async function inspectService(name) {
           if ($vi -and $vi.CompanyName) { $company = ([string]$vi.CompanyName).Trim() }
         } catch {}
       }
+      $delayedAutostart = $false
+      try {
+        $svcReg = Get-ItemProperty -LiteralPath "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$($svc.Name)" -Name 'DelayedAutostart' -ErrorAction Stop
+        if ($null -ne $svcReg.DelayedAutostart -and [int]$svcReg.DelayedAutostart -eq 1) {
+          $delayedAutostart = $true
+        }
+      } catch {}
       [PSCustomObject]@{
         found = $true
         name = [string]$svc.Name
         displayName = if ($svc.DisplayName) { [string]$svc.DisplayName } else { [string]$svc.Name }
         startMode = [string]$svc.StartMode
+        delayedAutostart = $delayedAutostart
         pathName = $pn
         company = $company
       } | ConvertTo-Json -Compress
@@ -239,7 +247,7 @@ async function inspectService(name) {
 export async function setServiceStartupMode(
   serviceName,
   targetStartType,
-  { skipAudit = false, expectedStartType = null } = {}
+  { skipAudit = false, expectedStartType = null, delayedAutostart = null } = {}
 ) {
   const name = typeof serviceName === 'string' ? serviceName.trim() : '';
   const startType = typeof targetStartType === 'string' ? targetStartType.trim() : '';
@@ -281,7 +289,12 @@ export async function setServiceStartupMode(
     }
 
     const beforeStartType = normalizeServiceStartType(inspectRes.data.startMode);
-    if (beforeStartType === startType) {
+    const beforeDelayed = Boolean(inspectRes.data.delayedAutostart);
+    const wantDelayed = startType === 'Automatic' && delayedAutostart === true;
+    if (
+      beforeStartType === startType &&
+      (delayedAutostart === null || beforeDelayed === wantDelayed)
+    ) {
       return { ok: true, name, startType, unchanged: true };
     }
 
@@ -295,8 +308,12 @@ export async function setServiceStartupMode(
     }
 
     const change = async () => {
+      const escapedName = escapePsSingleQuoted(name);
+      const delayedClause = wantDelayed
+        ? `; & "$env:SystemRoot\\System32\\sc.exe" config '${escapedName}' start= delayed-auto | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Failed to restore delayed auto-start.' }`
+        : '';
       const setRes = await runPowerShell(
-        `Set-Service -Name '${escapePsSingleQuoted(name)}' -StartupType '${startType}' -ErrorAction Stop; 'OK'`,
+        `Set-Service -Name '${escapedName}' -StartupType '${startType}' -ErrorAction Stop${delayedClause}; 'OK'`,
         { timeoutMs: 10000 }
       );
       if (!setRes.ok) {
@@ -315,7 +332,11 @@ export async function setServiceStartupMode(
         action: 'set-service-startup',
         target: serviceId,
         summary: `Changed service "${displayName}" startup: ${beforeStartType} -> ${startType}`,
-        before: { name: serviceId, startType: beforeStartType },
+        before: {
+          name: serviceId,
+          startType: beforeStartType,
+          ...(beforeDelayed ? { delayedAutostart: true } : {}),
+        },
         after: { name: serviceId, startType },
         reversible: true,
       },
@@ -431,7 +452,9 @@ export async function getThirdPartyScheduledTasks() {
 async function inspectScheduledTask(taskPath, taskName) {
   return runPowerShellJson(
     `
-      $t = Get-ScheduledTask -TaskPath '${escapePsSingleQuoted(taskPath)}' -TaskName '${escapePsSingleQuoted(taskName)}' -ErrorAction SilentlyContinue
+      $targetPath = '${escapePsSingleQuoted(taskPath)}'
+      $targetName = '${escapePsSingleQuoted(taskName)}'
+      $t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1
       if (-not $t) {
         [PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
         exit 0
@@ -494,7 +517,7 @@ export async function toggleScheduledTask(
     const cmdlet = enabled ? 'Enable-ScheduledTask' : 'Disable-ScheduledTask';
     const change = async () => {
       const toggleRes = await runPowerShell(
-        `${cmdlet} -TaskPath '${escapePsSingleQuoted(cleanPath)}' -TaskName '${escapePsSingleQuoted(cleanName)}' -ErrorAction Stop | Out-Null; 'OK'`,
+        `$targetPath = '${escapePsSingleQuoted(cleanPath)}'; $targetName = '${escapePsSingleQuoted(cleanName)}'; $t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -eq $targetPath -and $_.TaskName -eq $targetName } | Select-Object -First 1; if (-not $t) { throw 'Scheduled task not found.' }; $t | ${cmdlet} -ErrorAction Stop | Out-Null; 'OK'`,
         { timeoutMs: 10000 }
       );
       if (!toggleRes.ok) {

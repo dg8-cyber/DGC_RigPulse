@@ -20,6 +20,8 @@ const SMBIOS_MEM_TYPES = {
 
 const FORM_FACTORS = {
   8: 'DIMM',
+  9: 'RIMM',
+  11: 'Soldered',
   12: 'SODIMM',
   13: 'SRIMM',
 };
@@ -332,13 +334,16 @@ export async function getHardwareInventory(forceRefresh = false) {
         }
       }
 
-    function Format-IsoDate($v) {
+    function Format-IsoDate($v, [bool]$asUtc = $false) {
       if ($v -is [datetime]) {
-        return $v.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        $dt = if ($asUtc) { $v.ToUniversalTime() } else { $v }
+        return $dt.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
       }
       if ($null -ne $v) {
         try {
-          return ([datetime]$v).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+          $dt = [datetime]$v
+          if ($asUtc) { $dt = $dt.ToUniversalTime() }
+          return $dt.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
         } catch {}
       }
       return $null
@@ -351,7 +356,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         name = $name
         vendor = $_.AdapterCompatibility
         driverVersion = $_.DriverVersion
-        driverDate = (Format-IsoDate $_.DriverDate)
+        driverDate = (Format-IsoDate $_.DriverDate $true)
         vramBytes = $vram
         resolution = if ($_.CurrentHorizontalResolution -and $_.CurrentVerticalResolution) { "$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" } else { $null }
         refreshRateHz = if ($_.CurrentRefreshRate) { [int]$_.CurrentRefreshRate } else { $null }
@@ -434,13 +439,25 @@ export async function getHardwareInventory(forceRefresh = false) {
       try { $wmiCycle = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryCycleCount -ErrorAction Stop) } catch {}
       try { $wmiStatus = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryStatus -ErrorAction Stop) } catch {}
     }
+    $fullByInst = @{}
+    foreach ($item in $wmiFull) { if ($item -and $item.InstanceName) { $fullByInst[[string]$item.InstanceName] = $item } }
+    $cycleByInst = @{}
+    foreach ($item in $wmiCycle) { if ($item -and $item.InstanceName) { $cycleByInst[[string]$item.InstanceName] = $item } }
+    $statusByInst = @{}
+    foreach ($item in $wmiStatus) { if ($item -and $item.InstanceName) { $statusByInst[[string]$item.InstanceName] = $item } }
     $batteries = @()
     for ($bi = 0; $bi -lt $winBatteries.Count; $bi++) {
       $wb = $winBatteries[$bi]
-      $st = if ($bi -lt $wmiStatic.Count) { $wmiStatic[$bi] } else { $null }
-      $fc = if ($bi -lt $wmiFull.Count) { $wmiFull[$bi] } else { $null }
-      $cc = if ($bi -lt $wmiCycle.Count) { $wmiCycle[$bi] } else { $null }
-      $bs = if ($bi -lt $wmiStatus.Count) { $wmiStatus[$bi] } else { $null }
+      $st = $null
+      if ($winBatteries.Count -gt 1 -and $wb.PNPDeviceID) {
+        $pnpPrefix = ([string]$wb.PNPDeviceID).ToLowerInvariant()
+        $st = $wmiStatic | Where-Object { $_.InstanceName -and ([string]$_.InstanceName).ToLowerInvariant().StartsWith($pnpPrefix) } | Select-Object -First 1
+      }
+      if (-not $st -and $bi -lt $wmiStatic.Count) { $st = $wmiStatic[$bi] }
+      $instKey = if ($st -and $st.InstanceName) { [string]$st.InstanceName } else { $null }
+      $fc = if ($instKey -and $fullByInst.ContainsKey($instKey)) { $fullByInst[$instKey] } elseif ($bi -lt $wmiFull.Count) { $wmiFull[$bi] } else { $null }
+      $cc = if ($instKey -and $cycleByInst.ContainsKey($instKey)) { $cycleByInst[$instKey] } elseif ($bi -lt $wmiCycle.Count) { $wmiCycle[$bi] } else { $null }
+      $bs = if ($instKey -and $statusByInst.ContainsKey($instKey)) { $statusByInst[$instKey] } elseif ($bi -lt $wmiStatus.Count) { $wmiStatus[$bi] } else { $null }
       $designCap = if ($st -and $st.DesignedCapacity) { [int64]$st.DesignedCapacity } elseif ($wb.DesignCapacity) { [int64]$wb.DesignCapacity } else { $null }
       $fullCap = if ($fc -and $fc.FullChargedCapacity) { [int64]$fc.FullChargedCapacity } elseif ($wb.FullChargeCapacity) { [int64]$wb.FullChargeCapacity } else { $null }
       $cycles = if ($cc -and $null -ne $cc.CycleCount) { [int]$cc.CycleCount } else { $null }
@@ -492,6 +509,17 @@ export async function getHardwareInventory(forceRefresh = false) {
         }
       } catch {}
     }
+    if ($null -eq $tpmReady) {
+      try {
+        $tpmReg = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TPM\\WMI' -ErrorAction Stop
+        if ($tpmReg) {
+          if ($tpmReg.TaskReadyForAttestation -eq 1 -or $tpmReg.TaskReadyForStorage -eq 1 -or $tpmReg.TpmBackedDeviceID -eq 1) {
+            $tpmReady = $true
+            if ($null -eq $tpmPresent) { $tpmPresent = $true }
+          }
+        }
+      } catch {}
+    }
 
     [PSCustomObject]@{
       isAdmin = $isAdmin
@@ -514,7 +542,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         systemModel = $cs.Model
         biosVendor = $bios.Manufacturer
         biosVersion = $bios.SMBIOSBIOSVersion
-        biosDate = (Format-IsoDate $bios.ReleaseDate)
+        biosDate = (Format-IsoDate $bios.ReleaseDate $true)
         secureBoot = $secureBoot
         tpmPresent = $tpmPresent
         tpmReady = $tpmReady
@@ -560,7 +588,7 @@ export async function getHardwareInventory(forceRefresh = false) {
       manufacturer: cleanSmbiosValue(m.manufacturer),
       partNumber: cleanSmbiosValue(m.partNumber),
       typeLabel: SMBIOS_MEM_TYPES[m.smbiosType] || 'RAM',
-      formFactorLabel: FORM_FACTORS[m.formFactor] || 'DIMM',
+      formFactorLabel: FORM_FACTORS[m.formFactor] || 'RAM',
     }));
 
     const totalInstalledRamBytes =

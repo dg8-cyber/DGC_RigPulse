@@ -1071,8 +1071,12 @@ export async function getStartupItems() {
             $targetExists = [bool]$existsNow
             if ($existsNow) {
               $fi = Get-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
+              $isStoreAlias = $false
               if ($fi) {
-                $fileSizeBytes = [int64]$fi.Length
+                $isStoreAlias = (($fi.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) -and ($fi.Length -eq 0) -and ($exePath -like '*\\Microsoft\\WindowsApps\\*')
+                if (-not $isStoreAlias) {
+                  $fileSizeBytes = [int64]$fi.Length
+                }
                 if ($fi.VersionInfo) {
                   if (-not [string]::IsNullOrWhiteSpace($fi.VersionInfo.CompanyName)) {
                     $publisher = [string]$fi.VersionInfo.CompanyName
@@ -1083,7 +1087,9 @@ export async function getStartupItems() {
                 }
               }
               $sigKey = $exePath.ToLowerInvariant()
-              if ($sigCache.ContainsKey($sigKey)) {
+              if ($isStoreAlias) {
+                # Store App Execution Aliases are 0-byte reparse points that fail Get-AuthenticodeSignature
+              } elseif ($sigCache.ContainsKey($sigKey)) {
                 $cachedSig = $sigCache[$sigKey]
                 $signatureStatus = $cachedSig.status
                 $signerSubject = $cachedSig.subject
@@ -2244,6 +2250,8 @@ async function restoreAuditEntry(entry, { force }) {
     result = await setServiceStartupMode(entry.before.name, entry.before.startType, {
       skipAudit: true,
       expectedStartType: force ? null : entry.after?.startType,
+      delayedAutostart:
+        typeof entry.before.delayedAutostart === 'boolean' ? entry.before.delayedAutostart : null,
     });
   } else if (
     entry.action === 'toggle-scheduled-task' &&

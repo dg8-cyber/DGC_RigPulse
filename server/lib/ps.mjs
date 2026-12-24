@@ -340,7 +340,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
     };
 
     const timer = setTimeout(() => {
-      if (bufferExceeded || settled) return;
+      if (bufferExceeded || settled || stopped) return;
       timedOut = true;
       terminateAndFinish({
         ok: false,
@@ -353,7 +353,9 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
     timer.unref();
 
     function stop() {
+      if (settled) return;
       stopped = true;
+      clearTimeout(timer);
       terminateAndFinish(stoppedResult);
     }
     if (signal?.aborted) stop();
@@ -534,6 +536,7 @@ export function execFileWithTreeTimeout(
     function stop() {
       if (settled) return;
       stopped = true;
+      clearTimeout(timer);
       terminate();
     }
     if (signal?.aborted) stop();
@@ -541,12 +544,12 @@ export function execFileWithTreeTimeout(
 
     if (timeoutMs === null) return;
     timer = setTimeout(() => {
-      if (settled) return;
+      if (settled || stopped) return;
       timedOut = true;
       terminate();
       if (!graceTimer && !settled) {
         graceTimer = setTimeout(() => {
-          if (settled) return;
+          if (settled || stopped) return;
           settled = true;
           cleanUp();
           closeOutput();
@@ -596,11 +599,11 @@ export async function runPowerShell(script, options = {}) {
   } catch (err) {
     const code = typeof err?.code === 'string' ? err.code : undefined;
     const stopped = Boolean(err?.stopped);
-    const timedOut = Boolean(err?.timedOut || (err?.killed && !stopped));
+    const timedOut = !stopped && Boolean(err?.timedOut || err?.killed);
     return {
       ok: false,
       stdout: (err?.stdout ?? '').toString().trim(),
-      stderr: explainNoAnswer(PS_EXE, { code, timedOut }) || readPowerShellError(err?.stderr),
+      stderr: (!stopped && explainNoAnswer(PS_EXE, { code, timedOut })) || readPowerShellError(err?.stderr),
       exitCode: typeof err?.code === 'number' ? err.code : 1,
       code,
       timedOut,
@@ -759,7 +762,7 @@ export async function runExe(exe, args = [], options = {}) {
   } catch (err) {
     const code = typeof err?.code === 'string' ? err.code : undefined;
     const stopped = Boolean(err?.stopped);
-    const timedOut = Boolean(err?.timedOut || (err?.killed && !stopped));
+    const timedOut = !stopped && Boolean(err?.timedOut || err?.killed);
     return {
       ok: false,
       stdout: decodeOutput(err?.stdout),

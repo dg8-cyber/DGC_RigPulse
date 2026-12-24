@@ -14,6 +14,11 @@ async function findProtectedWinget() {
     $app = Get-AppxPackage -Name 'Microsoft.DesktopAppInstaller' -ErrorAction Stop |
       Where-Object { $_.PackageFamilyName -eq 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' } |
       Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
+    if (-not $app) {
+      $app = Get-AppxPackage -AllUsers -Name 'Microsoft.DesktopAppInstaller' -ErrorAction SilentlyContinue |
+        Where-Object { $_.PackageFamilyName -eq 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' } |
+        Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
+    }
     [PSCustomObject]@{
       appsFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps'
       installed = [bool]$app
@@ -51,7 +56,10 @@ export async function runWinget(args, options) {
     return { ok: false, notStarted: true, stdout: '', stderr: winget.lookupError, exitCode: 1 };
   }
   const res = winget.exe ? await runExe(winget.exe, args, { ...options, env: winget.env }) : null;
-  const started = res && !res.code && Number(res.exitCode) >>> 0 !== DLL_NOT_FOUND;
+  const started =
+    res &&
+    (!res.code || res.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') &&
+    Number(res.exitCode) >>> 0 !== DLL_NOT_FOUND;
   if (started) return res;
   return {
     ok: false,

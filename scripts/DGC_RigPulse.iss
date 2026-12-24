@@ -54,6 +54,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 Type: files; Name: "{app}\RigPulse.exe"
+Type: filesandordirs; Name: "{app}\dist"
+Type: filesandordirs; Name: "{app}\server"
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; WorkingDir: "{app}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""$cwd = [System.Environment]::CurrentDirectory; $targets = @([System.IO.Path]::Combine($cwd, 'DGC_RigPulse.exe'), [System.IO.Path]::Combine($cwd, 'runtime\node.exe')); Get-Process -Name DGC_RigPulse, node -ErrorAction SilentlyContinue | Where-Object {{ $p = $_.Path; $p -and ($targets -contains $p) } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0"""; Flags: runhidden; RunOnceId: "StopRigPulseRuntime"
