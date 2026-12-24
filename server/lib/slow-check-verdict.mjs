@@ -79,8 +79,12 @@ function measureGraphics(graphics) {
 function measure({ load, windows, serverPid }) {
   if (!windows) return { load, apps: [], drives: [], devices: [] };
   const { before, after, elapsedMs } = windows;
-  const milliseconds = after?.atMs - before?.atMs;
-  const grownBy = (key) => after?.[key] - before?.[key];
+  const milliseconds =
+    Number.isFinite(before?.atMs) && Number.isFinite(after?.atMs) ? after.atMs - before.atMs : NaN;
+  const grownBy = (key) =>
+    Number.isFinite(before?.[key]) && Number.isFinite(after?.[key])
+      ? after[key] - before[key]
+      : NaN;
   const orNull = (value) => (Number.isFinite(value) ? value : null);
 
   const graphics = measureGraphics(windows.graphics);
@@ -108,14 +112,22 @@ function measure({ load, windows, serverPid }) {
     powerPlan: windows.powerPlan,
     restart: windows.restart,
     // Both pagesRead and PercentProcessorPerformance_Base are 32-bit counters that wrap every few hours.
-    pagesPerSecond: orNull((((grownBy('pagesRead') + 2 ** 32) % 2 ** 32) * 1000) / milliseconds),
+    pagesPerSecond: (() => {
+      const pagesRaw = grownBy('pagesRead');
+      if (!Number.isFinite(pagesRaw) || !(milliseconds > 0)) return null;
+      const pagesDelta = (pagesRaw + 2 ** 32) % 2 ** 32;
+      return pagesDelta < 2 ** 31 ? orNull((pagesDelta * 1000) / milliseconds) : null;
+    })(),
     speedPct: (() => {
       const speedDelta = grownBy('speed');
       const speedBaseRaw = grownBy('speedBase');
-      const speedBaseDelta = Number.isFinite(speedBaseRaw) ? (speedBaseRaw + 2 ** 32) % 2 ** 32 : NaN;
-      return speedDelta >= 0 && speedBaseDelta > 0 ? orNull(speedDelta / speedBaseDelta) : null;
+      if (!Number.isFinite(speedDelta) || !Number.isFinite(speedBaseRaw)) return null;
+      const speedBaseDelta = (speedBaseRaw + 2 ** 32) % 2 ** 32;
+      if (speedDelta < 0 || speedBaseDelta <= 0 || speedBaseDelta >= 2 ** 31) return null;
+      const pct = speedDelta / speedBaseDelta;
+      return Number.isFinite(pct) && pct >= 1 ? pct : null;
     })(),
-    deviceTimePct: orNull(grownBy('deviceTime') / 100 / milliseconds),
+    deviceTimePct: milliseconds > 0 ? orNull(grownBy('deviceTime') / 100 / milliseconds) : null,
   };
 }
 
@@ -337,7 +349,7 @@ function checkProcessor({ load, apps }) {
 }
 
 function checkProcessorSpeed({ load, speedPct }) {
-  if (!speedPct || speedPct <= 0 || speedPct >= 70 || load.busyPct < 60) return [];
+  if (!speedPct || speedPct < 1 || speedPct >= 70 || load.busyPct < 60) return [];
   return [
     {
       area: 'processor',

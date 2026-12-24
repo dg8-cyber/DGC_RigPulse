@@ -106,7 +106,12 @@ export function sanitizeHealthReport(raw, { redactPrivacy = true } = {}) {
   const integrity = raw.integrity
     ? {
         pendingReboot: raw.integrity.pendingReboot || null,
-        recentRuns: Array.isArray(raw.integrity.recentRuns) ? raw.integrity.recentRuns : [],
+        recentRuns: (Array.isArray(raw.integrity.recentRuns) ? raw.integrity.recentRuns : []).map(
+          (r) =>
+            redact && r && typeof r === 'object'
+              ? { ...r, summary: redactText(r.summary || '', hostname) }
+              : r
+        ),
       }
     : null;
 

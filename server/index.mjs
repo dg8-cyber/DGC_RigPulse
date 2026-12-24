@@ -484,6 +484,13 @@ export function createRigPulseServer(options = {}) {
     return `event: jobs\ndata: ${JSON.stringify(listJobs())}\n\n`;
   }
 
+  function broadcastUpdateStarting(payload) {
+    const frame = `event: updating\ndata: ${JSON.stringify(payload || {})}\n\n`;
+    for (const client of Array.from(sseClients)) {
+      writeSseFrame(client, frame);
+    }
+  }
+
   const stopSendingJobs = onJobsChange(() => {
     const frame = jobsFrame();
     for (const client of Array.from(sseClients)) {
@@ -1187,6 +1194,9 @@ export function createRigPulseServer(options = {}) {
 
         if (method === 'POST' && pathname === '/api/updater/install') {
           const result = await downloadAndInstallUpdate({
+            onUpdateStarting: (payload) => {
+              broadcastUpdateStarting(payload);
+            },
             onShutdownRequested: () => {
               // Let a change that is still being made finish. The update helper waits 20 seconds.
               const giveUpAt = Date.now() + 15_000;

@@ -749,6 +749,9 @@ export async function openPathInExplorer(rawPath, { selectFile = false } = {}) {
       }
     }
     if (!isLockedSystemFile) {
+      if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+        return { ok: false, status: 403, error: `Access denied: ${resolved}` };
+      }
       return { ok: false, status: 404, error: `Path does not exist: ${resolved}` };
     }
   }

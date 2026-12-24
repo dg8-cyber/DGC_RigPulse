@@ -8,12 +8,12 @@ import {
   useRef,
   useState,
 } from 'react';
-import { X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import { setAccount, usePersonalOffReason } from './lib/account';
 import { ApiRequestError, apiGet } from './lib/api';
 import { cn } from './lib/cn';
 import { checkPc } from './lib/pcChecks';
-import { startTelemetryStream } from './lib/useTelemetry';
+import { startTelemetryStream, useUpdatingToVersion } from './lib/useTelemetry';
 import type {
   AccountStatus,
   LastUpdateResult,
@@ -121,6 +121,17 @@ export function App() {
   const [updater, setUpdater] = useState<UpdaterStatus | null>(null);
   const personalOff = usePersonalOffReason() !== null;
   const [lastUpdate, setLastUpdate] = useState<LastUpdateResult | null>(null);
+  const updatingToVersion = useUpdatingToVersion();
+  const [updateWindowStillOpen, setUpdateWindowStillOpen] = useState(false);
+
+  useEffect(() => {
+    if (!updatingToVersion) {
+      setUpdateWindowStillOpen(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setUpdateWindowStillOpen(true), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [updatingToVersion]);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -277,7 +288,21 @@ export function App() {
 
       <main className="min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7 lg:px-8">
         <div className="w-full">
-          {connectionError && (
+          {updatingToVersion && (
+            <div
+              role="status"
+              className="mb-5 flex items-center gap-3 rounded-xl border border-emerald-accent/30 bg-emerald-accent/10 px-4 py-3 text-sm font-medium text-emerald-strong dark:text-emerald-accent"
+            >
+              <RefreshCw size={15} className="shrink-0 animate-spin" />
+              <span className="min-w-0 flex-1">
+                {updateWindowStillOpen
+                  ? `DGC_RigPulse has restarted to install v${updatingToVersion} in its updated window. You can safely close this tab.`
+                  : `Installing DGC_RigPulse v${updatingToVersion} — closing this window and opening the updated app...`}
+              </span>
+            </div>
+          )}
+
+          {connectionError && !updatingToVersion && (
             <div
               role="alert"
               className="mb-5 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"

@@ -16,12 +16,14 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { ApiRequestError, apiGet, apiPost } from '../lib/api';
 import { formatBytes, formatRelativeDate, safeHttpsUrl } from '../lib/format';
+import { beginUpdateRestart, useUpdatingToVersion } from '../lib/useTelemetry';
 import type {
   AuditEntry,
   AuditHistory,
   HealthReportExportResponse,
   RevertAllResult,
   RevertResult,
+  UpdaterInstallState,
   UpdaterStatus,
 } from '../types/rigpulse';
 import { PersonalOffNote } from './AccountNotice';
@@ -66,6 +68,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const mountedRef = useRef(true);
   const auditAbortRef = useRef<AbortController | null>(null);
   const auditSeqRef = useRef(0);
+  const manualAuditSeqRef = useRef(0);
   const installPostRef = useRef(false);
   const installTokenRef = useRef(0);
   const errorSyncAbortRef = useRef<AbortController | null>(null);
@@ -83,10 +86,11 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
   const pollSessionRef = useRef(0);
   const autoCheckSeqRef = useRef(0);
 
+  const updatingToVersion = useUpdatingToVersion();
   const installPhase = updater?.installState.phase ?? 'idle';
   const isPhaseInFlight =
     installPhase === 'downloading' || installPhase === 'verifying' || installPhase === 'installing';
-  const isUpdateActive = installingUpdate || isPhaseInFlight;
+  const isUpdateActive = installingUpdate || isPhaseInFlight || Boolean(updatingToVersion);
 
   const clearUpdatePolling = useCallback(() => {
     pollActiveRef.current = false;
@@ -169,6 +173,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
       effectiveSignal = controller.signal;
     }
     const seq = ++auditSeqRef.current;
+    const manualSeq = ++manualAuditSeqRef.current;
     setLoading(true);
     setAuditError(null);
     try {
@@ -187,7 +192,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
         text: msg,
       });
     } finally {
-      if (!effectiveSignal.aborted && mountedRef.current && seq === auditSeqRef.current) {
+      if (!effectiveSignal.aborted && mountedRef.current && manualSeq === manualAuditSeqRef.current) {
         setLoading(false);
       }
     }
@@ -266,14 +271,18 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     };
   }, [undoAllRunning]);
 
-  // Automatically resume progress polling if SafetyView mounts/updates while an install is active
+  // Automatically resume progress polling while downloading/verifying, and stop once update handoff starts
   useEffect(() => {
-    if (isPhaseInFlight) {
+    if (updatingToVersion) {
+      clearUpdatePolling();
+      return;
+    }
+    if (installPhase === 'downloading' || installPhase === 'verifying') {
       startUpdatePolling();
     } else if (!installingUpdate) {
       clearUpdatePolling();
     }
-  }, [isPhaseInFlight, installingUpdate, startUpdatePolling, clearUpdatePolling]);
+  }, [installPhase, installingUpdate, updatingToVersion, startUpdatePolling, clearUpdatePolling]);
 
   async function handleCheckUpdates() {
     if (
@@ -371,13 +380,39 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
     startUpdatePolling();
 
     try {
-      const res = await apiPost<{ ok: true; message?: string }>('/api/updater/install', {});
+      const res = await apiPost<{
+        ok: true;
+        version?: string;
+        installState?: UpdaterInstallState;
+        message?: string;
+      }>('/api/updater/install', {});
       if (!mountedRef.current) return;
+      const targetVer = res.version || updater?.latestVersion || null;
+      const finalInstallState: UpdaterInstallState = res.installState ?? {
+        phase: 'installing',
+        targetVersion: targetVer,
+        progressPct: 100,
+        bytesDownloaded: updater?.assetSize ?? 0,
+        totalBytes: updater?.assetSize ?? 0,
+        message:
+          res.message ||
+          'Downloaded and checked. Closing DGC_RigPulse to install and reopen the updated app...',
+        error: null,
+      };
+      onUpdaterChange((prev) =>
+        prev
+          ? {
+              ...prev,
+              installState: finalInstallState,
+            }
+          : prev
+      );
+      beginUpdateRestart(targetVer);
       setBanner({
         kind: 'ok',
         text:
           res.message ||
-          'The update was downloaded, checked, and started. DGC_RigPulse restarts by itself.',
+          'The update was downloaded, checked, and started. Closing this window and opening the updated app...',
       });
     } catch (err) {
       if (!mountedRef.current) return;
@@ -736,7 +771,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                     ? 'Windows Installer'
                     : updater.installMode === 'portable'
                       ? 'Portable Mode'
-                      : 'Source Checkout'}
+                      : updater.installMode === 'scoop'
+                        ? 'Scoop Package'
+                        : 'Source Checkout'}
                 </span>
               )}
               {updater?.state === 'up-to-date' && (
@@ -829,7 +866,9 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
                 </button>
               ) : (
                 <code className="rounded-lg border border-border bg-elevated px-2.5 py-1.5 font-mono text-[11px] text-ink">
-                  git pull; npm.cmd run build:exe
+                  {updater.installMode === 'scoop'
+                    ? 'scoop update dgc-rigpulse'
+                    : 'git pull; npm.cmd run build:exe'}
                 </code>
               )}
             </div>

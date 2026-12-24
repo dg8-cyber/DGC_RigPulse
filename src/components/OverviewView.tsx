@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react';
 import { cn } from '../lib/cn';
-import { useTelemetryStatus } from '../lib/useTelemetry';
+import { useTelemetryStatus, useUpdatingToVersion } from '../lib/useTelemetry';
 import type { LinkedTab, NavSection, SystemProfile } from '../types/rigpulse';
 import { AccountNotice } from './AccountNotice';
 import { DriveSpace } from './DriveSpace';
@@ -17,10 +17,11 @@ interface OverviewViewProps {
 
 export function OverviewView({ profile, onNavigate, appConnectionError = null }: OverviewViewProps) {
   const { connectionError, refreshing, retryStream } = useTelemetryStatus();
+  const updatingToVersion = useUpdatingToVersion();
 
   return (
     <div className="flex flex-col gap-4">
-      {connectionError && !appConnectionError && (
+      {connectionError && !appConnectionError && !updatingToVersion && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-coral-accent/30 bg-coral-accent/10 px-4 py-3 text-sm font-medium text-coral-accent"

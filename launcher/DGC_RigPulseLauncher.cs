@@ -82,6 +82,8 @@ namespace DGC_RigPulseLauncher
                 string bootstrapNonce = null;
                 string expectedVersion = ReadPackageVersion(rootDir);
                 string runtimeStatePath = GetProtectedRuntimeFilePath(rootDir, launcherElevated);
+                string shellLocalApp = TryGetShellUserLocalAppData();
+                string appProfileDir = ResolveAppProfileDirCore(rootDir, launcherElevated, shellLocalApp);
 
                 using (Mutex initMutex = new Mutex(false, @"Local\DGC_RigPulse_Launcher_Init"))
                 {
@@ -160,12 +162,24 @@ namespace DGC_RigPulseLauncher
                             bool staleServer = versionMismatch || IsProcessOlderThanUtc(health.Pid, newestAssetUtc);
                             bool missingToken = string.IsNullOrEmpty(sessionToken);
 
+                            if (health.IsBusy && versionMismatch)
+                            {
+                                MessageBox.Show(
+                                    "DGC_RigPulse is still finishing a job in an older version (" + health.Version + ").\nPlease wait for it to finish, then open DGC_RigPulse again.",
+                                    "DGC_RigPulse",
+                                    MessageBoxButtons.OK,
+                                    MessageBoxIcon.Information
+                                );
+                                return;
+                            }
+
                             if (!health.IsBusy && (!health.IsAdmin || staleServer || missingToken))
                             {
                                 TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, false);
+                                CloseRigPulseAppWindows(appProfileDir);
                                 health = null;
                                 sessionToken = null;
-                                if (!WaitForPortAvailable(selectedPort, 400))
+                                if (!WaitForPortAvailable(selectedPort, 2000))
                                 {
                                     selectedPort = -1;
                                 }
@@ -187,9 +201,10 @@ namespace DGC_RigPulseLauncher
                                 if (string.IsNullOrEmpty(bootstrapNonce))
                                 {
                                     TryStopVerifiedNodeProcess(health.Pid, nodeExe, selectedPort, launcherElevated);
+                                    CloseRigPulseAppWindows(appProfileDir);
                                     health = null;
                                     sessionToken = null;
-                                    if (!WaitForPortAvailable(selectedPort, 400))
+                                    if (!WaitForPortAvailable(selectedPort, 2000))
                                     {
                                         selectedPort = -1;
                                     }
@@ -265,6 +280,7 @@ namespace DGC_RigPulseLauncher
                                 "DGC_RIGPULSE_ADMIN_DIR",
                                 "DGC_RIGPULSE_DATA_DIR",
                                 "RIGPULSE_DATA_DIR",
+                                "RIGPULSE_APP_PROFILE_DIR",
                                 "RIGPULSE_UPDATE_REPO",
                                 "RIGPULSE_DEV"
                             };
@@ -293,6 +309,10 @@ namespace DGC_RigPulseLauncher
                             psi.EnvironmentVariables["RIGPULSE_STRICT_AUTH"] = "1";
                             psi.EnvironmentVariables["RIGPULSE_SESSION_TOKEN"] = sessionToken;
                             psi.EnvironmentVariables["RIGPULSE_BOOTSTRAP_NONCE"] = bootstrapNonce;
+                            if (!string.IsNullOrEmpty(appProfileDir))
+                            {
+                                psi.EnvironmentVariables["RIGPULSE_APP_PROFILE_DIR"] = appProfileDir;
+                            }
 
                             Process serverProc = Process.Start(psi);
                             bool ready = WaitForServerReady(selectedPort, 30000, serverProc, rootDir, sessionToken);
@@ -345,7 +365,7 @@ namespace DGC_RigPulseLauncher
                 {
                     launchUrl += "/#rigpulse_nonce=" + bootstrapNonce;
                 }
-                LaunchAppWindow(rootDir, launchUrl);
+                LaunchAppWindowCore(rootDir, launchUrl, launcherElevated, shellLocalApp, appProfileDir);
             }
             catch (Exception ex)
             {
@@ -646,12 +666,17 @@ namespace DGC_RigPulseLauncher
         {
             bool elevated = IsCurrentProcessElevated();
             string shellLocalApp = TryGetShellUserLocalAppData();
+            string profileDir = ResolveAppProfileDirCore(rootDir, elevated, shellLocalApp);
+            LaunchAppWindowCore(rootDir, baseUrl, elevated, shellLocalApp, profileDir);
+        }
+
+        private static void LaunchAppWindowCore(string rootDir, string baseUrl, bool elevated, string shellLocalApp, string profileDir)
+        {
             string browserExe = FindChromiumAppBrowserCore(shellLocalApp);
             string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
 
             if (browserExe != null)
             {
-                string profileDir = ResolveAppProfileDirCore(rootDir, elevated, shellLocalApp);
                 if (!elevated)
                 {
                     try { Directory.CreateDirectory(profileDir); } catch { }
@@ -1721,6 +1746,29 @@ namespace DGC_RigPulseLauncher
         private static void TryStopVerifiedNodeProcess(int pid, string expectedNodeExe, int expectedPort, bool requireElevated)
         {
             if (!IsVerifiedNodeProcess(pid, expectedNodeExe, expectedPort, requireElevated)) return;
+            // Terminate the entire process tree (node.exe + persistent telemetry-worker.ps1) first so no workers are orphaned
+            try
+            {
+                string taskkill = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "taskkill.exe");
+                if (File.Exists(taskkill))
+                {
+                    using (Process tk = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = taskkill,
+                        Arguments = "/T /F /PID " + pid,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    }))
+                    {
+                        if (tk != null) tk.WaitForExit(3000);
+                    }
+                }
+            }
+            catch
+            {
+                // fall through to direct kill
+            }
             try
             {
                 using (Process p = Process.GetProcessById(pid))
@@ -1735,6 +1783,157 @@ namespace DGC_RigPulseLauncher
             catch
             {
                 // ignore
+            }
+        }
+
+        private static bool CommandLineMatchesUserDataDir(string cmdLine, string expectedProfileDir)
+        {
+            if (string.IsNullOrEmpty(cmdLine) || string.IsNullOrEmpty(expectedProfileDir)) return false;
+            string expectedNorm = NormalizeDirPath(expectedProfileDir);
+            if (string.IsNullOrEmpty(expectedNorm)) return false;
+
+            MatchCollection matches = Regex.Matches(
+                cmdLine,
+                "(?:^|\\s)--user-data-dir=(?:\"([^\"]+)\"|([^\\s\"]+))",
+                RegexOptions.IgnoreCase
+            );
+            foreach (Match m in matches)
+            {
+                string val = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                if (!string.IsNullOrEmpty(val) && PathsEqual(val, expectedNorm))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsRigPulseWindowTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return false;
+            return title.IndexOf("RigPulse", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static string TryGetProcessCommandLine(int pid)
+        {
+            if (pid <= 4) return null;
+            IntPtr hProc = IntPtr.Zero;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+                if (hProc == IntPtr.Zero) return null;
+                uint needed = 0;
+                NtQueryInformationProcess(hProc, ProcessCommandLineInformation, IntPtr.Zero, 0, out needed);
+                if (needed == 0 || needed > 65536) return null;
+                buf = Marshal.AllocHGlobal((int)needed);
+                int status = NtQueryInformationProcess(hProc, ProcessCommandLineInformation, buf, needed, out needed);
+                if (status != 0) return null;
+                UNICODE_STRING us = (UNICODE_STRING)Marshal.PtrToStructure(buf, typeof(UNICODE_STRING));
+                if (us.Buffer == IntPtr.Zero || us.Length == 0) return "";
+                return Marshal.PtrToStringUni(us.Buffer, us.Length / 2);
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                if (hProc != IntPtr.Zero) CloseHandle(hProc);
+            }
+        }
+
+        private static void CloseRigPulseAppWindows(string profileDir)
+        {
+            if (string.IsNullOrEmpty(profileDir)) return;
+            string normProfile = NormalizeDirPath(profileDir);
+            if (!normProfile.EndsWith(@"\app-profile", StringComparison.OrdinalIgnoreCase)) return;
+
+            var matchedPids = new System.Collections.Generic.HashSet<int>();
+            string[] browserNames = { "chrome", "msedge", "brave" };
+            for (int b = 0; b < browserNames.Length; b++)
+            {
+                Process[] procs = null;
+                try { procs = Process.GetProcessesByName(browserNames[b]); } catch { continue; }
+                if (procs == null) continue;
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    try
+                    {
+                        int pid = procs[i].Id;
+                        string cmd = TryGetProcessCommandLine(pid);
+                        if (string.IsNullOrEmpty(cmd)) continue;
+                        if (Regex.IsMatch(cmd, "(?:^|\\s)--type=", RegexOptions.IgnoreCase)) continue;
+                        if (CommandLineMatchesUserDataDir(cmd, normProfile))
+                        {
+                            matchedPids.Add(pid);
+                        }
+                    }
+                    catch
+                    {
+                        // ignore inaccessible process
+                    }
+                    finally
+                    {
+                        procs[i].Dispose();
+                    }
+                }
+            }
+            if (matchedPids.Count == 0) return;
+
+            var closedPids = new System.Collections.Generic.HashSet<int>();
+            try
+            {
+                EnumWindows((hWnd, lParam) =>
+                {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    uint winPid;
+                    GetWindowThreadProcessId(hWnd, out winPid);
+                    if (!matchedPids.Contains((int)winPid)) return true;
+                    var sb = new StringBuilder(512);
+                    int len = GetWindowTextW(hWnd, sb, sb.Capacity);
+                    string title = len > 0 ? sb.ToString() : "";
+                    if (IsRigPulseWindowTitle(title))
+                    {
+                        PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                        closedPids.Add((int)winPid);
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch
+            {
+                // ignore enumeration error
+            }
+
+            if (closedPids.Count == 0) return;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 3500)
+            {
+                bool anyRunning = false;
+                foreach (int pid in closedPids)
+                {
+                    try
+                    {
+                        using (Process p = Process.GetProcessById(pid))
+                        {
+                            if (!p.HasExited)
+                            {
+                                anyRunning = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // exited
+                    }
+                }
+                if (!anyRunning) break;
+                Thread.Sleep(100);
             }
         }
 
@@ -1772,6 +1971,18 @@ namespace DGC_RigPulseLauncher
         private const uint PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
         private const int AF_INET = 2;
         private const int TCP_TABLE_OWNER_PID_LISTENER = 3;
+        private const int ProcessCommandLineInformation = 60;
+        private const uint WM_CLOSE = 0x0010;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct UNICODE_STRING
+        {
+            public ushort Length;
+            public ushort MaximumLength;
+            public IntPtr Buffer;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct BY_HANDLE_FILE_INFORMATION
@@ -1845,6 +2056,31 @@ namespace DGC_RigPulseLauncher
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("ntdll.dll")]
+        private static extern int NtQueryInformationProcess(
+            IntPtr ProcessHandle,
+            int ProcessInformationClass,
+            IntPtr ProcessInformation,
+            uint ProcessInformationLength,
+            out uint ReturnLength);
 
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("kernel32.dll", SetLastError = true)]

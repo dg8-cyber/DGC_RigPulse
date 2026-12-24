@@ -6,6 +6,7 @@ $script:Paths = @{}      # Which file a running program comes from
 $script:Files = @{}      # The title and the signature of a program file
 $script:OwnWindows = @{} # Whether a running browser is the window of RigPulse
 $script:PrevGpuEngines = @{}
+$script:LastGpuUtil = $null
 $script:CimSession = $null
 $BROWSERS = 'chrome', 'msedge', 'brave'
 
@@ -289,6 +290,7 @@ function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
       $nextEngines = @{}
       $byLuid = @{}
       $hasDelta = $false
+      $hadTooShort = $false
       foreach ($s in $engSamples) {
         $engName = $s.Name -as [string]
         if ([string]::IsNullOrEmpty($engName)) { continue }
@@ -300,7 +302,7 @@ function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
         if ($null -ne $prev) {
           $dt = $currTs - $prev.ts
           $du = $currUtil - $prev.util
-          if ($dt -gt 0 -and $du -ge 0) {
+          if ($dt -ge 500000 -and $du -ge 0) {
             $hasDelta = $true
             $pct = [math]::Min(100.0, ($du / [double]$dt) * 100.0)
             $luidKey = '__default__'
@@ -309,10 +311,14 @@ function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
             }
             if (-not $byLuid.ContainsKey($luidKey)) { $byLuid[$luidKey] = 0.0 }
             $byLuid[$luidKey] += $pct
+          } elseif ($dt -ge 0 -and $dt -lt 500000) {
+            $hadTooShort = $true
           }
         }
       }
-      $script:PrevGpuEngines = $nextEngines
+      if ($hasDelta -or -not $hadTooShort -or $script:PrevGpuEngines.Count -eq 0) {
+        $script:PrevGpuEngines = $nextEngines
+      }
       if ($hasDelta) {
         $chosenSum = $null
         if ($primaryLuid) {
@@ -328,8 +334,11 @@ function Collect-Telemetry([bool]$IncludeGpuFallback, [bool]$IncludePrograms) {
           $sumDbl = [double]$chosenSum
           if (-not [double]::IsNaN($sumDbl) -and -not [double]::IsInfinity($sumDbl) -and $sumDbl -ge 0) {
             $gpuUtil = [math]::Min(100, [math]::Round($sumDbl, 0))
+            $script:LastGpuUtil = $gpuUtil
           }
         }
+      } elseif ($hadTooShort -and $null -ne $script:LastGpuUtil) {
+        $gpuUtil = $script:LastGpuUtil
       }
     } catch {}
   }

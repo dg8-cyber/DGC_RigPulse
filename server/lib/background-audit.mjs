@@ -322,7 +322,8 @@ export async function setServiceStartupMode(
     }
 
     const { name: serviceId, displayName } = inspectRes.data;
-    if (expectedStartType && beforeStartType !== expectedStartType) {
+    const isDelayedRetry = beforeStartType === startType && wantDelayed && !beforeDelayed;
+    if (expectedStartType && beforeStartType !== expectedStartType && !isDelayedRetry) {
       return {
         ok: false,
         needsConfirm: true,
@@ -358,7 +359,7 @@ export async function setServiceStartupMode(
         before: {
           name: serviceId,
           startType: beforeStartType,
-          ...(beforeDelayed ? { delayedAutostart: true } : {}),
+          ...(beforeStartType === 'Automatic' && beforeDelayed ? { delayedAutostart: true } : {}),
         },
         after: { name: serviceId, startType },
         reversible: true,

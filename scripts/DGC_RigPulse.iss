@@ -39,7 +39,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
-CloseApplications=yes
+CloseApplications=force
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 
@@ -77,3 +77,47 @@ Name: "{autodesktop}\DGC_RigPulse"; Filename: "{app}\DGC_RigPulse.exe"; WorkingD
 [Run]
 ; runascurrentuser: DGC_RigPulse.exe needs administrator rights, and "postinstall" alone starts it without them (error 740)
 Filename: "{app}\DGC_RigPulse.exe"; Description: "{cm:LaunchProgram,DGC_RigPulse}"; Flags: nowait postinstall skipifsilent runascurrentuser
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  PsExe: String;
+  AppDir: String;
+  Params: String;
+  ResultCode: Integer;
+begin
+  Result := '';
+  PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  AppDir := ExpandConstant('{app}');
+  if FileExists(PsExe) and DirExists(AppDir) then
+  begin
+    { Stop running DGC_RigPulse launcher, backend node.exe + child workers, and gracefully close its dedicated Chromium --app window before replacing files }
+    Params :=
+      '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "' +
+      '$appDir = [System.Environment]::CurrentDirectory; ' +
+      '$targets = @([System.IO.Path]::Combine($appDir, ''DGC_RigPulse.exe''), [System.IO.Path]::Combine($appDir, ''runtime\node.exe'')); ' +
+      'foreach ($p in @(Get-Process -Name DGC_RigPulse, node -ErrorAction SilentlyContinue)) { ' +
+      '  $pp = $null; try { $pp = $p.Path } catch {}; ' +
+      '  if ($pp -and ($targets -contains $pp)) { ' +
+      '    foreach ($c in @(Get-CimInstance Win32_Process -Filter (''ParentProcessId='' + $p.Id) -ErrorAction SilentlyContinue)) { Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+      '    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue ' +
+      '  } ' +
+      '}; ' +
+      '$closed = @(); ' +
+      'foreach ($b in @(Get-CimInstance Win32_Process -Filter \"Name=''chrome.exe'' OR Name=''msedge.exe'' OR Name=''brave.exe''\" -ErrorAction SilentlyContinue)) { ' +
+      '  $cmd = [string]$b.CommandLine; ' +
+      '  if (-not $cmd -or ($cmd -match ''(?i)(?:^|\s)--type='')) { continue }; ' +
+      '  if (($cmd -match ''(?i)--app=\"?http://127\.0\.0\.1:'') -and ($cmd -match ''(?i)\\DGC_RigPulse\\app-profile'')) { ' +
+      '    $gp = Get-Process -Id $b.ProcessId -ErrorAction SilentlyContinue; ' +
+      '    if ($gp) { [void]$gp.CloseMainWindow(); $closed += [int]$b.ProcessId } ' +
+      '  } ' +
+      '}; ' +
+      'for ($i = 0; $i -lt 20 -and $closed.Count -gt 0; $i++) { ' +
+      '  $alive = @($closed | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }); ' +
+      '  if ($alive.Count -eq 0) { break }; ' +
+      '  Start-Sleep -Milliseconds 150 ' +
+      '}; ' +
+      'exit 0"';
+    Exec(PsExe, Params, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;

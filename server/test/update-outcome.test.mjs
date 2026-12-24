@@ -362,7 +362,7 @@ describe('A whole update of the portable app', { skip: !onWindows, timeout: 150_
       return { status: res.status, ...(await res.json()) };
     };
     await waitFor('the server', () => call('GET', '/api/health').catch(() => null));
-    return { call, exited };
+    return { port, call, exited };
   }
 
   it('stays open when Windows does not let the update start', async (t) => {
@@ -375,12 +375,38 @@ describe('A whole update of the portable app', { skip: !onWindows, timeout: 150_
     assert.equal((await app.call('POST', '/api/updater/settings', { autoCheckUpdates: true })).status, 200);
   });
 
-  it('opens the new version and says that it was installed', async (t) => {
+  it('opens the new version, notifies SSE clients, and says that it was installed', async (t) => {
     const dir = await installApp();
     const old = await startApp(t, dir);
+    // Connect an SSE client so we verify the server broadcasts `event: updating` before shutting down
+    const sseEvents = [];
+    const sseController = new AbortController();
+    t.after(() => sseController.abort());
+    const sseRes = await fetch(`http://127.0.0.1:${old.port}/api/telemetry/stream?token=${TOKEN}`, {
+      signal: sseController.signal,
+    });
+    const sseReader = (async () => {
+      let buf = '';
+      for await (const chunk of sseRes.body) {
+        buf += Buffer.from(chunk).toString('utf8');
+        const frames = buf.split('\n\n');
+        buf = frames.pop() || '';
+        for (const f of frames) {
+          const m = f.match(/^event: (\S+)\ndata: (.+)$/s);
+          if (m) sseEvents.push({ event: m[1], data: JSON.parse(m[2]) });
+        }
+      }
+    })().catch(() => {});
+    await waitFor('initial SSE frame', () => sseEvents.length > 0);
+
     assert.equal((await old.call('POST', '/api/updater/install')).status, 200);
+    await waitFor('updating SSE event', () => sseEvents.some((e) => e.event === 'updating'));
+    const updatingEvt = sseEvents.find((e) => e.event === 'updating');
+    assert.equal(updatingEvt.data.version, VERSION);
+    assert.equal(updatingEvt.data.mode, 'portable');
     assert.equal((await old.call('POST', '/api/updater/settings', { autoCheckUpdates: true })).status, 503);
     assert.equal(await old.exited, 0);
+    await sseReader;
 
     await waitFor('the app to open again', () => existsSync(path.join(dir, 'DGC_RigPulse.exe.started')));
     const updated = await startApp(t, dir);

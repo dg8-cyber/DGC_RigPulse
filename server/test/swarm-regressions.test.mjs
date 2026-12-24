@@ -9,13 +9,20 @@ import { promisify } from 'node:util';
 
 import { findMainPrograms, groupIntoApps } from '../lib/apps.mjs';
 import { cleanIntegrityOutput, parseIntegrityResult } from '../lib/diagnostics.mjs';
+import { readWingetUpgradeAnswer } from '../lib/drivers.mjs';
 import { startJob } from '../lib/jobs.mjs';
 import { redactExclusionValue } from '../lib/privacy.mjs';
-import { runExe, runPowerShellJson } from '../lib/ps.mjs';
+import { escapePsSingleQuoted, runExe, runPowerShellJson } from '../lib/ps.mjs';
+import { sanitizeHealthReport } from '../lib/report.mjs';
 import { normalizeFirewallAppRules, normalizeThreatHistory } from '../lib/security.mjs';
 import { judgePc } from '../lib/slow-check-verdict.mjs';
-import { analyzeStoragePath } from '../lib/storage-analyzer.mjs';
-import { evaluateAuthenticodePolicy, parseX500Subject } from '../lib/updater.mjs';
+import { analyzeStoragePath, openPathInExplorer } from '../lib/storage-analyzer.mjs';
+import {
+  buildUpdateHelperScript,
+  detectInstallMode,
+  evaluateAuthenticodePolicy,
+  parseX500Subject,
+} from '../lib/updater.mjs';
 import { checkSecurityUpdates } from '../lib/windows-support.mjs';
 import { createRigPulseServer } from '../index.mjs';
 
@@ -339,6 +346,7 @@ describe('Swarm bug-hunt regressions', () => {
     assert.equal(result.rules.length, 1);
     assert.deepEqual(result.rules[0].profiles, ['Unknown']);
     assert.equal(result.rules[0].allowsPublic, false);
+    assert.equal(result.rules[0].riskLabel, 'Unknown Profile');
   });
 
   it('strips comma-decimal DISM progress bars and recognizes SFC pending reboot on exit code 1', () => {
@@ -503,5 +511,294 @@ describe('Swarm bug-hunt regressions', () => {
     assert.equal(res.data.first, null);
     assert.equal(res.data.loaded, 78);
     assert.equal(res.data.reset, null);
+  });
+
+  it('rejects null CIM counters and non-wrap negative speedBase deltas in slow-check-verdict', () => {
+    const makeSample = (before, after) =>
+      judgePc(
+        {
+          seconds: 30,
+          load: {
+            busyPct: 85,
+            busyPctPerSecond: Array(30).fill(85),
+            threads: 8,
+            freeBytes: 512 * 1024 ** 2,
+            totalBytes: 16 * 1024 ** 3,
+            uptimeSeconds: 86_400,
+          },
+          windows: {
+            elapsedMs: 30_000,
+            before: { atMs: 0, pagesRead: 0, speed: 1000, speedBase: 10, deviceTime: 0, drives: [], ...before },
+            after: { atMs: 30_000, pagesRead: 0, speed: 1500, speedBase: 15, deviceTime: 0, drives: [], ...after },
+            programs: [],
+            drives: [],
+            graphics: { elapsedMs: 30_000, engines: [] },
+            windowsDrive: { letter: 'C:', totalBytes: 256 * 1024 ** 3, freeBytes: 100 * 1024 ** 3 },
+            powerPlan: '381b4222-f694-41f0-9685-ff5bb260df2e',
+            restart: { rebootPending: false },
+          },
+        },
+        99999
+      );
+
+    for (const [label, before, after] of [
+      ['pagesRead null after', { pagesRead: 1000 }, { pagesRead: null }],
+      ['pagesRead null before', { pagesRead: null }, { pagesRead: 50000 }],
+      ['pagesRead negative non-wrap', { pagesRead: 1000 }, { pagesRead: 999 }],
+      ['speedBase null after', { speedBase: 10 }, { speedBase: null }],
+      ['speedBase negative non-wrap', { speedBase: 20 }, { speedBase: 19 }],
+    ]) {
+      const verdict = makeSample(before, after);
+      const speedFinding = verdict.findings.find((f) => /processor is running slower/i.test(f.title));
+      assert.equal(speedFinding, undefined, `${label} must not trigger false 0% throttling`);
+      const memFinding = verdict.findings.find((f) => f.area === 'memory');
+      assert.doesNotMatch(memFinding?.detail || '', /moving data to your drive/i, `${label} must not trigger false thrashing`);
+    }
+  });
+
+  it('redacts integrity.recentRuns[].summary in sanitized health reports', () => {
+    const out = sanitizeHealthReport(
+      {
+        system: { hostname: 'MY-GAMING-RIG' },
+        integrity: {
+          pendingReboot: null,
+          recentRuns: [
+            {
+              id: 'sfc',
+              title: 'SFC',
+              health: 'ok',
+              summary: 'Repaired C:\\Users\\Alice\\file.dll on MY-GAMING-RIG',
+              ranAt: '2026-12-24T12:00:00Z',
+            },
+          ],
+        },
+      },
+      { redactPrivacy: true }
+    );
+    assert.doesNotMatch(out.integrity.recentRuns[0].summary, /Alice|MY-GAMING-RIG/);
+  });
+
+  it('rejects truncated winget upgrade output on ERR_CHILD_PROCESS_STDIO_MAXBUFFER', () => {
+    const stdout = [
+      'Name          Id           Version   Available Source',
+      '------------------------------------------------------',
+      'Git           Git.Git      2.46.0    2.47.0    winget',
+      'TruncatedApp  Some.App.Tru',
+    ].join('\n');
+    const ans = readWingetUpgradeAnswer({
+      ok: false,
+      exitCode: 1,
+      code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+      stdout,
+      stderr: 'winget.exe sent more text than RigPulse can read.',
+    });
+    assert.equal(ans.ok, false);
+    assert.match(ans.error, /more text than RigPulse can read/i);
+  });
+
+  it('returns HTTP 403 instead of 404 when openPathInExplorer hits EPERM on a directory', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-eperm-'));
+    tempDirs.push(dir);
+    t.mock.method(fs, 'lstat', async () => {
+      const err = new Error('EPERM');
+      err.code = 'EPERM';
+      throw err;
+    });
+    const res = await openPathInExplorer(dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 403);
+  });
+
+  it('detects Scoop installations as scoop mode instead of portable', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-scoop-mode-'));
+    tempDirs.push(tmp);
+    const appDir = path.join(tmp, 'apps', 'dgc-rigpulse', '1.6.3');
+    const persistData = path.join(tmp, 'persist', 'dgc-rigpulse', 'data');
+    await fs.mkdir(appDir, { recursive: true });
+    await fs.mkdir(persistData, { recursive: true });
+    await fs.writeFile(path.join(appDir, 'portable.txt'), '');
+    await fs.symlink(persistData, path.join(appDir, 'data'), 'junction');
+    assert.equal(detectInstallMode(appDir), 'scoop');
+  });
+
+  it('generates syntactically valid PS 5.1 update helper scripts with auto-close, retries, and safe rollback', { skip: process.platform !== 'win32' }, async () => {
+    const installedScript = buildUpdateHelperScript({
+      mode: 'installed',
+      artifactPath: "C:\\ProgramData\\DGC_RigPulse\\O'Brien [1]\\Setup.exe",
+      expectedHash: 'a'.repeat(64),
+      stagingRoot: "C:\\ProgramData\\DGC_RigPulse\\O'Brien [1]",
+      appDir: "C:\\Program Files\\DGC_RigPulse [1]",
+      serverPid: 12345,
+      serverStartTicks: '',
+      appProfileDir: "C:\\Users\\O'Brien\\AppData\\Local\\DGC_RigPulse\\app-profile",
+    });
+    const portableScript = buildUpdateHelperScript({
+      mode: 'portable',
+      artifactPath: "C:\\Tools\\O'Brien [1]\\RigPulse.zip",
+      expectedHash: 'b'.repeat(64),
+      stagingRoot: "C:\\Tools\\O'Brien [1]\\data\\updates",
+      appDir: "C:\\Tools\\O'Brien [1]",
+      serverPid: 12345,
+      serverStartTicks: '',
+      appProfileDir: "C:\\Tools\\O'Brien [1]\\data\\app-profile",
+    });
+
+    assert.match(installedScript, /Close-RigPulseAppWindows/);
+    assert.match(installedScript, /\/FORCECLOSEAPPLICATIONS/);
+    assert.match(portableScript, /Close-RigPulseAppWindows/);
+    assert.match(portableScript, /Invoke-WithRetry/);
+    assert.match(portableScript, /if \(-not \(Test-Path -LiteralPath \$dstItem\)\)/);
+
+    const parseRes = await runPowerShellJson(
+      `
+      $errs1 = $null; [void][Management.Automation.Language.Parser]::ParseInput('${escapePsSingleQuoted(installedScript)}', [ref]$null, [ref]$errs1)
+      $errs2 = $null; [void][Management.Automation.Language.Parser]::ParseInput('${escapePsSingleQuoted(portableScript)}', [ref]$null, [ref]$errs2)
+      [PSCustomObject]@{ installedErrors = $errs1.Count; portableErrors = $errs2.Count } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 15_000 }
+    );
+    assert.ok(parseRes.ok, parseRes.error);
+    assert.equal(parseRes.data.installedErrors, 0);
+    assert.equal(parseRes.data.portableErrors, 0);
+  });
+
+  it('launcher CommandLineMatchesUserDataDir and IsRigPulseWindowTitle target only matching app-profile windows', { skip: process.platform !== 'win32' }, async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-launcher-match-'));
+    tempDirs.push(tmp);
+    const dll = path.join(tmp, 'launcher.dll');
+    const csPath = path.resolve(import.meta.dirname, '..', '..', 'launcher', 'DGC_RigPulseLauncher.cs');
+    const res = await runPowerShellJson(
+      `
+      $ErrorActionPreference = 'Stop'
+      Add-Type -Path '${escapePsSingleQuoted(csPath)}' -ReferencedAssemblies System.Windows.Forms -OutputAssembly '${escapePsSingleQuoted(dll)}'
+      $prog = [Reflection.Assembly]::LoadFile('${escapePsSingleQuoted(dll)}').GetType('DGC_RigPulseLauncher.Program')
+      function Ask([string]$m, [object[]]$a) {
+        $prog.GetMethod($m, [Reflection.BindingFlags]'NonPublic, Static').Invoke($null, $a)
+      }
+      $p = 'C:\\Users\\Alice\\AppData\\Local\\DGC_RigPulse\\app-profile'
+      [PSCustomObject]@{
+        exactQuoted = Ask 'CommandLineMatchesUserDataDir' @('"chrome.exe" --app="http://127.0.0.1:4780" --user-data-dir="C:\\Users\\Alice\\AppData\\Local\\DGC_RigPulse\\app-profile\\"', $p)
+        differentProfile = Ask 'CommandLineMatchesUserDataDir' @('"chrome.exe" --user-data-dir="C:\\Users\\Alice\\AppData\\Local\\Google\\Chrome\\User Data"', $p)
+        otherCopyProfile = Ask 'CommandLineMatchesUserDataDir' @('"chrome.exe" --user-data-dir="D:\\Portable\\RigPulse\\data\\app-profile"', $p)
+        titleApp = Ask 'IsRigPulseWindowTitle' @('DGC_RigPulse — Windows Performance & Driver Health Studio')
+        titleLoopback = Ask 'IsRigPulseWindowTitle' @('127.0.0.1:4780')
+        titleExternal = Ask 'IsRigPulseWindowTitle' @('Google')
+      } | ConvertTo-Json -Compress
+      `,
+      { timeoutMs: 45_000 }
+    );
+    assert.ok(res.ok, res.error);
+    assert.equal(res.data.exactQuoted, true);
+    assert.equal(res.data.differentProfile, false);
+    assert.equal(res.data.otherCopyProfile, false);
+    assert.equal(res.data.titleApp, true);
+    assert.equal(res.data.titleLoopback, true);
+    assert.equal(res.data.titleExternal, false);
+  });
+
+  it('bypasses in-flight getPowerPlans cache in unlockUltimatePerformancePlan so newly created plan is not deleted', async () => {
+    const script = `
+      import { registerHooks } from 'node:module';
+      let listCalls = 0;
+      let resolveStaleList;
+      const deletedGuids = [];
+      registerHooks({
+        load(url, context, nextLoad) {
+          if (!url.endsWith('/server/lib/ps.mjs')) return nextLoad(url, context);
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: \`
+              export * from '\${url}?real';
+              export const runExe = async (exe, args) => {
+                if (args[0] === '/list') return globalThis.__testList();
+                if (args[0] === '/duplicatescheme') return globalThis.__testDup(args[2]);
+                if (args[0] === '/delete') { globalThis.__deleted.push(args[1]); return { ok: true, stdout: '', stderr: '' }; }
+                return { ok: true, stdout: '', stderr: '' };
+              };
+            \`,
+          };
+        },
+      });
+      let createdGuid = null;
+      globalThis.__deleted = deletedGuids;
+      const baseList = 'Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *\\n';
+      globalThis.__testList = () => {
+        listCalls += 1;
+        if (listCalls === 1) return Promise.resolve({ ok: true, stdout: baseList, stderr: '' });
+        if (listCalls === 2) return new Promise((resolve) => { resolveStaleList = resolve; });
+        return Promise.resolve({
+          ok: true,
+          stdout: baseList + (createdGuid ? 'Power Scheme GUID: ' + createdGuid + '  (Ultimate Performance)\\n' : ''),
+          stderr: '',
+        });
+      };
+      globalThis.__testDup = (guid) => {
+        createdGuid = guid;
+        const stale = getPowerPlans();
+        setTimeout(() => resolveStaleList({ ok: true, stdout: baseList, stderr: '' }), 30);
+        return Promise.resolve({ ok: true, stdout: 'Power Scheme GUID: ' + guid, stderr: '' });
+      };
+      const { getPowerPlans, unlockUltimatePerformancePlan } = await import('./server/lib/optimizer.mjs');
+      const res = await unlockUltimatePerformancePlan();
+      console.log(JSON.stringify({ ok: res.ok, deletedGuids, planGuid: res.plan?.guid || null }));
+    `;
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rigpulse-powerplan-race-'));
+    tempDirs.push(tmp);
+    const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: path.resolve(import.meta.dirname, '..', '..'),
+      env: { ...process.env, DGC_RIGPULSE_DATA_DIR: path.join(tmp, 'data'), DGC_RIGPULSE_ADMIN_DIR: path.join(tmp, 'admin') },
+    });
+    const parsed = JSON.parse(stdout.trim());
+    assert.equal(parsed.ok, true);
+    assert.deepEqual(parsed.deletedGuids, []);
+    assert.ok(parsed.planGuid);
+  });
+
+  it('settles execFileWithTreeTimeout cleanly when aborted during the post-timeout grace window', async () => {
+    const script = `
+      import childProcess from 'node:child_process';
+      import { EventEmitter } from 'node:events';
+      import { syncBuiltinESMExports } from 'node:module';
+      const origExecFile = childProcess.execFile;
+      childProcess.execFile = (exe, args, opts, cb) => {
+        if (String(exe).toLowerCase().includes('taskkill')) {
+          return { unref() {} };
+        }
+        const fake = new EventEmitter();
+        fake.pid = 999999;
+        fake.stdin = { destroy() {} };
+        fake.stdout = { destroy() {} };
+        fake.stderr = { destroy() {} };
+        fake.kill = () => {};
+        fake.unref = () => {};
+        return fake;
+      };
+      syncBuiltinESMExports();
+      const { execFileWithTreeTimeout } = await import('./server/lib/ps.mjs');
+      const ac = new AbortController();
+      const keepAlive = setTimeout(() => {
+        console.log(JSON.stringify({ outcome: 'hung' }));
+        process.exit(1);
+      }, 2000);
+      setTimeout(() => ac.abort(), 50);
+      try {
+        await execFileWithTreeTimeout('fake.exe', [], { timeoutMs: 25, signal: ac.signal });
+        console.log(JSON.stringify({ outcome: 'resolved' }));
+      } catch (err) {
+        console.log(JSON.stringify({ outcome: 'rejected', stopped: Boolean(err.stopped) }));
+      } finally {
+        clearTimeout(keepAlive);
+        childProcess.execFile = origExecFile;
+        syncBuiltinESMExports();
+      }
+    `;
+    const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: path.resolve(import.meta.dirname, '..', '..'),
+      timeout: 5000,
+    });
+    const parsed = JSON.parse(stdout.trim());
+    assert.equal(parsed.outcome, 'rejected');
+    assert.equal(parsed.stopped, true);
   });
 });

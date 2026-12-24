@@ -8,6 +8,7 @@ import {
   appendAuditEntry,
   assertNotReparsePoint,
   ensureProtectedAdminDir,
+  findScoopDataDir,
   getDataDir,
   resolveProtectedAdminRoot,
 } from './audit-store.mjs';
@@ -361,6 +362,9 @@ export function getUpdateRepo() {
 }
 
 export function detectInstallMode(rootDir = PROJECT_ROOT) {
+  if (findScoopDataDir(rootDir)) {
+    return 'scoop';
+  }
   if (fsSync.existsSync(path.join(rootDir, 'portable.txt'))) {
     return 'portable';
   }
@@ -888,8 +892,9 @@ async function performUpdateCheckImpl({ force = false, fetchImpl = fetch } = {})
     let message = `DGC_RigPulse v${currentVersion} is up to date.`;
     if (compareSemver(parsedLatest.raw, currentVersion) > 0) {
       // GitHub builds the files only after a release was published, which takes a few minutes. Without them there is
-      // nothing to install, so the new version is not offered yet. Source checkouts update with git instead.
-      const canInstall = installMode === 'source' || Boolean(chosenAsset && checksumsAsset);
+      // nothing to install, so the new version is not offered yet. Source and Scoop installs update via git/scoop instead.
+      const canInstall =
+        installMode === 'source' || installMode === 'scoop' || Boolean(chosenAsset && checksumsAsset);
       state = canInstall ? 'update-available' : 'waiting-for-files';
       message = canInstall
         ? `DGC_RigPulse v${parsedLatest.raw} is available.`
@@ -934,7 +939,7 @@ async function performUpdateCheckImpl({ force = false, fetchImpl = fetch } = {})
       releaseUrl,
       publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
       releaseNotes: truncateNotes(release.body),
-      canAutoInstall: updateAvailable && installMode !== 'source',
+      canAutoInstall: updateAvailable && installMode !== 'source' && installMode !== 'scoop',
       hasChecksums: Boolean(checksumsAsset),
       assetName: chosenAsset?.name || null,
       assetSize: chosenAsset?.size || 0,
@@ -1183,16 +1188,44 @@ async function downloadAndHashFile(url, destPath, expectedTotalBytes, userAgent,
 
 async function getProcessStartTicks(pid) {
   if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return '';
-  try {
-    const res = await runPowerShell(
-      `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { Write-Output $p.StartTime.ToUniversalTime().Ticks }`,
-      { timeoutMs: 5_000 }
-    );
-    const val = res.ok ? res.stdout.trim() : '';
-    return /^\d+$/.test(val) ? val : '';
-  } catch {
-    return '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await runPowerShell(
+        `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { Write-Output $p.StartTime.ToUniversalTime().Ticks }`,
+        { timeoutMs: 5_000 }
+      );
+      const val = res.ok ? res.stdout.trim() : '';
+      if (/^\d+$/.test(val)) return val;
+    } catch {
+      // retry once on transient timeout
+    }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 150));
   }
+  return '';
+}
+
+function resolveAppProfileDirForUpdater(mode) {
+  const envDir =
+    typeof process.env.RIGPULSE_APP_PROFILE_DIR === 'string'
+      ? process.env.RIGPULSE_APP_PROFILE_DIR.trim()
+      : '';
+  if (
+    envDir &&
+    /^[A-Za-z]:\\/.test(envDir) &&
+    !/[\x00-\x1f\r\n"]/.test(envDir) &&
+    path.win32.basename(envDir).toLowerCase() === 'app-profile'
+  ) {
+    return envDir;
+  }
+  if (mode === 'portable') {
+    return path.join(getDataDir(), 'app-profile');
+  }
+  const localApp =
+    typeof process.env.LOCALAPPDATA === 'string' ? process.env.LOCALAPPDATA.trim() : '';
+  if (localApp && /^[A-Za-z]:\\/.test(localApp) && !/[\x00-\x1f\r\n"]/.test(localApp)) {
+    return path.join(localApp, 'DGC_RigPulse', 'app-profile');
+  }
+  return '';
 }
 
 /**
@@ -1208,6 +1241,7 @@ export function buildUpdateHelperScript({
   serverPid,
   serverExecPath = process.execPath,
   serverStartTicks = '',
+  appProfileDir = '',
   authenticodePolicy = null,
   releasesUrl = `https://github.com/${getUpdateRepo()}/releases`,
 }) {
@@ -1217,6 +1251,7 @@ export function buildUpdateHelperScript({
   const safeExpectedHash = escapePsSingleQuoted(String(expectedHash || '').toLowerCase());
   const safeServerExecPath = escapePsSingleQuoted(String(serverExecPath || ''));
   const safeServerStartTicks = escapePsSingleQuoted(serverStartTicks);
+  const safeAppProfileDir = escapePsSingleQuoted(String(appProfileDir || ''));
   const safeReleasesUrl = escapePsSingleQuoted(releasesUrl);
   const requireSigned = Boolean(authenticodePolicy?.requireSigned);
   const expectedThumbprint = escapePsSingleQuoted(String(authenticodePolicy?.expectedThumbprint || ''));
@@ -1318,10 +1353,10 @@ function Assert-BinaryAuthenticode([string]$filePath, [bool]$mustBeSigned, [stri
   const pidWaitSnippet = `
 $targetPath = '${safeServerExecPath}'
 $targetStartTicks = '${safeServerStartTicks}'
-function Test-IsTargetServerProcess($proc, [bool]$requireStartTicks) {
+$expectedServerScript = Join-Path $appDir 'server\\index.mjs'
+function Test-IsTargetServerProcess($proc, [bool]$forForceStop) {
   if (-not $proc) { return $false }
   if (-not $targetPath) { return $false }
-  if ($requireStartTicks -and -not $targetStartTicks) { return $false }
   try {
     if ($proc.ProcessName -ine 'node') { return $false }
     $procPath = $null
@@ -1330,8 +1365,15 @@ function Test-IsTargetServerProcess($proc, [bool]$requireStartTicks) {
     if ($targetStartTicks) {
       $procTicks = $proc.StartTime.ToUniversalTime().Ticks.ToString()
       if ($procTicks -ne $targetStartTicks) { return $false }
+      return $true
     }
-    return $true
+    if (-not $forForceStop) { return $true }
+    # Fallback when StartTime ticks could not be captured: confirm the process command line runs this install's server\\index.mjs
+    $cim = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $proc.Id) -ErrorAction SilentlyContinue
+    if ($cim -and $cim.CommandLine -and ($cim.CommandLine.IndexOf($expectedServerScript, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+      return $true
+    }
+    return $false
   } catch {
     return $false
   }
@@ -1344,8 +1386,145 @@ for ($i = 0; $i -lt 50; $i++) {
 }
 $lingering = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
 if (Test-IsTargetServerProcess $lingering $true) {
+  try {
+    $children = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId=" + $lingering.Id) -ErrorAction SilentlyContinue)
+    foreach ($c in $children) {
+      Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+  } catch {}
   Stop-Process -InputObject $lingering -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 600
+}
+`;
+
+  const closeAppWindowsSnippet = `
+$appProfileDir = '${safeAppProfileDir}'
+function Close-RigPulseAppWindows {
+  try {
+    $expectedProfile = $null
+    if ($appProfileDir) {
+      try { $expectedProfile = [IO.Path]::GetFullPath($appProfileDir).TrimEnd('\\', '/') } catch { $expectedProfile = $appProfileDir.TrimEnd('\\', '/') }
+    }
+    $browsers = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='brave.exe'" -ErrorAction SilentlyContinue)
+    if ($browsers.Count -eq 0) { return }
+
+    $matched = @()
+    foreach ($b in $browsers) {
+      $cmd = [string]$b.CommandLine
+      if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
+      if ($cmd -match '(?i)(?:^|\\s)--type=') { continue }
+      $isMatch = $false
+      if ($expectedProfile) {
+        $m = [regex]::Matches($cmd, '(?i)(?:^|\\s)--user-data-dir=(?:"([^"]+)"|([^\\s"]+))')
+        foreach ($hit in $m) {
+          $rawDir = if ($hit.Groups[1].Success) { $hit.Groups[1].Value } else { $hit.Groups[2].Value }
+          if (-not [string]::IsNullOrWhiteSpace($rawDir)) {
+            $normDir = $rawDir.TrimEnd('\\', '/')
+            try { $normDir = [IO.Path]::GetFullPath($rawDir).TrimEnd('\\', '/') } catch {}
+            if ([StringComparer]::OrdinalIgnoreCase.Equals($normDir, $expectedProfile)) {
+              $isMatch = $true
+              break
+            }
+          }
+        }
+      } elseif ('${escapePsSingleQuoted(mode)}' -eq 'installed') {
+        if (($cmd -match '(?i)--app=\\"?http://127\\.0\\.0\\.1:') -and ($cmd -match '(?i)\\\\DGC_RigPulse\\\\app-profile')) {
+          $isMatch = $true
+        }
+      }
+      if ($isMatch) {
+        $matched += [PSCustomObject]@{
+          Pid = [int]$b.ProcessId
+          IsAppMode = ($cmd -match '(?i)--app=\\"?http://127\\.0\\.0\\.1:')
+        }
+      }
+    }
+    if ($matched.Count -eq 0) { return }
+
+    $win32Loaded = $false
+    try {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class RigPulseWinClose {
+  private const uint WM_CLOSE = 0x0010;
+  private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder sb, int max);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  public static int[] CloseMatchingWindows(int[] pids) {
+    var target = new HashSet<int>(pids);
+    var closed = new HashSet<int>();
+    EnumWindows((hWnd, lParam) => {
+      if (!IsWindowVisible(hWnd)) return true;
+      uint wp; GetWindowThreadProcessId(hWnd, out wp);
+      if (!target.Contains((int)wp)) return true;
+      var sb = new StringBuilder(512);
+      int n = GetWindowTextW(hWnd, sb, sb.Capacity);
+      string title = n > 0 ? sb.ToString() : "";
+      if (title.IndexOf("RigPulse", StringComparison.OrdinalIgnoreCase) >= 0 ||
+          title.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0 ||
+          title.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0) {
+        PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        closed.Add((int)wp);
+      }
+      return true;
+    }, IntPtr.Zero);
+    var arr = new int[closed.Count];
+    closed.CopyTo(arr);
+    return arr;
+  }
+  public static bool HasAnyVisibleWindow(int pid) {
+    bool found = false;
+    EnumWindows((hWnd, lParam) => {
+      if (!IsWindowVisible(hWnd)) return true;
+      uint wp; GetWindowThreadProcessId(hWnd, out wp);
+      if ((int)wp == pid) { found = true; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@ -ErrorAction Stop
+      $win32Loaded = $true
+    } catch {}
+
+    $targetPids = [int[]]@($matched | ForEach-Object { $_.Pid })
+    $closedPids = @()
+    if ($win32Loaded) {
+      $closedPids = @([RigPulseWinClose]::CloseMatchingWindows($targetPids))
+    } else {
+      foreach ($m in $matched) {
+        $gp = Get-Process -Id $m.Pid -ErrorAction SilentlyContinue
+        if ($gp -and ($gp.MainWindowTitle -match 'RigPulse|127\\.0\\.0\\.1|localhost')) {
+          [void]$gp.CloseMainWindow()
+          $closedPids += $m.Pid
+        }
+      }
+    }
+    if ($closedPids.Count -eq 0) { return }
+
+    # Wait up to 4 seconds for Chromium to close cleanly and release app-profile SingletonLock
+    for ($w = 0; $w -lt 26; $w++) {
+      $stillOpen = @($closedPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+      if ($stillOpen.Count -eq 0) { return }
+      Start-Sleep -Milliseconds 150
+    }
+
+    # Only force-close a dedicated --app RigPulse browser process if it has no remaining visible windows (e.g., hung shutdown)
+    foreach ($m in $matched) {
+      if ($closedPids -notcontains $m.Pid -or -not $m.IsAppMode) { continue }
+      $stillProc = Get-Process -Id $m.Pid -ErrorAction SilentlyContinue
+      if (-not $stillProc) { continue }
+      if ($win32Loaded -and [RigPulseWinClose]::HasAnyVisibleWindow($m.Pid)) { continue }
+      Stop-Process -Id $m.Pid -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 300
+  } catch {}
 }
 `;
 
@@ -1397,8 +1576,10 @@ if (-not $reopened) {
 ${startSnippet}
 $installer = '${safeArtifact}'
 ${pidWaitSnippet}
+${closeAppWindowsSnippet}
 ${authenticodePsHelper}
 try {
+  Close-RigPulseAppWindows
   # Re-verify SHA-256 and Authenticode right before elevated execution to eliminate download-to-run TOCTOU
   $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
   if (-not $expectedHash -or $actualHash -ne $expectedHash) {
@@ -1421,7 +1602,7 @@ try {
   $startParams = @{
     FilePath = $installer
     # Without its Cancel button, because the installer would not put the replaced files back
-    ArgumentList = @('/SP-', '/SILENT', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS')
+    ArgumentList = @('/SP-', '/SILENT', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS')
     PassThru = $true
     Wait = $true
   }
@@ -1455,11 +1636,24 @@ $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
 $stageDir = Join-Path $stagingRoot ('dgc-rigpulse-stage-' + [Guid]::NewGuid().ToString('N'))
 $backupDir = Join-Path $appDir ('.update-backup-' + $stamp + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
 ${pidWaitSnippet}
+${closeAppWindowsSnippet}
 ${authenticodePsHelper}
+function Invoke-WithRetry([scriptblock]$Action, [int]$Attempts = 8, [int]$DelayMs = 400) {
+  for ($try = 1; $try -le $Attempts; $try++) {
+    try {
+      & $Action
+      return
+    } catch {
+      if ($try -ge $Attempts) { throw }
+      Start-Sleep -Milliseconds $DelayMs
+    }
+  }
+}
 $movedItems = @()
 $createdItems = @()
 $updateSucceeded = $false
 try {
+  Close-RigPulseAppWindows
   # Open archive once with FileShare::Read, hash that handle, rewind, and extract from the same stream (zero TOCTOU)
   Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -1562,12 +1756,12 @@ try {
     $bak = Join-Path $backupDir $dirName
     if (Test-Path -LiteralPath $src) {
       if (Test-Path -LiteralPath $dst) {
-        Move-Item -LiteralPath $dst -Destination $bak -Force
+        Invoke-WithRetry { Move-Item -LiteralPath $dst -Destination $bak -Force }
         $movedItems += $dirName
       } else {
         $createdItems += $dirName
       }
-      Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+      Invoke-WithRetry { Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force }
     }
   }
 
@@ -1577,12 +1771,12 @@ try {
     $bakFile = Join-Path $backupDir $fileName
     if (Test-Path -LiteralPath $srcFile) {
       if (Test-Path -LiteralPath $dstFile) {
-        Move-Item -LiteralPath $dstFile -Destination $bakFile -Force
+        Invoke-WithRetry { Move-Item -LiteralPath $dstFile -Destination $bakFile -Force }
         $movedItems += $fileName
       } else {
         $createdItems += $fileName
       }
-      Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+      Invoke-WithRetry { Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force }
     }
   }
 
@@ -1600,15 +1794,28 @@ try {
       Remove-Item -LiteralPath $dstNew -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
+  $unrestored = @()
   foreach ($itemName in $movedItems) {
     $dstItem = Join-Path $appDir $itemName
     $bakItem = Join-Path $backupDir $itemName
     if (Test-Path -LiteralPath $bakItem) {
       if (Test-Path -LiteralPath $dstItem) {
-        Remove-Item -LiteralPath $dstItem -Recurse -Force -ErrorAction SilentlyContinue
+        for ($r = 0; $r -lt 4; $r++) {
+          Remove-Item -LiteralPath $dstItem -Recurse -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path -LiteralPath $dstItem)) { break }
+          Start-Sleep -Milliseconds 250
+        }
       }
-      Move-Item -LiteralPath $bakItem -Destination $dstItem -Force -ErrorAction SilentlyContinue
+      # Never Move-Item into an existing directory (would nest backup inside $dstItem as dstItem\\itemName)
+      if (-not (Test-Path -LiteralPath $dstItem)) {
+        Move-Item -LiteralPath $bakItem -Destination $dstItem -Force -ErrorAction SilentlyContinue
+      } else {
+        $unrestored += $itemName
+      }
     }
+  }
+  if ($unrestored.Count -gt 0) {
+    $detail = "$detail (Backup preserved at $backupDir for locked items: $($unrestored -join ', '))"
   }
   Save-UpdateProblem $detail
 } finally {
@@ -1644,7 +1851,9 @@ async function spawnWindowsUpdateHelper(options) {
   try {
     await startUpdateHelper(scriptPath, stagingRoot);
   } catch (err) {
-    await fs.unlink(scriptPath).catch(() => {});
+    if (!fsSync.existsSync(path.join(stagingRoot, UPDATE_LOCK_FILE))) {
+      await fs.unlink(scriptPath).catch(() => {});
+    }
     throw err;
   }
 }
@@ -1674,16 +1883,27 @@ async function startUpdateHelper(scriptPath, stagingRoot) {
     { timeoutMs: HELPER_START_TIMEOUT_MS }
   );
   const helperPid = Number.parseInt(started.stdout, 10);
-  const giveUpAt = Date.now() + HELPER_START_TIMEOUT_MS;
-  while (isProcessRunning(helperPid) && Date.now() < giveUpAt) {
+  const hasValidPid = started.ok && Number.isInteger(helperPid) && helperPid > 0;
+  if (hasValidPid) {
+    const giveUpAt = Date.now() + HELPER_START_TIMEOUT_MS;
+    while (isProcessRunning(helperPid) && Date.now() < giveUpAt) {
+      if (fsSync.existsSync(lockPath)) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     if (fsSync.existsSync(lockPath)) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  if (isProcessRunning(helperPid)) {
-    try {
-      process.kill(helperPid);
-    } catch {
-      // ignore if helper exited just before kill
+    if (isProcessRunning(helperPid)) {
+      try {
+        process.kill(helperPid);
+      } catch {
+        // ignore if helper exited just before kill
+      }
+    }
+  } else {
+    // PowerShell wrapper may have timed out just after spawning the helper; give the lock a brief window
+    const briefWaitUntil = Date.now() + 2000;
+    while (Date.now() < briefWaitUntil) {
+      if (fsSync.existsSync(lockPath)) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
   throw new Error(
@@ -1692,6 +1912,7 @@ async function startUpdateHelper(scriptPath, stagingRoot) {
 }
 
 function isProcessRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     return process.kill(pid, 0);
   } catch {
@@ -1699,7 +1920,7 @@ function isProcessRunning(pid) {
   }
 }
 
-export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
+export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateStarting } = {}) {
   if (
     installInFlight ||
     installState.phase === 'downloading' ||
@@ -1714,6 +1935,12 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
     return {
       ok: false,
       error: 'In-app auto-install is disabled for Git source checkouts. Run "git pull; npm.cmd run build:exe" instead.',
+    };
+  }
+  if (installMode === 'scoop') {
+    return {
+      ok: false,
+      error: 'This copy was installed with Scoop. Run "scoop update dgc-rigpulse" in PowerShell to update it cleanly.',
     };
   }
 
@@ -1887,7 +2114,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       ...installState,
       phase: 'installing',
       progressPct: 100,
-      message: `Downloaded and checked. DGC_RigPulse now closes to install version ${latest.latestVersion} and then opens again in a new window. You can close this one.`,
+      message: `Downloaded and checked. Closing DGC_RigPulse to install version ${latest.latestVersion} and opening the updated app...`,
     };
 
     const pendingPath = path.join(updatesDir, PENDING_UPDATE_FILE);
@@ -1915,6 +2142,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
         stagingRoot: updatesDir,
         appDir: PROJECT_ROOT,
         serverPid: process.pid,
+        appProfileDir: resolveAppProfileDirForUpdater(installMode),
         authenticodePolicy: {
           requireSigned: mustRequireSigned || Boolean(authenticodeOutcome.signed),
           expectedThumbprint: authenticodeOutcome.thumbprint || '',
@@ -1927,7 +2155,12 @@ export async function downloadAndInstallUpdate({ onShutdownRequested } = {}) {
       throw spawnErr;
     }
 
-    // 5. The helper is waiting for this server to close. The next start records how the update went.
+    // 5. Notify connected windows so they can close cleanly, then stop this server for the update helper.
+    try {
+      onUpdateStarting?.({ version: latest.latestVersion, mode: installMode });
+    } catch {
+      // ignore SSE notification error
+    }
     refuseNewWork();
     stopTelemetryWorker();
     if (typeof onShutdownRequested === 'function') {
@@ -1969,14 +2202,30 @@ function explainInstallError(err) {
 }
 
 let lastUpdateResult = null;
+let lastUpdateHelperBusy = false;
 
 /**
  * How the most recent update ended, or null when none was started since the last time this was asked.
  * The first call after a start looks it up and adds it to the history.
  */
 export function getLastUpdateResult() {
-  lastUpdateResult ??= readLastUpdateResult(PROJECT_ROOT, getAppVersion()).catch(() => null);
-  return lastUpdateResult;
+  if (lastUpdateResult && !lastUpdateHelperBusy) {
+    return lastUpdateResult;
+  }
+  const probe = readLastUpdateResultInternal(PROJECT_ROOT, getAppVersion())
+    .then(({ result, helperBusy }) => {
+      lastUpdateHelperBusy = helperBusy;
+      if (helperBusy && lastUpdateResult === probe) {
+        lastUpdateResult = null;
+      }
+      return result;
+    })
+    .catch(() => {
+      lastUpdateHelperBusy = false;
+      return null;
+    });
+  lastUpdateResult = probe;
+  return probe;
 }
 
 async function readJsonIfPresent(filePath) {
@@ -2007,7 +2256,8 @@ function describeUpdateProblem(problem) {
   return 'It was cut short, for example because the PC was switched off.';
 }
 
-export async function readLastUpdateResult(appDir, currentVersion) {
+async function readLastUpdateResultInternal(appDir, currentVersion) {
+  let helperBusy = false;
   // An elevated update keeps its files in the protected folder, any other one in the data folder
   for (const root of [resolveProtectedAdminRoot(), getDataDir()]) {
     const dir = path.join(root, 'updates');
@@ -2025,7 +2275,10 @@ export async function readLastUpdateResult(appDir, currentVersion) {
       () => true,
       () => false
     );
-    if (!helperIsDone) continue;
+    if (!helperIsDone) {
+      helperBusy = true;
+      continue;
+    }
 
     const problemPath = path.join(dir, UPDATE_PROBLEM_FILE);
     const problem = await readJsonIfPresent(problemPath);
@@ -2056,7 +2309,15 @@ export async function readLastUpdateResult(appDir, currentVersion) {
     }).catch(() => {});
     await fs.rm(problemPath, { force: true }).catch(() => {});
     await fs.rm(pendingPath, { force: true }).catch(() => {});
-    return { outcome: installed ? 'installed' : 'failed', version: pending.to, message };
+    return {
+      result: { outcome: installed ? 'installed' : 'failed', version: pending.to, message },
+      helperBusy: false,
+    };
   }
-  return null;
+  return { result: null, helperBusy };
+}
+
+export async function readLastUpdateResult(appDir, currentVersion) {
+  const { result } = await readLastUpdateResultInternal(appDir, currentVersion);
+  return result;
 }

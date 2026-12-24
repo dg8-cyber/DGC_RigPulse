@@ -535,7 +535,8 @@ export function parsePowerCfgList(stdout) {
 
 let powerPlansInFlight = null;
 
-export async function getPowerPlans() {
+export async function getPowerPlans({ fresh = false } = {}) {
+  if (fresh) return getPowerPlansImpl();
   if (powerPlansInFlight) return powerPlansInFlight;
   const run = getPowerPlansImpl();
   powerPlansInFlight = run;
@@ -673,7 +674,7 @@ async function unlockUltimatePerformancePlanInternal() {
           };
         }
 
-        const after = await getPowerPlans();
+        const after = await getPowerPlans({ fresh: true });
         const createdPlan = after.ok
           ? after.plans.find((p) => p.guid === newGuid)
           : { guid: newGuid, name: planName, active: false };
@@ -695,7 +696,7 @@ async function unlockUltimatePerformancePlanInternal() {
         };
       },
       isUnchanged: async () => {
-        const now = await getPowerPlans();
+        const now = await getPowerPlans({ fresh: true });
         return now.ok && !now.plans.some((p) => p.guid === newGuid);
       },
     }
@@ -708,7 +709,7 @@ export async function setPowerPlan(guid, { skipAudit = false, expectedGuid = nul
     return { ok: false, error: 'Invalid power plan GUID.' };
   }
 
-  const current = await getPowerPlans();
+  const current = await getPowerPlans({ fresh: true });
   if (!current.ok) {
     return { ok: false, error: current.error || 'Failed to query Windows power plans.' };
   }
@@ -751,7 +752,7 @@ export async function setPowerPlan(guid, { skipAudit = false, expectedGuid = nul
     {
       change,
       isUnchanged: async () => {
-        const now = await getPowerPlans();
+        const now = await getPowerPlans({ fresh: true });
         return now.ok && now.plans.find((p) => p.active)?.guid === prevActive?.guid;
       },
     }
@@ -1099,6 +1100,7 @@ async function getStartupItemsImpl() {
         }
         $cmdStr = [string]$p.Value
         $exePath = Resolve-StartupPath $cmdStr
+        $fi = $null
         $targetExists = $null
         $fileSizeBytes = $null
         $publisher = $null
@@ -1146,7 +1148,9 @@ async function getStartupItemsImpl() {
                     }
                   }
                 } catch {}
-                $sigCache[$sigKey] = @{ status = $signatureStatus; subject = $signerSubject; size = $curSize; mtime = $curMtime }
+                if ($signatureStatus -and $signatureStatus -ne 'UnknownError') {
+                  $sigCache[$sigKey] = @{ status = $signatureStatus; subject = $signerSubject; size = $curSize; mtime = $curMtime }
+                }
               }
             }
           } catch { }
@@ -1195,7 +1199,8 @@ async function getStartupItemsImpl() {
       typeof item.fileSizeBytes === 'number' &&
       typeof item.fileMtimeTicks === 'string' &&
       item.fileMtimeTicks &&
-      item.signatureStatus
+      item.signatureStatus &&
+      item.signatureStatus !== 'UnknownError'
     ) {
       const key = item.executablePath.toLowerCase();
       if (startupSigCache.size >= MAX_STARTUP_SIG_CACHE && !startupSigCache.has(key)) {
@@ -2279,7 +2284,7 @@ async function restoreAuditEntry(entry, { force }) {
     if (!GUID_REGEX.test(createdGuid)) {
       return { ok: false, error: 'Invalid saved power plan GUID in audit entry.' };
     }
-    const currentPlans = await getPowerPlans();
+    const currentPlans = await getPowerPlans({ fresh: true });
     const activePlan = currentPlans.ok ? currentPlans.plans.find((p) => p.active) : null;
     if (activePlan && activePlan.guid === createdGuid) {
       const fallbackPlan =

@@ -238,6 +238,7 @@ export function DiagnosticsView({
           apiGet<NetworkDiagSnapshot>('/api/diagnostics/network', effectiveSignal),
         ]);
         if (effectiveSignal.aborted || !mountedRef.current || seq !== loadSeqRef.current) return false;
+        coreDoneRef.current = true;
 
         const errors: string[] = [];
 
@@ -352,6 +353,7 @@ export function DiagnosticsView({
   }, []);
 
   const coreLoadedRef = useRef(false);
+  const coreDoneRef = useRef(false);
 
   useEffect(() => {
     if ((tab === 'integrity' || tab === 'network') && !coreLoadedRef.current) {
@@ -383,6 +385,9 @@ export function DiagnosticsView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (!coreDoneRef.current) {
+        coreLoadedRef.current = false;
+      }
       loadAbortRef.current?.abort();
       reliabilityAbortRef.current?.abort();
       socketsAbortRef.current?.abort();

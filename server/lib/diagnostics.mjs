@@ -822,28 +822,50 @@ export function summarizePingSamples(timesMs, sentCount) {
 }
 
 export async function runNetworkProbe() {
-  // Resolve the active IPv4 default gateway directly via .NET NetworkInterface (~50ms vs 1.2-17s for full Get-NetAdapter/Route CIM)
-  const staticTargetsJson = JSON.stringify(STATIC_PING_TARGETS);
+  // Resolve the active IPv4 default gateway via Find-NetRoute (lowest-metric route, ~35ms),
+  // falling back to .NET NetworkInterface only when Find-NetRoute returns nothing.
   const pingScript = `
     $gwIp = $null
     $gwName = $null
     try {
-      foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
-        if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
-        $props = $nic.GetIPProperties()
-        if (-not $props) { continue }
-        foreach ($gw in $props.GatewayAddresses) {
-          if ($gw -and $gw.Address -and $gw.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
-            $addr = $gw.Address.ToString()
-            if ($addr -and $addr -ne '0.0.0.0') {
-              $gwIp = $addr
-              $gwName = [string]$nic.Name
-              break
+      $allNics = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
+      $nicByIndex = @{}
+      foreach ($nic in $allNics) {
+        try {
+          $v4 = $nic.GetIPProperties().GetIPv4Properties()
+          if ($v4) { $nicByIndex[[int]$v4.Index] = [string]$nic.Name }
+        } catch {}
+      }
+      $route = @(Find-NetRoute -RemoteIPAddress '1.1.1.1' -ErrorAction SilentlyContinue) |
+        Where-Object { $_ -and $_.NextHop -and $_.NextHop -ne '0.0.0.0' } |
+        Select-Object -First 1
+      if ($route) {
+        $gwIp = [string]$route.NextHop
+        $ifIdx = [int]$route.InterfaceIndex
+        if ($nicByIndex.ContainsKey($ifIdx)) {
+          $gwName = $nicByIndex[$ifIdx]
+        } elseif ($route.InterfaceAlias) {
+          $gwName = [string]$route.InterfaceAlias
+        }
+      }
+      if (-not $gwIp) {
+        foreach ($nic in $allNics) {
+          if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+          if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+          $props = $nic.GetIPProperties()
+          if (-not $props) { continue }
+          foreach ($gw in $props.GatewayAddresses) {
+            if ($gw -and $gw.Address -and $gw.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+              $addr = $gw.Address.ToString()
+              if ($addr -and $addr -ne '0.0.0.0') {
+                $gwIp = $addr
+                $gwName = [string]$nic.Name
+                break
+              }
             }
           }
+          if ($gwIp) { break }
         }
-        if ($gwIp) { break }
       }
     } catch {}
 
@@ -2105,10 +2127,15 @@ async function getActiveSocketsDiagnosticsImpl() {
       : [];
 
   const normalized = normalizeActiveSocketsSnapshot(rawTcp, rawUdp, rawProcs);
+  const unreadable = [
+    ...(res.data.tcpOk === false ? ['tcp'] : []),
+    ...(res.data.udpOk === false ? ['udp'] : []),
+  ];
   return {
     ok: true,
     scannedAt: new Date().toISOString(),
     isAdmin,
+    unreadable,
     ...normalized,
   };
 }

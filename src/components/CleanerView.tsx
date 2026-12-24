@@ -175,6 +175,7 @@ export function CleanerView({
   const scanSeqRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
   const scanAttemptedRef = useRef(Boolean(initialJunk));
+  const scanCompletedRef = useRef(Boolean(initialJunk));
   const storageOverviewSeqRef = useRef(0);
   const storageOverviewAbortRef = useRef<AbortController | null>(null);
   const storageAnalyzeAbortRef = useRef<AbortController | null>(null);
@@ -197,6 +198,7 @@ export function CleanerView({
     try {
       const data = await apiGet<CleanerScanResult & { ok: true }>('/api/cleaner/scan', effectiveSignal);
       if (effectiveSignal.aborted || !mountedRef.current || seq !== scanSeqRef.current) return;
+      scanCompletedRef.current = true;
       setScanState({ status: 'ready', data });
       recordPcCheckResult('cleaner', { junk: data });
       // Auto-select safe, non-zero, non-blocked targets
@@ -215,6 +217,7 @@ export function CleanerView({
       setSelectedIds(defaults);
     } catch (err) {
       if (effectiveSignal.aborted || !mountedRef.current || seq !== scanSeqRef.current) return;
+      scanCompletedRef.current = true;
       setScanState({
         status: 'error',
         error: err instanceof Error ? err.message : 'Cache scan failed.',
@@ -298,6 +301,9 @@ export function CleanerView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (!scanCompletedRef.current) {
+        scanAttemptedRef.current = false;
+      }
       scanAbortRef.current?.abort();
       storageOverviewAbortRef.current?.abort();
       storageAnalyzeAbortRef.current?.abort();

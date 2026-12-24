@@ -734,6 +734,9 @@ const WINGET_PROGRESS_RE =
  */
 export function readWingetUpgradeAnswer(res) {
   if (res.notStarted) return { ok: false, error: res.stderr };
+  if (res.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return { ok: false, error: res.stderr || 'Winget sent more text than RigPulse can read.' };
+  }
   const { hasTable, items, unreadableCount } = readWingetUpgradeTable(res.stdout);
   const upgrades = items.filter((item) => !item.source || item.source.toLowerCase() === 'winget');
   if (upgrades.length > 0) {

@@ -289,6 +289,7 @@ export function OptimizerView({
   const hasBatteryRef = useRef(hasBattery);
   hasBatteryRef.current = hasBattery;
   const initialHasBatteryRef = useRef(hasBattery);
+  const presetsSeqRef = useRef(0);
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
@@ -300,6 +301,7 @@ export function OptimizerView({
         effectiveSignal = controller.signal;
       }
       const seq = ++loadSeqRef.current;
+      const presetsSeq = ++presetsSeqRef.current;
       setLoading(true);
       setPlansError(null);
       setTweaksError(null);
@@ -349,7 +351,9 @@ export function OptimizerView({
         }
 
         if (presetResult.status === 'fulfilled') {
-          setPresets(presetResult.value.presets);
+          if (presetsSeq === presetsSeqRef.current) {
+            setPresets(presetResult.value.presets);
+          }
         } else {
           errors.push(
             presetResult.reason instanceof Error
@@ -387,13 +391,14 @@ export function OptimizerView({
   useEffect(() => {
     if (hasBattery === initialHasBatteryRef.current) return;
     initialHasBatteryRef.current = hasBattery;
+    const presetsSeq = ++presetsSeqRef.current;
     const controller = new AbortController();
     apiGet<{ ok: true; presets: OptimizerPreset[] }>(
       `/api/optimizer/presets?hasBattery=${hasBattery ? '1' : '0'}`,
       controller.signal
     )
       .then((res) => {
-        if (!controller.signal.aborted && mountedRef.current) {
+        if (!controller.signal.aborted && mountedRef.current && presetsSeq === presetsSeqRef.current) {
           setPresets(res.presets);
         }
       })

@@ -548,6 +548,7 @@ export interface ActiveSocketsSnapshot {
   scannedAt: string;
   isAdmin: boolean;
   truncated: boolean;
+  unreadable?: Array<'tcp' | 'udp'>;
   summary: {
     totalSockets: number;
     listeningCount: number;
@@ -868,7 +869,7 @@ export interface UpdaterStatus {
   ok: true;
   currentVersion: string;
   repo: string;
-  installMode: 'installed' | 'portable' | 'source';
+  installMode: 'installed' | 'portable' | 'scoop' | 'source';
   autoCheckUpdates: boolean;
   lastCheckedAt: string | null;
   state:

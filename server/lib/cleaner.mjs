@@ -1331,13 +1331,13 @@ export async function cleanSelectedTargets(targetIds) {
           Clear-RecycleBin -Force -ErrorAction Stop
         } catch {
           $msg = [string]$_.Exception.Message
+          $clearErr = $msg
           $isItemNotFound = $_.Exception -is [System.Management.Automation.ItemNotFoundException]
           $isWin32Empty = ($_.Exception -is [System.ComponentModel.Win32Exception]) -and ($_.Exception.NativeErrorCode -in @(2, 3, 18, 203))
           if ($isItemNotFound -or $isWin32Empty -or (($msg -notmatch 'not\\s+empty|access\\s+is\\s+denied') -and ($msg -match 'cannot find the path|is empty|no items|0x80070002'))) {
             $status = 'EMPTY'
           } else {
             $status = 'ERROR'
-            $clearErr = $msg
           }
         }
         $after = Measure-Bin
@@ -1382,9 +1382,10 @@ export async function cleanSelectedTargets(targetIds) {
       const deleted = canMeasureDelta ? Math.max(0, before.files - after.files) : 0;
       const remaining = after.ok ? after.files : null;
       const reportedRemaining = after.ok ? after.files : 0;
-      const recycleWarning = !after.ok
-        ? 'Post-cleanup Recycle Bin verification query failed; remaining item count is unknown.'
-        : null;
+      const recycleWarning =
+        rbRes.ok && !after.ok
+          ? 'Post-cleanup Recycle Bin verification query failed; remaining item count is unknown.'
+          : null;
       totalBytesFreed += freed;
       totalFilesDeleted += deleted;
       totalSkipped += reportedRemaining;

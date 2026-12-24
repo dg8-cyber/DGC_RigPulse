@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { findWhatNeedsALook, usePcChecks } from '../lib/pcChecks';
-import { useDisks } from '../lib/useTelemetry';
+import { useDisks, useUpdatingToVersion } from '../lib/useTelemetry';
 import type { LinkedTab, NavSection, UpdaterStatus } from '../types/rigpulse';
 import { RigPulseMark } from './Sparkline';
 
@@ -59,6 +59,7 @@ export const Sidebar = memo(function Sidebar({
   updater,
 }: SidebarProps) {
   const findings = findWhatNeedsALook(usePcChecks(), useDisks(), Boolean(isAdmin));
+  const updatingToVersion = useUpdatingToVersion();
 
   return (
     <aside className="sticky top-0 flex h-screen w-[236px] shrink-0 flex-col overflow-y-auto border-r border-border bg-card px-4 py-5">
@@ -125,7 +126,11 @@ export const Sidebar = memo(function Sidebar({
           <span className="text-[11px] font-medium text-ink-muted">
             Version
           </span>
-          {updater?.updateAvailable && updater.latestVersion ? (
+          {updatingToVersion ? (
+            <span className="rounded-md bg-emerald-strong px-2 py-0.5 font-mono text-[11px] font-semibold text-white dark:bg-emerald-accent dark:text-anchor">
+              Updating...
+            </span>
+          ) : updater?.updateAvailable && updater.latestVersion ? (
             <button
               type="button"
               onClick={() => onSelect('safety')}

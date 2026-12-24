@@ -1723,7 +1723,7 @@ export async function removeDefenderExclusion({ type, value } = {}, { skipAudit 
       {
         change,
         isUnchanged: async () => {
-          const now = await getDefenderExclusions();
+          const now = await getDefenderExclusionsImpl({ includeStatus: false });
           return now.ok && isListed(now);
         },
       }
@@ -2897,6 +2897,11 @@ export function normalizeFirewallAppRules(rawRules = [], { isAdmin = false } = {
       riskLabel = 'Open on Public Wi-Fi';
       riskReason =
         'Allows incoming connections even on Public Wi-Fi (coffee shops, hotels, untrusted networks).';
+    } else if (profiles.includes('Unknown')) {
+      risk = 'review';
+      riskLabel = 'Unknown Profile';
+      riskReason =
+        'Allowed to accept incoming connections, but Windows reported an unrecognized network profile.';
     } else {
       risk = 'review';
       riskLabel = 'Private Network';

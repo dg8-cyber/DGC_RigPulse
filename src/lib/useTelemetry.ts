@@ -30,6 +30,7 @@ export interface TelemetryStoreState {
   connected: boolean;
   connectionError: string | null;
   refreshing: boolean;
+  updatingToVersion: string | null;
 }
 
 export interface UseTelemetryResult extends TelemetryStoreState {
@@ -62,6 +63,7 @@ let state: TelemetryStoreState = {
   connected: false,
   connectionError: null,
   refreshing: false,
+  updatingToVersion: null,
 };
 
 function computeNextPeaks(prev: TelemetrySessionPeaks, snap: TelemetrySnapshot): TelemetrySessionPeaks {
@@ -133,6 +135,7 @@ let refCount = 0;
 let activeSource: EventSource | null = null;
 let probeController: AbortController | null = null;
 let retryTimer: number | null = null;
+let closeWindowTimer: number | null = null;
 let reconnectAttempt = 0;
 let connectGeneration = 0;
 let refreshInFlightCount = 0;
@@ -193,7 +196,7 @@ function clearRetryTimer() {
 }
 
 function scheduleReconnect(generation: number, reason?: string) {
-  if (generation !== connectGeneration || refCount <= 0) return;
+  if (generation !== connectGeneration || refCount <= 0 || state.updatingToVersion !== null) return;
   clearRetryTimer();
   const delay = Math.min(MAX_RETRY_MS, INITIAL_RETRY_MS * Math.pow(2, reconnectAttempt));
   reconnectAttempt += 1;
@@ -208,8 +211,39 @@ function scheduleReconnect(generation: number, reason?: string) {
   }, delay);
 }
 
+/**
+ * Latches the window into an intentional update-restart state: stops SSE reconnects/error banners
+ * and attempts to close this window cleanly before the detached update helper launches the new one.
+ */
+export function beginUpdateRestart(version?: string | null) {
+  const label = typeof version === 'string' && version.trim() ? version.trim() : 'the new version';
+  connectGeneration += 1;
+  clearRetryTimer();
+  abortActiveProbe();
+  activeSource?.close();
+  activeSource = null;
+  if (state.updatingToVersion !== label || state.connected || state.connectionError !== null) {
+    setState({
+      connected: false,
+      connectionError: null,
+      updatingToVersion: label,
+    });
+  }
+  if (closeWindowTimer === null && typeof window !== 'undefined') {
+    closeWindowTimer = window.setTimeout(() => {
+      closeWindowTimer = null;
+      try {
+        window.close();
+      } catch {
+        // Regular browser tabs may ignore window.close(); the OS update helper handles --app windows
+        // and the UI banner stays clean for manual tabs.
+      }
+    }, 450);
+  }
+}
+
 async function openStream(generation: number) {
-  if (generation !== connectGeneration || refCount <= 0) return;
+  if (generation !== connectGeneration || refCount <= 0 || state.updatingToVersion !== null) return;
   try {
     const token = await getSessionToken();
     if (generation !== connectGeneration || refCount <= 0) return;
@@ -257,8 +291,18 @@ async function openStream(generation: number) {
       }
     });
 
-    es.onerror = () => {
+    es.addEventListener('updating', (evt) => {
       if (generation !== connectGeneration || refCount <= 0) return;
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as { version?: string };
+        beginUpdateRestart(data?.version ?? null);
+      } catch {
+        beginUpdateRestart(null);
+      }
+    });
+
+    es.onerror = () => {
+      if (generation !== connectGeneration || refCount <= 0 || state.updatingToVersion !== null) return;
       setState({ connected: false });
       // Preserve last known runningJobs across transient EventSource blips so active-job banners
       // and guards don't flicker; the server always emits a fresh `jobs` frame upon reconnect.
@@ -363,6 +407,9 @@ export async function refreshTelemetrySnapshot(): Promise<
 export async function retryTelemetryStream(): Promise<
   { ok: true } | { ok: false; error: string }
 > {
+  if (state.updatingToVersion !== null) {
+    return { ok: false, error: 'DGC_RigPulse is restarting to install an update.' };
+  }
   if (refCount > 0) {
     connectGeneration += 1;
     reconnectAttempt = 0;
@@ -420,24 +467,28 @@ export interface TelemetryConnectionStatus {
   connected: boolean;
   connectionError: string | null;
   refreshing: boolean;
+  updatingToVersion: string | null;
 }
 
 let lastStatus: TelemetryConnectionStatus = {
   connected: state.connected,
   connectionError: state.connectionError,
   refreshing: state.refreshing,
+  updatingToVersion: state.updatingToVersion,
 };
 
 function getConnectionStatus(): TelemetryConnectionStatus {
   if (
     lastStatus.connected !== state.connected ||
     lastStatus.connectionError !== state.connectionError ||
-    lastStatus.refreshing !== state.refreshing
+    lastStatus.refreshing !== state.refreshing ||
+    lastStatus.updatingToVersion !== state.updatingToVersion
   ) {
     lastStatus = {
       connected: state.connected,
       connectionError: state.connectionError,
       refreshing: state.refreshing,
+      updatingToVersion: state.updatingToVersion,
     };
   }
   return lastStatus;
@@ -468,4 +519,9 @@ const NO_APPS: RunningApp[] = [];
 /** Running apps list (changes only on the ~8s apps refresh, not every 1.5s telemetry tick). */
 export function useRunningApps(): RunningApp[] {
   return useSyncExternalStore(subscribe, () => state.telemetry?.apps ?? NO_APPS);
+}
+
+/** Non-null once the app hands off to the updater to close and reopen the updated version. */
+export function useUpdatingToVersion(): string | null {
+  return useSyncExternalStore(subscribe, () => state.updatingToVersion, () => state.updatingToVersion);
 }

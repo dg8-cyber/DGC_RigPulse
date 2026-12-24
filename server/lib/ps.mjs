@@ -557,12 +557,21 @@ export function execFileWithTreeTimeout(
       terminate();
       if (!graceTimer && !settled) {
         graceTimer = setTimeout(() => {
-          if (settled || stopped) return;
+          if (settled) return;
           settled = true;
           cleanUp();
           closeOutput();
           child.unref?.();
-          reject(makeTimeoutError());
+          if (stopped) {
+            const stopErr = new Error('Operation was stopped.');
+            stopErr.stdout = emptyOut();
+            stopErr.stderr = emptyOut();
+            stopErr.timedOut = false;
+            stopErr.stopped = true;
+            reject(stopErr);
+          } else {
+            reject(makeTimeoutError());
+          }
         }, 700);
         graceTimer.unref?.();
       }
