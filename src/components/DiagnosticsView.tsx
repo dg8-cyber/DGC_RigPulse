@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -119,6 +119,9 @@ function getNetworkActionCopy(action: NetworkActionMeta) {
     }
   );
 }
+
+/** A crash is one row, but Windows can write several entries about it. */
+const listEntries = (ev: ReliabilityEventItem) => [ev, ...(ev.otherEntries ?? [])];
 
 function healthPillClass(health: IntegrityRunResult['health']): string {
   switch (health) {
@@ -572,19 +575,23 @@ export function DiagnosticsView({
   }
 
   async function handleCopyEvent(ev: ReliabilityEventItem) {
-    const lines = [
-      `${ev.title} [Event ${ev.eventId} · ${ev.provider} · ${ev.logName}]`,
-      ev.timestamp ? `Time (UTC): ${ev.timestamp}` : null,
-      ev.targetApp ? `Target: ${ev.targetApp}` : null,
-      ev.faultingModule ? `Faulting Module: ${ev.faultingModule}` : null,
-      ev.errorCode ? `Code: ${ev.errorCode}` : null,
-      '',
-      ev.details || ev.summary,
-    ]
-      .filter((l) => l !== null)
-      .join('\n');
+    const text = listEntries(ev)
+      .map((entry) =>
+        [
+          `${entry.title} [Event ${entry.eventId} · ${entry.provider} · ${entry.logName}]`,
+          entry.timestamp ? `Time (UTC): ${entry.timestamp}` : null,
+          entry.targetApp ? `Target: ${entry.targetApp}` : null,
+          entry.faultingModule ? `Faulting Module: ${entry.faultingModule}` : null,
+          entry.errorCode ? `Code: ${entry.errorCode}` : null,
+          '',
+          entry.details || entry.summary,
+        ]
+          .filter((l) => l !== null)
+          .join('\n')
+      )
+      .join('\n\n');
     try {
-      await navigator.clipboard.writeText(lines);
+      await navigator.clipboard.writeText(text);
       if (!mountedRef.current) return;
       setCopiedEventId(ev.id);
       if (copyEventTimerRef.current !== null) window.clearTimeout(copyEventTimerRef.current);
@@ -657,14 +664,15 @@ export function DiagnosticsView({
     return raw.filter((ev) => {
       if (reliabilityFilter !== 'all' && ev.category !== reliabilityFilter) return false;
       if (!q) return true;
-      return (
-        ev.title.toLowerCase().includes(q) ||
-        ev.provider.toLowerCase().includes(q) ||
-        String(ev.eventId).includes(q) ||
-        (ev.targetApp || '').toLowerCase().includes(q) ||
-        (ev.faultingModule || '').toLowerCase().includes(q) ||
-        (ev.errorCode || '').toLowerCase().includes(q) ||
-        ev.summary.toLowerCase().includes(q)
+      return listEntries(ev).some(
+        (entry) =>
+          entry.title.toLowerCase().includes(q) ||
+          entry.provider.toLowerCase().includes(q) ||
+          String(entry.eventId).includes(q) ||
+          (entry.targetApp || '').toLowerCase().includes(q) ||
+          (entry.faultingModule || '').toLowerCase().includes(q) ||
+          (entry.errorCode || '').toLowerCase().includes(q) ||
+          entry.summary.toLowerCase().includes(q)
       );
     });
   }, [reliability?.events, reliabilityFilter, reliabilityQuery]);
@@ -2308,6 +2316,7 @@ export function DiagnosticsView({
                 </div>
               ) : (
                 filteredReliabilityEvents.map((ev) => {
+                  const entries = listEntries(ev);
                   const expanded = expandedEventId === ev.id;
                   const severityClass =
                     ev.severity === 'critical'
@@ -2374,21 +2383,30 @@ export function DiagnosticsView({
 
                       {expanded && (
                         <div className="mt-3 flex flex-col gap-2">
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
-                            <span className="rounded-md bg-elevated px-2 py-0.5 font-mono font-medium text-ink-secondary numeric-table">
-                              Event {ev.eventId} · {ev.provider}
-                            </span>
-                            {ev.errorCode && (
-                              <span className="rounded-md border border-border bg-card px-2 py-0.5 font-mono font-semibold text-ink numeric-table">
-                                {ev.errorCode}
-                              </span>
-                            )}
-                          </div>
-                          {ev.details && (
-                            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-sunken p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
-                              {ev.details}
-                            </pre>
+                          {entries.length > 1 && (
+                            <p className="text-xs text-ink-secondary">
+                              Windows wrote {entries.length} entries about this one crash:
+                            </p>
                           )}
+                          {entries.map((entry) => (
+                            <Fragment key={entry.id}>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                                <span className="rounded-md bg-elevated px-2 py-0.5 font-mono font-medium text-ink-secondary numeric-table">
+                                  Event {entry.eventId} · {entry.provider}
+                                </span>
+                                {entry.errorCode && (
+                                  <span className="rounded-md border border-border bg-card px-2 py-0.5 font-mono font-semibold text-ink numeric-table">
+                                    {entry.errorCode}
+                                  </span>
+                                )}
+                              </div>
+                              {entry.details && (
+                                <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-sunken p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
+                                  {entry.details}
+                                </pre>
+                              )}
+                            </Fragment>
+                          ))}
                         </div>
                       )}
                     </div>

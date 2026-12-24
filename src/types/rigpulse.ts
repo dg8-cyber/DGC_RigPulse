@@ -492,6 +492,8 @@ export interface ReliabilityEventItem {
   errorCode: string | null;
   summary: string;
   details: string;
+  /** What else Windows wrote about the same crash. */
+  otherEntries?: ReliabilityEventItem[];
 }
 
 export interface ReliabilityMinidumpItem {

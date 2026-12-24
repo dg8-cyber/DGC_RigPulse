@@ -1262,6 +1262,42 @@ export function classifyReliabilityEvent(raw) {
   return null;
 }
 
+function timeOf({ timestamp }) {
+  const ms = timestamp ? Date.parse(timestamp) : 0;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+// Everything that Windows can write about one crash, the entry that says the most first: the error of the blue
+// screen, that the PC started without being shut down, and when Windows was last running.
+const CRASH_ENTRY_IDS = [1001, 41, 6008];
+const MAX_CRASH_ENTRY_GAP_MS = 3_600_000;
+
+/**
+ * Turns the entries about blue screens and sudden shutdowns into one per crash, which carries the others along.
+ * Windows writes them when it starts again, each at most once per crash, and always 41 first. So a 41, or a second
+ * entry of any other kind, belongs to the next crash, no matter how soon it comes. Each kind can be missing, mostly
+ * because the PC crashed again right away. Saving a large crash report can delay the 1001 entry by many minutes.
+ */
+function mergeCrashEntries(entries) {
+  const crashes = [];
+  for (const entry of entries.toSorted((a, b) => timeOf(a) - timeOf(b))) {
+    const crash = crashes.at(-1);
+    const isNextCrash =
+      !crash ||
+      entry.eventId === 41 ||
+      crash.some(({ eventId }) => eventId === entry.eventId) ||
+      timeOf(entry) - timeOf(crash.at(-1)) > MAX_CRASH_ENTRY_GAP_MS;
+    if (isNextCrash) crashes.push([entry]);
+    else crash.push(entry);
+  }
+  return crashes.map((crash) => {
+    const [main, ...otherEntries] = crash.sort(
+      (a, b) => CRASH_ENTRY_IDS.indexOf(a.eventId) - CRASH_ENTRY_IDS.indexOf(b.eventId)
+    );
+    return otherEntries.length > 0 ? { ...main, otherEntries } : main;
+  });
+}
+
 const RELIABILITY_LOG_LABELS = {
   'bsod-power': 'blue screens and sudden shutdowns',
   'app-crash': 'app crashes',
@@ -1280,21 +1316,21 @@ export function normalizeReliabilitySnapshot(
   const unreadable = Object.keys(RELIABILITY_LOG_LABELS).filter((category) =>
     rawUnreadable.includes(category)
   );
-  const events = [];
+  const entries = [];
   const seenIds = new Set();
 
   for (const raw of Array.isArray(rawEvents) ? rawEvents : []) {
     const item = classifyReliabilityEvent(raw);
     if (!item || seenIds.has(item.id)) continue;
     seenIds.add(item.id);
-    events.push(item);
+    entries.push(item);
   }
 
-  events.sort((a, b) => {
-    const ta = a.timestamp ? Date.parse(a.timestamp) : 0;
-    const tb = b.timestamp ? Date.parse(b.timestamp) : 0;
-    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
-  });
+  const isAboutCrash = ({ category }) => category === 'bsod-power';
+  const events = [
+    ...entries.filter((entry) => !isAboutCrash(entry)),
+    ...mergeCrashEntries(entries.filter(isAboutCrash)),
+  ].sort((a, b) => timeOf(b) - timeOf(a));
 
   let bsodPowerCount = 0;
   let appCrashCount = 0;
@@ -1432,7 +1468,8 @@ export async function getReliabilityDiagnostics({ days = 7 } = {}) {
     $appRules = "(Provider[@Name='Application Error'] and EventID=1000) or " +
       "(Provider[@Name='Application Hang'] and EventID=1002)"
 
-    Add-XmlLogEvents 'bsod-power' 'System' $shutdownRules 80
+    # Up to three entries per crash
+    Add-XmlLogEvents 'bsod-power' 'System' $shutdownRules 240
     Add-XmlLogEvents 'driver-hw' 'System' $hardwareRules 80
     Add-XmlLogEvents 'driver-hw' 'System' $driveRules 80
     Add-XmlLogEvents 'app-crash' 'Application' $appRules 80
