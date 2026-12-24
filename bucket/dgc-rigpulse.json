@@ -1,12 +1,12 @@
 {
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Transparent, zero-bloat Windows 10/11 performance optimizer, hardware inspector, dry-run deep cleaner, PC security center, and official driver/runtime health studio.",
   "homepage": "https://github.com/dg8-cyber/DGC_RigPulse",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.6.2/DGC_RigPulse-v1.6.2-win-x64-portable.zip",
-      "hash": "5ffff0e37af1e497459fce0f10c2ce93588185e609d828c4e925555ff74b2b42"
+      "url": "https://github.com/dg8-cyber/DGC_RigPulse/releases/download/v1.6.3/DGC_RigPulse-v1.6.3-win-x64-portable.zip",
+      "hash": "4b9fcd0a7135ad0d784f234e02aa9bf124edf9d685a9b193ef7788033d0f0dcf"
     }
   },
   "shortcuts": [
