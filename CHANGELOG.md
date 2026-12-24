@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-24
+
+### Changed
+- **Major Telemetry, Scanner, Launcher & Render Performance Pass** (`server/lib/telemetry-worker.ps1`, `server/index.mjs`, `server/lib/*.mjs`, `launcher/DGC_RigPulseLauncher.cs`, `vite.config.ts`, `src/lib/useTelemetry.ts`, `src/App.tsx`, views):
+  - Replaced `PerfFormatted` memory and GPU engine CIM queries in the telemetry worker with `PerfRaw` + delta computation, reused a single `CimSession`, and switched fixed-drive checks to `.NET DriveInfo` (cutting steady-state GPU telemetry ticks by ~516 ms every 3 seconds).
+  - Split the 8-second `apps` payload into a dedicated SSE `event: apps` stream, shrinking 1.5-second SSE telemetry ticks by ~29× (~30 KB → ~1 KB), and introduced narrow `useTelemetryStatus` / `useUptimeMinutes` / `useRunningApps` selectors plus `React.memo` so Overview cards stop re-rendering every 1.5 seconds.
+  - Added `/api/session/check` to unblock startup updater/PC checks immediately instead of stalling 1.6 seconds behind cold `/api/profile`, and switched SSE `401` probes to it.
+  - Replaced `getNetworkDiagnostics()` inside **Test Connection Quality** with a direct `.NET NetworkInterface` gateway lookup (~24× faster), switched **Scheduled Tasks** listing to `Schedule.Service` COM (~8× faster, with `Get-ScheduledTask` fallback), added a native `fltmc.exe` admin check (~9× faster, with PowerShell fallback), cached Startup Apps Authenticode signatures across calls, combined Recycle Bin clean into 1 PowerShell process, and added in-flight deduplication across all heavy backend endpoints.
+  - Tightened launcher readiness backoff and port-wait polling, stripped 181 KB of dead legacy `.woff` assets from `dist/`, hydrated secondary views from Overview check snapshots, and scoped header Refresh buttons to the active tab.
+
+### Fixed
+- **Backend Reliability & Edge-Case Hardening** (`server/index.mjs`, `server/lib/*.mjs`, `launcher/DGC_RigPulseLauncher.cs`, `scripts/DGC_RigPulse.iss`, `scripts/build-release.ps1`):
+  - Fixed SSE stream disconnects on back-to-back >16 KB frames, fixed `server.close()` / shutdown deadlocks with active SSE clients so `telemetry-worker.ps1` never orphans, and guarded `computeCpuUsage()` against sub-500ms `0%` resets.
+  - Added parent-PID cycle guards in `apps.mjs` and `slow-check-verdict.mjs`, fixed 32-bit `PercentProcessorPerformance_Base` rollover false throttling, prevented quarantined corrupt `audit-log.json` from resurrecting legacy history, fixed `ps.mjs` abort/timeout races and stdin grandchild output timeouts, and redacted custom bare `process` Defender exclusions while preserving standard Windows LOLBIN names.
+  - Mapped Defender `ThreatStatusID: 106` (Abandoned) to **Stopped** unless active, fixed unrecognized firewall profiles (`NotApplicable`) and bracketed firewall/task names, handled European comma-decimal DISM bars and SFC exit-code-1 pending reboots, matched duplicate network `InterfaceIndex` aliases cleanly, added non-admin TPM WMI registry fallback & 2-minute TTL cache in Hardware (plus UTC GPU/BIOS dates and multi-battery `InstanceName` joins), fixed `openPathInExplorer` on kernel-locked `pagefile.sys`/`hiberfil.sys`/`swapfile.sys` and async spawn errors, fixed `winget` `-AllUsers` fallback & `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` classification, preserved `DelayedAutostart` on service rollback, fixed non-admin Cleaner reclaimable totals, and tightened Authenticode multi-RDN validation & Windows 10 ESU eligibility to 22H2 (`19045`).
+  - Fixed launcher UTC− ZIP future-mtime relaunch kills and domain GPO `Object creator` ACL failures, purged stale `dist/` and `server/` on Inno Setup upgrades, and enforced Node `>= 22.15` in `build-release.ps1`.
+- **Client State & Polling Race Fixes** (`src/lib/pcChecks.ts`, `OverviewView`, `HardwareView`, `SecurityView`, `SafetyView`, `CleanerView`, `OptimizerView`, `DiagnosticsView`, `DriversView`): Version-gated Overview PC checks, wired Overview's Retry button to reconnect SSE, prevented Defender scan-status and Undo All polling races, stopped `hasBattery` resolution from aborting all Optimizer loads, and fixed minor UI state guards (Spec Sheet Shared VRAM label, exclusion double-click lock, uninstall confirmation reset, and `undoPrompt` visibility).
+
 ## [1.6.2] - 2026-12-24
 
 ### Changed
@@ -199,7 +217,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.5.0...v1.6.0
