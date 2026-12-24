@@ -750,8 +750,8 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   return (
     <div className="flex flex-col gap-5 pb-8">
       {/* Header + Sub-tab Switcher */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+        <div className="min-w-0 flex-1">
           <h1 className="font-display text-[24px] font-bold tracking-tight text-ink">
             PC Security
           </h1>
@@ -761,12 +761,12 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
             onClick={handleRefreshActive}
             disabled={isActiveLoading || (tab === 'privacy' && personalOffReason !== null)}
-            className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-60"
+            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-card px-3.5 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-60"
           >
             <RefreshCw size={14} className={cn(isActiveLoading && 'animate-spin')} />
             Refresh
@@ -778,7 +778,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       <div
         role="tablist"
         aria-label="PC Security sections"
-        className="flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-card p-1.5"
+        className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-card p-1.5"
       >
         {(
           [
@@ -849,18 +849,18 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
                 setBanner(null);
               }}
               className={cn(
-                'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-[13px] font-semibold transition-colors',
+                'inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-[12.5px] font-semibold transition-colors xl:px-3.5 xl:text-[13px]',
                 active
                   ? 'bg-anchor text-on-anchor shadow-sm dark:bg-emerald-accent dark:text-anchor'
                   : 'text-ink-secondary hover:bg-elevated hover:text-ink'
               )}
             >
-              <Icon size={15} strokeWidth={2} />
+              <Icon size={14} strokeWidth={2} className="shrink-0" />
               <span>{item.label}</span>
               {item.badge && (
                 <span
                   className={cn(
-                    'rounded-md px-1.5 py-0.5 text-[11px] font-bold',
+                    'whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-bold numeric-table',
                     item.badgeTone === 'danger'
                       ? 'bg-coral-strong text-white'
                       : 'bg-amber-strong text-white dark:bg-amber-accent dark:text-anchor'

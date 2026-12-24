@@ -733,7 +733,10 @@ export function DriversView({ isAdmin }: { isAdmin: boolean }) {
                         >
                           {formatDeviceClass(d.deviceClass)}
                         </td>
-                        <td className="max-w-[160px] truncate px-3 py-3 text-ink-secondary">
+                        <td
+                          title={d.provider || d.manufacturer || undefined}
+                          className="max-w-[220px] truncate px-3 py-3 text-ink-secondary"
+                        >
                           {d.provider || d.manufacturer || '—'}
                         </td>
                         <td className="px-3 py-3 font-mono text-[11.5px] text-ink numeric-table">

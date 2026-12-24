@@ -1350,9 +1350,15 @@ export function DiagnosticsView({
                   <span className="ml-1 font-sans text-sm font-medium text-ink-muted">ms</span>
                 </div>
                 <div className="mt-2 text-xs text-ink-secondary numeric-table">
-                  {network?.dnsCacheCount !== null && network?.dnsCacheCount !== undefined
-                    ? `${network.dnsCacheCount} saved lookups`
-                    : 'Default Windows lookup'}
+                  {probe
+                    ? `${probe.summary.dnsOkCount}/${probe.summary.dnsTotalCount} test sites resolved${
+                        network?.dnsCacheCount ? ` · ${network.dnsCacheCount} cached` : ''
+                      }`
+                    : network?.dnsCacheCount !== null && network?.dnsCacheCount !== undefined
+                      ? network.dnsCacheCount > 0
+                        ? `${network.dnsCacheCount} cached in Windows`
+                        : 'Windows DNS cache empty'
+                      : 'Default Windows lookup'}
                 </div>
               </div>
             </div>
@@ -1895,12 +1901,12 @@ export function DiagnosticsView({
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-border bg-elevated/30 text-[11px] font-semibold text-ink-muted">
-                      <th className="px-5 py-2.5">App &amp; ID</th>
-                      <th className="px-3 py-2.5">Type</th>
-                      <th className="px-3 py-2.5">This PC (Port)</th>
-                      <th className="px-3 py-2.5">Connected To</th>
-                      <th className="px-3 py-2.5">Status</th>
-                      <th className="px-5 py-2.5 text-right">Action</th>
+                      <th className="py-2.5 pl-4 pr-2.5">App &amp; ID</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Type</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">This PC (Port)</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Connected To</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
+                      <th className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -1945,50 +1951,54 @@ export function DiagnosticsView({
 
                       return (
                         <tr key={item.id} className="transition-colors hover:bg-elevated/40">
-                          <td className="px-5 py-3">
+                          <td className="py-3 pl-4 pr-2.5">
                             <div className="flex items-center gap-2">
                               <span
                                 title={item.executablePath || item.processName}
-                                className="max-w-[200px] truncate font-display font-semibold text-ink"
+                                className="max-w-[170px] truncate font-display font-semibold text-ink xl:max-w-[200px]"
                               >
                                 {item.processName}
                               </span>
-                              <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted numeric-table">
+                              <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted numeric-table">
                                 {item.pid}
                               </span>
                             </div>
                             {(item.company || item.executablePath) && (
                               <div
                                 title={item.executablePath || item.company || undefined}
-                                className="mt-0.5 max-w-[260px] truncate font-mono text-[10.5px] text-ink-muted"
+                                className="mt-0.5 max-w-[200px] truncate font-mono text-[10.5px] text-ink-muted xl:max-w-[240px]"
                               >
                                 {item.company || item.executablePath}
                               </div>
                             )}
                           </td>
 
-                          <td className="px-3 py-3">
+                          <td className="px-2.5 py-3 whitespace-nowrap">
                             <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink-secondary">
                               {item.protocol}
                             </span>
                           </td>
 
-                          <td className="px-3 py-3 font-mono text-ink numeric-table">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold">{localDisplay}</span>
+                          <td className="max-w-[215px] px-2.5 py-3 font-mono text-ink numeric-table">
+                            <div className="flex items-center gap-1.5">
+                              <span title={localDisplay} className="min-w-0 truncate font-semibold">
+                                {localDisplay}
+                              </span>
                               {item.serviceHint && (
-                                <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                                <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
                                   {item.serviceHint}
                                 </span>
                               )}
                             </div>
                           </td>
 
-                          <td className="px-3 py-3 font-mono text-ink-secondary numeric-table">
-                            {remoteDisplay}
+                          <td className="max-w-[195px] px-2.5 py-3 font-mono text-ink-secondary numeric-table">
+                            <div title={remoteDisplay !== '—' ? remoteDisplay : undefined} className="truncate">
+                              {remoteDisplay}
+                            </div>
                           </td>
 
-                          <td className="px-3 py-3">
+                          <td className="px-2.5 py-3 whitespace-nowrap">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span
                                 className={cn(
@@ -2009,11 +2019,11 @@ export function DiagnosticsView({
                             </div>
                           </td>
 
-                          <td className="px-5 py-3 text-right">
+                          <td className="py-3 pl-2.5 pr-4 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => void handleCopySocket(item)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-border bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
                             >
                               {copiedSocketId === item.id ? <Check size={11} /> : <Copy size={11} />}
                               {copiedSocketId === item.id ? 'Copied' : 'Copy'}

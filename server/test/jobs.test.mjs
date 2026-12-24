@@ -151,16 +151,21 @@ describe('Long jobs', { timeout: 120_000 }, () => {
     repair.finish();
 
     const smallChange = jobs.startJob();
+    assert.equal(update().status, 409);
+    assert.match(update().error, /Another change is still finishing/);
+    smallChange.finish();
+
     const running = update();
     assert.equal(running.ok, true);
     assert.equal(jobs.startJob({ title: 'Repairing' }).status, 409);
-    assert.equal(jobs.startJob().ok, true);
+    assert.equal(jobs.startJob().status, 409);
+    assert.match(jobs.startJob().error, /updating itself/);
 
     jobs.refuseNewWork();
     assert.equal(jobs.startJob().status, 503);
     assert.equal(jobs.hasUnfinishedWork(), true);
-    smallChange.finish();
     running.finish();
+    assert.equal(jobs.hasUnfinishedWork(), false);
   });
 
   it('stops a program together with everything that it started', async () => {
@@ -319,6 +324,9 @@ async function startServer() {
         job = startJob({ kind: 'integrity', title: 'Repairing', stopNote: 'It stays unfinished.' });
         job.signal.addEventListener('abort', () => job.finish());
       }
+      if (message === 'start exclusive') {
+        job = startJob({ kind: 'update', title: 'Updating DGC_RigPulse', exclusive: true });
+      }
       if (message === 'finish job') job.finish();
     });
   `;
@@ -384,7 +392,7 @@ describe('Server with a job in progress', { timeout: 60_000 }, () => {
     view.close();
   });
 
-  it('stays open for a change that has not been dealt with yet', async () => {
+  it('stays open for a change that has not been dealt with yet, and blocks concurrent changes during an update', async () => {
     const req = http.request({
       port: app.port,
       host: '127.0.0.1',
@@ -400,6 +408,16 @@ describe('Server with a job in progress', { timeout: 60_000 }, () => {
     assert.equal((await answered).statusCode, 200);
     const view = await app.openWindow();
     assert.equal((await app.health()).busy, false);
+
+    app.child.send('start exclusive');
+    await waitFor('the exclusive update job to appear', () => view.jobs.length === 1);
+    const blocked = await app.post('/api/updater/settings', { autoCheckUpdates: false });
+    assert.equal(blocked.status, 409);
+    // /api/jobs/stop must still bypass the outer job gate (returning 400 "can't be stopped", not 409)
+    const stopAttempt = await app.post('/api/jobs/stop', { id: view.jobs[0].id });
+    assert.equal(stopAttempt.status, 400);
+    app.child.send('finish job');
+    await waitFor('the exclusive update job to disappear', () => view.jobs.length === 0);
     view.close();
   });
 

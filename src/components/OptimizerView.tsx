@@ -932,7 +932,9 @@ export function OptimizerView({
   }, [tweaks, hideUnsupported]);
 
   const supportedTweaks = useMemo(() => tweaks.filter((t) => t.supported), [tweaks]);
-  const askedPreset = presets.find((p) => p.id === confirmPresetId && p.pendingCount > 0);
+  const askedPreset = presets.find(
+    (p) => p.id === confirmPresetId && (p.pendingCount > 0 || Boolean(p.powerPlanChange))
+  );
   const unsupportedCount = tweaks.length - supportedTweaks.length;
   const optimizedCount = useMemo(
     () => supportedTweaks.filter((t) => t.isOptimized).length,
@@ -1078,15 +1080,18 @@ export function OptimizerView({
                   disabled={busyKey !== null || plan.active}
                   onClick={() => void handleSelectPlan(plan)}
                   className={cn(
-                    'flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors',
+                    'flex items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-3.5 text-left transition-colors',
                     plan.active
                       ? 'border-emerald-accent bg-anchor text-on-anchor dark:bg-emerald-accent dark:text-anchor'
                       : 'border-border bg-elevated text-ink hover:border-border-strong'
                   )}
                 >
                   <div className="min-w-0">
-                    <div className="truncate font-display text-sm font-bold">{plan.name}</div>
+                    <div title={plan.name} className="truncate font-display text-sm font-bold">
+                      {plan.name}
+                    </div>
                     <div
+                      title={describePowerPlan(plan.name)}
                       className={cn(
                         'mt-0.5 truncate text-[11px]',
                         plan.active
@@ -1268,8 +1273,11 @@ export function OptimizerView({
             {presets.map((preset) => {
               const isBusy = busyKey === `preset:${preset.id}`;
               const confirmingDelete = confirmDeleteId === preset.id;
+              const pendingActions = preset.pendingCount + (preset.powerPlanChange ? 1 : 0);
               const fullyApplied =
-                preset.applicableCount > 0 && preset.optimizedCount >= preset.applicableCount;
+                preset.applicableCount > 0 &&
+                preset.optimizedCount >= preset.applicableCount &&
+                !preset.powerPlanChange;
               const isBatteryPick = hasBattery && preset.recommendedForBattery && !preset.isCustom;
 
               return (
@@ -1380,17 +1388,19 @@ export function OptimizerView({
                       ) : (
                         <button
                           type="button"
-                          disabled={busyKey !== null || preset.pendingCount === 0}
+                          disabled={busyKey !== null || pendingActions === 0}
                           onClick={() => setConfirmPresetId(preset.id)}
                           className="rounded-xl bg-emerald-strong px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-emerald-accent dark:text-anchor"
                         >
                           {isBusy
                             ? 'Applying...'
                             : preset.pendingCount > 0
-                              ? `Apply (${preset.pendingCount})`
-                              : preset.adminSkippedCount > 0
-                                ? 'Admin Required'
-                                : 'Not Applicable'}
+                              ? `Apply (${pendingActions})`
+                              : preset.powerPlanChange
+                                ? 'Switch Plan'
+                                : preset.adminSkippedCount > 0
+                                  ? 'Admin Required'
+                                  : 'Not Applicable'}
                         </button>
                       )}
                     </div>

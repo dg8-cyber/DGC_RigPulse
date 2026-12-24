@@ -31,22 +31,23 @@ export function startJob({ kind = 'change', title = null, stopNote = null, exclu
     };
   }
 
-  if (title) {
-    const otherJobs = [...unfinished.values()].filter((job) => job.title);
-    if (exclusive && otherJobs.length > 0) {
-      return {
-        ok: false,
-        status: 409,
-        error: `"${otherJobs[0].title}" is still running. Install the update once it has finished.`,
-      };
-    }
-    if (otherJobs.some((job) => job.exclusive)) {
-      return {
-        ok: false,
-        status: 409,
-        error: 'DGC_RigPulse is updating itself and will restart soon. Try again after that.',
-      };
-    }
+  const activeJobs = [...unfinished.values()];
+  if (exclusive && activeJobs.length > 0) {
+    const titled = activeJobs.find((job) => job.title);
+    return {
+      ok: false,
+      status: 409,
+      error: titled
+        ? `"${titled.title}" is still running. Install the update once it has finished.`
+        : 'Another change is still finishing. Install the update once it has finished.',
+    };
+  }
+  if (activeJobs.some((job) => job.exclusive)) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'DGC_RigPulse is updating itself and will restart soon. Try again after that.',
+    };
   }
 
   const controller = new AbortController();

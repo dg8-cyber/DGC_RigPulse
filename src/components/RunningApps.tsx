@@ -126,7 +126,7 @@ function CannotClose({ kind }: { kind: RunningApp['kind'] }) {
 function AppRow({ app, share, children }: { app: RunningApp; share: number; children: ReactNode }) {
   return (
     <>
-      <span className="hidden h-1.5 w-28 shrink-0 overflow-hidden rounded-full bg-sunken @lg:block @4xl:w-16">
+      <span className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-sunken @lg:block @4xl:w-14">
         <span
           className="block h-full origin-left rounded-full bg-emerald-accent"
           style={{ transform: `scaleX(${share})` }}
@@ -317,7 +317,9 @@ export const RunningApps = memo(function RunningApps() {
                     onClick={() => setOpenId(isOpen ? null : app.id)}
                     className="group flex w-full items-center gap-1.5 text-left"
                   >
-                    <span className="truncate text-sm leading-tight font-medium text-ink">{app.name}</span>
+                    <span title={app.name} className="truncate text-sm leading-tight font-medium text-ink">
+                      {app.name}
+                    </span>
                     <Chevron size={14} className="shrink-0 text-ink-muted group-hover:text-ink" />
                   </button>
                   {isAsking && <p className="text-xs leading-tight text-ink">Unsaved work is lost.</p>}

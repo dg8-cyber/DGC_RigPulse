@@ -740,7 +740,7 @@ export function SafetyView({ isAdmin, updater, onUpdaterChange }: SafetyViewProp
               type="submit"
               disabled={!isAdmin || creatingRestore || !restoreDesc.trim()}
               title={isAdmin ? 'Create a Windows Restore Point' : 'Run as Administrator to create Restore Points'}
-              className="inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 dark:bg-emerald-accent dark:text-anchor 2xl:self-auto"
+              className="inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl bg-emerald-strong px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:border disabled:border-border disabled:bg-elevated disabled:text-ink-muted disabled:opacity-100 dark:bg-emerald-accent dark:text-anchor dark:disabled:border-border-strong dark:disabled:bg-elevated dark:disabled:text-ink-secondary 2xl:self-auto"
             >
               {!isAdmin && <Lock size={13} />}
               {creatingRestore ? 'Creating...' : 'Create Restore Point'}

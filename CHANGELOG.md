@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Live QA UI Polish & Update Job Exclusivity** (`src/components/DiagnosticsView.tsx`, `src/components/SecurityView.tsx`, `src/components/OptimizerView.tsx`, `src/components/PcStatus.tsx`, `src/components/RunningApps.tsx`, `src/components/DriversView.tsx`, `src/components/SafetyView.tsx`, `server/lib/jobs.mjs`, `server/index.mjs`):
+  - Eliminated horizontal right-edge clipping on the **Diagnostics → App Connections** `Action` (`Copy`) column across `1280×720` and `1440×900`, kept the **PC Security** `Refresh` button top-right and all 5 tabs (with badges) on a single row at `1440×900`, and improved Dark Mode contrast on the disabled **Create Restore Point** button.
+  - Updated **Optimizer** profile cards to account for `powerPlanChange` so profiles whose tweaks match but whose preferred power plan differs show **Switch Plan** instead of **Applied**, replaced `"0 saved lookups"` under **Website Lookup Speed** with accurate pre-/post-probe copy, and improved motherboard, running-app, power-plan, and driver-provider truncation/tooltips.
+  - Refactored `server/index.mjs` (`ROUTES_WITH_OWN_JOB`) and `server/lib/jobs.mjs` so exclusive app updates enforce concurrency exclusivity across untitled mutating `POST` requests without self-blocking `/api/updater/install` or blocking `/api/jobs/stop`.
+
 ## [1.6.4] - 2026-12-24
 
 ### Changed

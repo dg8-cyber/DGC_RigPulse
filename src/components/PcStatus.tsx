@@ -167,7 +167,7 @@ export const PcStatus = memo(function PcStatus({ profile, onNavigate }: PcStatus
               <p className="mt-1 text-[15px] text-on-anchor">{text}</p>
             </div>
           </div>
-          <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-3 @2xl:grid-cols-3 @2xl:gap-y-5">
+          <dl className="mt-6 grid grid-cols-[minmax(0,0.78fr)_minmax(0,1.22fr)] gap-x-4 gap-y-3 @2xl:grid-cols-3 @2xl:gap-x-6 @2xl:gap-y-5">
             {listFacts(profile, uptimeSeconds).map(([name, value]) => (
               <div key={name} className="min-w-0">
                 <dt className="text-xs text-on-anchor-muted">{name}</dt>

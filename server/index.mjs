@@ -102,7 +102,9 @@ const MAX_SSE_CLIENTS = 32;
 const MAX_SSE_BUFFERED_BYTES = 256 * 1024;
 const IMMUTABLE_ASSET_EXTS = new Set(['.js', '.css', '.woff2', '.woff']);
 
-// Changes that can take a while are shown as running jobs until their request has been answered.
+// POST routes that either control existing jobs or register their own exclusive job directly
+// without an outer untitled wrapper (so exclusive update checks don't collide with themselves).
+const ROUTES_WITH_OWN_JOB = new Set(['/api/jobs/stop', '/api/updater/install']);
 // Repairs, installs, backups, scans and updates register themselves.
 const LONG_CHANGES = {
   '/api/cleaner/clean': { kind: 'clean', title: 'Cleaning up files' },
@@ -803,8 +805,8 @@ export function createRigPulseServer(options = {}) {
         if (!requireAuth(req, res)) return;
 
         // Every POST may change something, so the server stays open until it has been dealt with,
-        // even if the window closes in the meantime
-        if (method === 'POST') {
+        // even if the window closes in the meantime (except routes that manage or control jobs directly)
+        if (method === 'POST' && !ROUTES_WITH_OWN_JOB.has(pathname)) {
           work = startJob(LONG_CHANGES[pathname]);
           if (!work.ok) return sendJson(res, work.status, work);
         }
