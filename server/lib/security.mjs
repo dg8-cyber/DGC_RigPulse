@@ -1555,16 +1555,19 @@ export async function getDefenderExclusions() {
   }
 }
 
-async function getDefenderExclusionsImpl() {
+async function getDefenderExclusionsImpl({ includeStatus = true } = {}) {
   const isAdmin = await checkIsAdmin();
   if (!isAdmin) {
     return normalizeDefenderExclusions({ accessDenied: true }, { isAdmin: false });
   }
 
+  const statusLine = includeStatus
+    ? 'try { $realTime = (Get-MpComputerStatus).RealTimeProtectionEnabled } catch {}'
+    : '';
   const script = `
     $ErrorActionPreference = 'Stop'
     $realTime = $null
-    try { $realTime = (Get-MpComputerStatus).RealTimeProtectionEnabled } catch {}
+    ${statusLine}
     try {
       $pref = Get-MpPreference
       if (-not $pref) { throw 'Windows Defender did not return its settings.' }
@@ -1650,8 +1653,8 @@ export async function removeDefenderExclusion({ type, value } = {}, { skipAudit 
   inFlightExclusionRemovals.add(lockKey);
 
   try {
-    // Verify the exclusion actually exists in the live Defender list before removing
-    const current = await getDefenderExclusions();
+    // Verify the exclusion actually exists in the live Defender list before removing (skip unused Get-MpComputerStatus)
+    const current = await getDefenderExclusionsImpl({ includeStatus: false });
     if (!current.ok) {
       return { ok: false, status: 500, error: current.error || 'Could not inspect current exclusions.' };
     }
@@ -1690,7 +1693,7 @@ export async function removeDefenderExclusion({ type, value } = {}, { skipAudit 
       }
 
       // Confirm the exclusion was actually removed (Group Policy exclusions can silently persist after exit 0)
-      const afterCheck = await getDefenderExclusions();
+      const afterCheck = await getDefenderExclusionsImpl({ includeStatus: false });
       if (afterCheck.ok && isListed(afterCheck)) {
         return {
           ok: false,

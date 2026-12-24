@@ -11,7 +11,7 @@ import { findMainPrograms, groupIntoApps } from '../lib/apps.mjs';
 import { cleanIntegrityOutput, parseIntegrityResult } from '../lib/diagnostics.mjs';
 import { startJob } from '../lib/jobs.mjs';
 import { redactExclusionValue } from '../lib/privacy.mjs';
-import { runExe } from '../lib/ps.mjs';
+import { runExe, runPowerShellJson } from '../lib/ps.mjs';
 import { normalizeFirewallAppRules, normalizeThreatHistory } from '../lib/security.mjs';
 import { judgePc } from '../lib/slow-check-verdict.mjs';
 import { analyzeStoragePath } from '../lib/storage-analyzer.mjs';
@@ -439,5 +439,69 @@ describe('Swarm bug-hunt regressions', () => {
     });
     assert.ok(performance.now() - t0 < 1500);
     sseReq.destroy();
+  });
+
+  it('computes accurate PerfRaw GPU utilization across >50% 3D load, multi-LUID isolation, and counter resets', { skip: process.platform !== 'win32' }, async () => {
+    // Executes the exact delta algorithm used in telemetry-worker.ps1 under PowerShell 5.1
+    const res = await runPowerShellJson(`
+      $prevMap = @{}
+      function Step-GpuRaw($engSamples, [string]$primaryLuid) {
+        $nextEngines = @{}
+        $byLuid = @{}
+        $hasDelta = $false
+        foreach ($s in $engSamples) {
+          $engName = [string]$s.Name
+          $currUtil = [int64]$s.UtilizationPercentage
+          $currTs = [int64]$s.Timestamp_Sys100NS
+          $nextEngines[$engName] = @{ util = $currUtil; ts = $currTs }
+          $prev = $script:prevMap[$engName]
+          if ($null -ne $prev) {
+            $dt = $currTs - $prev.ts
+            $du = $currUtil - $prev.util
+            if ($dt -gt 0 -and $du -ge 0) {
+              $hasDelta = $true
+              $pct = [math]::Min(100.0, ($du / [double]$dt) * 100.0)
+              $luidKey = '__default__'
+              if ($engName -match '(luid_0x[0-9a-f]+_0x[0-9a-f]+)') { $luidKey = $Matches[1].ToLowerInvariant() }
+              if (-not $byLuid.ContainsKey($luidKey)) { $byLuid[$luidKey] = 0.0 }
+              $byLuid[$luidKey] += $pct
+            }
+          }
+        }
+        $script:prevMap = $nextEngines
+        if (-not $hasDelta) { return $null }
+        $chosen = if ($primaryLuid) { if ($byLuid.ContainsKey($primaryLuid)) { $byLuid[$primaryLuid] } else { 0.0 } } else { ($byLuid.Values | Measure-Object -Maximum).Maximum }
+        return [math]::Min(100, [math]::Round([double]$chosen, 0))
+      }
+
+      $t0 = [int64]100000000
+      $t1 = [int64]130000000  # +3s (30,000,000 100ns ticks)
+      $t2 = [int64]160000000  # +3s
+      $pLuid = 'luid_0x00000000_0x00011223'
+
+      $s0 = Step-GpuRaw @(
+        @{ Name = 'pid_100_luid_0x00000000_0x00011223_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 10000000; Timestamp_Sys100NS = $t0 }
+        @{ Name = 'pid_200_luid_0x00000000_0x00011223_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 5000000;  Timestamp_Sys100NS = $t0 }
+        @{ Name = 'pid_300_luid_0x00000000_0x00099999_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 1000000;  Timestamp_Sys100NS = $t0 }
+      ) $pLuid
+
+      # Primary LUID: pid_100 = 55% (16.5M/30M) + pid_200 = 23% (6.9M/30M) => 78%; secondary iGPU = 95% (ignored due to primaryLuid)
+      $s1 = Step-GpuRaw @(
+        @{ Name = 'pid_100_luid_0x00000000_0x00011223_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 26500000; Timestamp_Sys100NS = $t1 }
+        @{ Name = 'pid_200_luid_0x00000000_0x00011223_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 11900000; Timestamp_Sys100NS = $t1 }
+        @{ Name = 'pid_300_luid_0x00000000_0x00099999_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 29500000; Timestamp_Sys100NS = $t1 }
+      ) $pLuid
+
+      # Counter reset (currUtil < prevUtil) must safely yield null rather than negative %
+      $s2 = Step-GpuRaw @(
+        @{ Name = 'pid_100_luid_0x00000000_0x00011223_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 100; Timestamp_Sys100NS = $t2 }
+      ) $pLuid
+
+      [PSCustomObject]@{ first = $s0; loaded = $s1; reset = $s2 } | ConvertTo-Json -Compress
+    `, { timeoutMs: 10000 });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.data.first, null);
+    assert.equal(res.data.loaded, 78);
+    assert.equal(res.data.reset, null);
   });
 });

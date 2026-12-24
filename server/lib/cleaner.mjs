@@ -1303,26 +1303,73 @@ export async function cleanSelectedTargets(targetIds) {
     }
 
     if (target.isRecycleBin) {
-      const before = await measureRecycleBin();
-      const res = await runPowerShell(
+      // Combine pre-measure, Clear-RecycleBin, and post-measure into one PS process (~2 fewer PS startups)
+      const rbRes = await runPowerShellJson(
         `
+        function Measure-Bin {
+          try {
+            $shell = New-Object -ComObject Shell.Application
+            $bin = $shell.NameSpace(10)
+            $items = @($bin.Items())
+            $bytes = 0
+            foreach ($it in $items) {
+              try {
+                $size = $it.ExtendedProperty('System.Size')
+                if ($null -eq $size) { $size = $it.Size }
+                if ($null -ne $size) { $bytes += [int64]$size }
+              } catch {}
+            }
+            return [PSCustomObject]@{ ok = $true; files = $items.Count; bytes = $bytes }
+          } catch {
+            return [PSCustomObject]@{ ok = $false; files = 0; bytes = 0 }
+          }
+        }
+        $before = Measure-Bin
+        $status = 'OK'
+        $clearErr = $null
         try {
           Clear-RecycleBin -Force -ErrorAction Stop
-          'OK'
         } catch {
           $msg = [string]$_.Exception.Message
           $isItemNotFound = $_.Exception -is [System.Management.Automation.ItemNotFoundException]
           $isWin32Empty = ($_.Exception -is [System.ComponentModel.Win32Exception]) -and ($_.Exception.NativeErrorCode -in @(2, 3, 18, 203))
           if ($isItemNotFound -or $isWin32Empty -or (($msg -notmatch 'not\\s+empty|access\\s+is\\s+denied') -and ($msg -match 'cannot find the path|is empty|no items|0x80070002'))) {
-            'EMPTY'
+            $status = 'EMPTY'
           } else {
-            throw
+            $status = 'ERROR'
+            $clearErr = $msg
           }
         }
+        $after = Measure-Bin
+        [PSCustomObject]@{
+          status = $status
+          error = $clearErr
+          before = $before
+          after = $after
+        } | ConvertTo-Json -Depth 3 -Compress
         `,
-        { timeoutMs: 15000 }
+        { timeoutMs: 25000 }
       );
-      const after = await measureRecycleBin();
+      const before = rbRes.ok && rbRes.data?.before
+        ? {
+            ok: Boolean(rbRes.data.before.ok),
+            bytes: Number(rbRes.data.before.bytes) || 0,
+            files: Number(rbRes.data.before.files) || 0,
+          }
+        : { ok: false, bytes: 0, files: 0 };
+      const after = rbRes.ok && rbRes.data?.after
+        ? {
+            ok: Boolean(rbRes.data.after.ok),
+            bytes: Number(rbRes.data.after.bytes) || 0,
+            files: Number(rbRes.data.after.files) || 0,
+          }
+        : { ok: false, bytes: 0, files: 0 };
+      const status = rbRes.ok ? rbRes.data?.status : 'ERROR';
+      const res = {
+        ok: rbRes.ok && status !== 'ERROR',
+        stdout: status || '',
+        stderr: (rbRes.ok ? rbRes.data?.error : rbRes.error) || '',
+      };
       // PowerShell 5.1 Clear-RecycleBin can throw Win32Exception (PS #6743) even after emptying
       // all items; accept 'EMPTY' when either the bin was already empty or is verified empty after.
       const binOk =
