@@ -1,0 +1,78 @@
+{
+ "name": "cpu",
+ "width": 1152,
+ "height": 720,
+ "k": 2.4,
+ "center": [
+  0.073,
+  0.0968
+ ],
+ "scale": 16,
+ "layers": [
+  {
+   "group": "room",
+   "file": "cpu-room.webp",
+   "x": 0,
+   "y": 0,
+   "w": 1152,
+   "h": 720
+  },
+  {
+   "group": "fans",
+   "file": "cpu-fans.webp",
+   "x": 145,
+   "y": 90,
+   "w": 1007,
+   "h": 630
+  },
+  {
+   "group": "cpu",
+   "file": "cpu-cpu.webp",
+   "x": 170,
+   "y": 99,
+   "w": 982,
+   "h": 621
+  },
+  {
+   "group": "memory",
+   "file": "cpu-memory.webp",
+   "x": 170,
+   "y": 99,
+   "w": 982,
+   "h": 621
+  },
+  {
+   "group": "driveC",
+   "file": "cpu-driveC.webp",
+   "x": 170,
+   "y": 94,
+   "w": 981,
+   "h": 626
+  },
+  {
+   "group": "gpu",
+   "file": "cpu-gpu.webp",
+   "x": 172,
+   "y": 97,
+   "w": 980,
+   "h": 623
+  },
+  {
+   "group": "driveD",
+   "file": "cpu-driveD.webp",
+   "x": 178,
+   "y": 100,
+   "w": 970,
+   "h": 620
+  },
+  {
+   "group": "off",
+   "file": "cpu-off.webp",
+   "x": 170,
+   "y": 98,
+   "w": 982,
+   "h": 622
+  }
+ ],
+ "id": "cpu-id.png"
+}

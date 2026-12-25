@@ -1,0 +1,78 @@
+{
+ "name": "driveC",
+ "width": 1152,
+ "height": 720,
+ "k": 2,
+ "center": [
+  0.1015,
+  -0.0062
+ ],
+ "scale": 16,
+ "layers": [
+  {
+   "group": "room",
+   "file": "driveC-room.webp",
+   "x": 0,
+   "y": 0,
+   "w": 1152,
+   "h": 720
+  },
+  {
+   "group": "fans",
+   "file": "driveC-fans.webp",
+   "x": 192,
+   "y": 0,
+   "w": 920,
+   "h": 720
+  },
+  {
+   "group": "cpu",
+   "file": "driveC-cpu.webp",
+   "x": 196,
+   "y": 0,
+   "w": 838,
+   "h": 720
+  },
+  {
+   "group": "memory",
+   "file": "driveC-memory.webp",
+   "x": 196,
+   "y": 0,
+   "w": 847,
+   "h": 720
+  },
+  {
+   "group": "driveC",
+   "file": "driveC-driveC.webp",
+   "x": 195,
+   "y": 0,
+   "w": 850,
+   "h": 720
+  },
+  {
+   "group": "gpu",
+   "file": "driveC-gpu.webp",
+   "x": 196,
+   "y": 0,
+   "w": 865,
+   "h": 720
+  },
+  {
+   "group": "driveD",
+   "file": "driveC-driveD.webp",
+   "x": 201,
+   "y": 3,
+   "w": 833,
+   "h": 717
+  },
+  {
+   "group": "off",
+   "file": "driveC-off.webp",
+   "x": 196,
+   "y": 0,
+   "w": 845,
+   "h": 720
+  }
+ ],
+ "id": "driveC-id.png"
+}

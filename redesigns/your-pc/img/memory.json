@@ -1,0 +1,78 @@
+{
+ "name": "memory",
+ "width": 1152,
+ "height": 720,
+ "k": 2.2,
+ "center": [
+  0.1622,
+  0.1001
+ ],
+ "scale": 16,
+ "layers": [
+  {
+   "group": "room",
+   "file": "memory-room.webp",
+   "x": 0,
+   "y": 0,
+   "w": 1152,
+   "h": 720
+  },
+  {
+   "group": "fans",
+   "file": "memory-fans.webp",
+   "x": 46,
+   "y": 105,
+   "w": 1017,
+   "h": 615
+  },
+  {
+   "group": "cpu",
+   "file": "memory-cpu.webp",
+   "x": 63,
+   "y": 124,
+   "w": 904,
+   "h": 596
+  },
+  {
+   "group": "memory",
+   "file": "memory-memory.webp",
+   "x": 61,
+   "y": 123,
+   "w": 934,
+   "h": 597
+  },
+  {
+   "group": "driveC",
+   "file": "memory-driveC.webp",
+   "x": 62,
+   "y": 122,
+   "w": 933,
+   "h": 598
+  },
+  {
+   "group": "gpu",
+   "file": "memory-gpu.webp",
+   "x": 63,
+   "y": 123,
+   "w": 927,
+   "h": 597
+  },
+  {
+   "group": "driveD",
+   "file": "memory-driveD.webp",
+   "x": 68,
+   "y": 132,
+   "w": 911,
+   "h": 588
+  },
+  {
+   "group": "off",
+   "file": "memory-off.webp",
+   "x": 63,
+   "y": 126,
+   "w": 927,
+   "h": 594
+  }
+ ],
+ "id": "memory-id.png"
+}
