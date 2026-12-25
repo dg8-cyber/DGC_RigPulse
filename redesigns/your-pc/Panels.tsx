@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, ChevronDown } from 'lucide-react';
 import {
   type CleanerTarget, type PcFinding, type RunningApp, type SlowCheckAction, act, formatBitrate, formatBytes, formatTransferRate,
   useAdmin, useDrivers, useDrives, useHardware, useJunk, useProfile, useRoute, useRunningApps, useSecurity, useSignals, useSlow, useThreads,
@@ -9,7 +9,7 @@ import type { RowData } from './Overview';
 const pct = (x: number) => `${Math.round(x)}%`;
 
 /** The head of every panel: Back, the name, what it is, the value now. */
-function Head({ name, product, value, note, onBack, look }: { name: string; product?: string | null; value?: string; note?: string; onBack(): void; look?: boolean }) {
+function Head({ name, product, value, note, onBack, look, reason }: { name: string; product?: string | null; value?: string; note?: string; onBack(): void; look?: boolean; reason?: string }) {
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => ref.current?.focus({ preventScroll: true }), []);
   return (
@@ -18,6 +18,7 @@ function Head({ name, product, value, note, onBack, look }: { name: string; prod
       <h2>{name}</h2>
       {product && <p className="product">{product}</p>}
       {value && <p className={`now${look ? ' look' : ''}`}><strong>{value}</strong>{note && <span>{note}</span>}</p>}
+      {reason && <p className="reason">{reason}</p>}
     </header>
   );
 }
@@ -64,7 +65,7 @@ export function Chart({ values, max: given, format, label, nice }: { values: num
         <text x={left} y={H - 4} className="tick">{minutes >= 1 ? `${minutes} min ago` : 'then'}</text>
         <text x={W - 8} y={H - 4} textAnchor="end" className="tick">now</text>
         <path d={d} className="line" />
-        <circle cx={x(hi)} cy={y(values[hi])} r="3.5" className="dot" />
+        {at === null && <circle cx={x(n - 1)} cy={y(values[n - 1])} r="3.5" className="dot" />}
         {at !== null && (
           <g>
             <line x1={x(at)} x2={x(at)} y1={top} y2={H - bottom} className="cursor" />
@@ -99,7 +100,7 @@ export function PartPanel({ row, onBack, findings }: { row: RowData; onBack(): v
   const sig = row.signal;
   return (
     <div className="panel">
-      <Head name={row.name} product={product} value={row.value} note={row.note} onBack={onBack} look={row.look} />
+      <Head name={row.name} product={product} value={row.value} note={row.note} onBack={onBack} look={row.look} reason={row.reason} />
       {sig && <Chart values={sig.history} max={sig.max} format={pct} label={`${row.name} in use`} />}
       {id === 'cpu' && <Processor />}
       {id === 'memory' && <Apps />}
@@ -180,6 +181,11 @@ function DrivePart({ row, findings, storage, disk }: { row: RowData; findings: P
           <div className="space" aria-label={`${pct(d.usedPct)} of the drive is used`}>
             <span className={`used${row.look ? ' look' : ''}`} style={{ width: `${d.usedPct}%` }} />
           </div>
+        </section>
+      )}
+      {d && (row.id === 'driveC' || finding) && <Cleaner drive={d.drive} finding={finding ?? null} />}
+      {d && (
+        <section className="block">
           <Facts items={[
             ['Free', `${formatBytes(d.freeBytes)} (${pct(d.freePct)})`],
             ['Used', `${formatBytes(d.totalBytes - d.freeBytes)} of ${formatBytes(d.totalBytes, 0)}`],
@@ -189,7 +195,6 @@ function DrivePart({ row, findings, storage, disk }: { row: RowData; findings: P
           ]} />
         </section>
       )}
-      {d && (row.id === 'driveC' || finding) && <Cleaner drive={d.drive} finding={finding ?? null} />}
       {row.id === 'driveD' && <Chart values={disk.history} max={disk.max} nice={1024} format={(x) => formatTransferRate(x)} label="All drives, reading and writing" />}
     </>
   );
@@ -248,7 +253,7 @@ function Cleaner({ drive, finding }: { drive: string; finding: PcFinding | null 
           })}
         </fieldset>
       ))}
-      {free.length > 0 && (step === 'ask' ? (
+      {free.length > 0 && <div className="act">{step === 'ask' ? (
         <div className="confirm" role="group" aria-label="Delete these files?">
           <span>Delete {formatBytes(total)} of files? This can't be undone.</span>
           <button className="b go" onClick={() => void clean()}>Yes, delete them</button>
@@ -256,7 +261,7 @@ function Cleaner({ drive, finding }: { drive: string; finding: PcFinding | null 
         </div>
       ) : (
         <button className="b go wide" disabled={total === 0 || step === 'busy'} onClick={() => setStep('ask')}>{step === 'busy' ? 'Freeing up space…' : `Free up ${formatBytes(total)}`}</button>
-      ))}
+      )}</div>}
       {finding && !done && <p className="soft small">{finding.detail}</p>}
     </section>
   );
@@ -368,7 +373,7 @@ export function SlowAnswer({ onBack }: { onBack(): void }) {
                   const key = i * 10 + j;
                   return asking === key ? (
                     <div className="confirm" key={j} role="group" aria-label={`End ${a.kind === 'end-task' ? a.appName : ''}?`}>
-                      <span>Unsaved work in {a.kind === 'end-task' ? a.appName : 'it'} is lost.</span>
+                      <span>End {a.kind === 'end-task' ? a.appName : 'it'}? Unsaved work in it is lost.</span>
                       <button className="b go" onClick={() => void run(a, key)}>End it</button>
                       <button className="b" onClick={() => setAsking(null)}>Keep it</button>
                     </div>
@@ -381,7 +386,7 @@ export function SlowAnswer({ onBack }: { onBack(): void }) {
       </ul>
       {r.note && <p className="soft small">{r.note}</p>}
       <details className="looked">
-        <summary>Everything that was looked at</summary>
+        <summary><span>Everything that was looked at</span><ChevronDown size={18} strokeWidth={2.2} aria-hidden /></summary>
         <dl className="facts">{r.areas.map((a) => <div key={a.id} className={`lvl-${a.level}`}><dt>{a.label}</dt><dd>{a.value ?? 'Windows gave no answer'}</dd></div>)}</dl>
       </details>
       <button className="b" onClick={() => { slow.close(); slow.start(); }}>Check again</button>

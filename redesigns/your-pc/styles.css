@@ -136,7 +136,7 @@ footer.fine .unknown svg { color: var(--faint); }
 .numbers .spark { position: absolute; right: 0; top: 2.5rem; width: 7.2rem; height: 3rem; }
 .numbers .look strong { color: var(--look); }
 .numbers .net { padding-top: 2rem; border-top: 1px solid var(--line); width: 20rem; }
-.numbers .net .spark { top: 4.5rem; }
+.numbers .net .spark { top: -.2rem; height: 2.4rem; }
 .numbers .on h3 { color: #fff; }
 .numbers .spread { position: absolute; left: 0; right: 0; top: 100%; margin-top: .4rem; font-size: 1.5rem; line-height: 1.35; color: var(--ink); }
 .numbers .part button[aria-current] h3 { color: var(--glow); }
@@ -221,7 +221,12 @@ footer.fine .unknown svg { color: var(--faint); }
 .behind li { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; padding: .6rem 0; }
 .acts { display: flex; flex-wrap: wrap; gap: 1rem; }
 .looked { margin: 2rem 0; }
-.looked summary { cursor: pointer; min-height: 3.6rem; display: flex; align-items: center; font-weight: 600; border-radius: .6rem; }
+.looked summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: .8rem; min-height: 4rem; padding: 0 1.6rem; border-radius: 2rem; background: var(--fill-2); border: 1px solid var(--line); font-weight: 600; }
+.looked summary::-webkit-details-marker { display: none; }
+.looked summary:hover { background: rgba(160, 190, 255, .14); }
+.looked summary svg { transition: transform .2s; }
+.looked[open] summary svg { transform: rotate(180deg); }
+.looked[open] summary { margin-bottom: 1rem; }
 .slowanswer > .b { margin-bottom: 2rem; }
 
 /* ------------------------------------------------------------ find anything */
@@ -247,12 +252,13 @@ footer.fine .unknown svg { color: var(--faint); }
 
 /* ------------------------------------------------------------ a laptop: no tower, the numbers take the middle */
 .wide.laptop .col.right { left: calc(var(--ox) + 68rem) !important; transform: none !important; width: 84rem; }
-.wide.laptop .numbers { display: grid; grid-template-columns: repeat(2, 1fr); gap: 3.2rem 4.8rem; padding-top: 19.6rem; }
-.wide.laptop .numbers .part { position: relative; top: 0; width: auto; padding: 2.4rem 0 0; border-top: 1px solid var(--line); }
-.wide.laptop .numbers .part button { width: 100%; }
-.wide.laptop .numbers .spark { width: 14.4rem; height: 4rem; }
-.wide.laptop .numbers .net { padding-top: 2.4rem; }
-.wide.laptop .numbers .spread { position: static; }
+.wide.laptop .numbers { display: grid; grid-template-columns: 1fr; grid-auto-rows: 1fr; height: calc(100rem - 8rem); padding-top: 15.8rem; }
+.wide.laptop .numbers .part { position: relative; top: 0; width: auto; display: flex; align-items: center; border-top: 1px solid var(--line); padding: 0; }
+.wide.laptop .numbers .part:last-child { border-bottom: 1px solid var(--line); }
+.wide.laptop .numbers .part button { width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+.wide.laptop .numbers .spark, .wide.laptop .numbers .net .spark { top: 50%; transform: translateY(-50%); width: 44rem; height: 7rem; }
+.wide.laptop .numbers .spread { position: absolute; left: auto; right: 0; top: auto; bottom: .8rem; width: auto; text-align: right; }
+.wide.laptop .words + .fine, .wide.laptop .fade > .fine { margin-top: 4rem; }
 
 /* ------------------------------------------------------------ narrow windows: one column that scrolls */
 html.is-narrow .top { position: relative; left: 0; top: 0; width: auto; height: auto; min-height: 6.4rem; padding: 1rem 2rem; flex-wrap: wrap; gap: 1rem 1.6rem; }
@@ -268,13 +274,14 @@ html.is-narrow .top nav a[aria-current] { background: var(--fill-2); }
 .narrow .flow { max-width: 96rem; margin: 0 auto; padding: 2.4rem 2rem 6rem; display: grid; gap: 3.2rem; grid-template-columns: 1fr; }
 .narrow h1 { font-size: clamp(4.4rem, 7vw, 6.4rem); }
 .narrow .lead { font-size: 2rem; }
-.narrow .pcbox { position: relative; aspect-ratio: 1 / 1; max-height: 70vh; width: 100%; margin: 0 auto; border-radius: 1.6rem; overflow: hidden; }
+.narrow .pcbox { position: relative; aspect-ratio: 1 / 1; max-height: 70vh; width: 100%; margin: 0 auto; overflow: hidden; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 62%, transparent 100%); }
 .narrow .pc { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .narrow .fallback { width: 100%; height: 100%; object-fit: cover; object-position: 60% 50%; }
 .narrow .numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.4rem 2rem; }
 .narrow .numbers .part, .narrow .numbers .net { position: relative; top: 0; width: auto; padding: 1.6rem 0 0; border-top: 1px solid var(--line); }
 .narrow .numbers .part button { width: 100%; min-height: 4.4rem; }
 .narrow .numbers .spark { top: 2.2rem; }
+.narrow .numbers .net .spark { top: 1.4rem; height: 2.4rem; }
 .narrow .numbers .spread { position: static; white-space: normal; }
 .narrow .b { min-height: 4.4rem; }
 .narrow ul.look li { flex-wrap: wrap; }
@@ -290,7 +297,7 @@ html.is-narrow .top nav a[aria-current] { background: var(--fill-2); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
-.numbers .blamed strong { color: var(--look); }
+.numbers .reason { display: block; margin-top: .3rem; font-style: normal; font-size: 1.5rem; font-weight: 600; color: var(--look); }
 @media (max-width: 560px) {
   .narrow ul.look li { display: grid; grid-template-columns: 3.9rem 1fr; align-items: start; }
   .narrow ul.look li .b { grid-column: 2; justify-self: start; margin: 1.2rem 0 0; }
@@ -299,3 +306,23 @@ html.is-narrow .top nav a[aria-current] { background: var(--fill-2); }
 }
 .col.left.all { bottom: calc(var(--oy) + 3.2rem); overflow: auto; overscroll-behavior: contain; padding-right: 1.2rem; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent; }
 ul.look li.more { border-bottom: 0; padding-left: 3.9rem; }
+/* "Free up" stays in sight while the list scrolls under it */
+.cleaner .act { position: sticky; bottom: 3rem; z-index: 2; padding: .4rem 0 1.2rem; background: linear-gradient(to bottom, rgba(4, 7, 15, 0), rgba(4, 7, 15, .92) 1.6rem); }
+.narrow .cleaner .act { bottom: 0; }
+.phead .reason { margin-top: .4rem; font-size: 1.6rem; font-weight: 600; color: var(--look); }
+html.is-roomy .top { left: 0; width: 100vw; padding: 0 9.6rem 0 4.4rem; }
+/* one column: the PC comes right under the headline */
+@media (max-width: 899px) {
+  .narrow .flow { row-gap: 0; }
+  .narrow .flow > .words { display: contents; }
+  .narrow .flow > .words > * { order: 2; }
+  .narrow .flow > .words > h1, .narrow .flow > .words > .lead { order: 0; }
+  .narrow .flow > .pcbox { order: 1; margin-top: 1.2rem; }
+  .narrow .flow > .numbers, .narrow .flow > footer.fine, .narrow .flow > .panelbox { order: 3; margin-top: 3.2rem; }
+  .narrow .flow > .panelbox { order: 0; margin-top: 0; }
+}
+.col.panelbox, .col.left.all { scrollbar-color: transparent transparent; transition: scrollbar-color .2s; }
+.col.panelbox:hover, .col.panelbox.scrolling, .col.left.all:hover, .col.left.all.scrolling { scrollbar-color: rgba(160, 190, 255, .3) transparent; }
+.wide.laptop .numbers .dbar { position: absolute; right: 0; top: 50%; width: 44rem; height: .8rem; margin-top: -.4rem; border-radius: 1rem; background: var(--fill-2); overflow: hidden; }
+.wide.laptop .numbers .dbar i { display: block; height: 100%; border-radius: 1rem; background: #4a8bff; }
+.wide.laptop .numbers .dbar i.look { background: var(--look); }

@@ -86,6 +86,8 @@ export function App() {
       const root = document.documentElement;
       root.classList.toggle('is-wide', wide);
       root.classList.toggle('is-narrow', !wide);
+      // an ultrawide window: the header spans the outer columns an open panel uses
+      root.classList.toggle('is-roomy', wide && innerWidth / s - 1600 >= 520);
       root.style.fontSize = wide ? `${10 * s}px` : '';
       root.style.setProperty('--ox', wide ? `${(innerWidth - 1600 * s) / 2}px` : '0px');
       root.style.setProperty('--oy', wide ? `${(innerHeight - 1000 * s) / 2}px` : '0px');

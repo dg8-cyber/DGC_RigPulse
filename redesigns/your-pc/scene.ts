@@ -56,17 +56,24 @@ uniform vec4 uRect[8]; uniform float uW[8], uSpill[8], uValue[8]; uniform vec4 u
 uniform float uFocus[8]; uniform float uDim, uReveal, uLow, uScale; uniform vec2 uSize;
 out vec4 o; ${LUM}
 vec3 layer(sampler2D s, int g, vec2 uv) { vec4 r = uRect[g]; if (r.z <= 0.) return vec3(0); vec2 q = (uv - r.xy) / r.zw; if (any(lessThan(q, vec2(0))) || any(greaterThan(q, vec2(1)))) return vec3(0); vec3 v = texture(s, q).rgb; v *= v; return v * v * uScale; }
+// The backdrop is a smooth gradient: average the room's light with neighbours that are about as bright,
+// which takes out the blocks of the compressed picture and keeps the edges of the case
+vec3 roomAt(vec2 uv) {
+  vec3 c = layer(uL0, 0, uv); float l = dot(c, LUM), s = 1.; vec3 sum = c;
+  for (int i = 0; i < 16; i++) { float a = float(i) * 2.39996, r = 3. + float(i) * 1.1; vec3 n = layer(uL0, 0, uv + vec2(cos(a), sin(a)) * r / uSize); float d = (dot(n, LUM) - l) / (l * .12 + .0004); float w = exp(-d * d); sum += n * w; s += w; }
+  return sum / s;
+}
 vec3 paint(vec3 c, vec4 t) { return mix(c, dot(c, LUM) * t.rgb / max(dot(t.rgb, LUM), 1e-3), t.a); }
 void main() {
   vec2 uv = vec2(gl_FragCoord.x / uSize.x, 1. - gl_FragCoord.y / uSize.y);
   vec4 id = texture(uId, uv); float r = floor(id.r * 255. + .5); float part = floor(r / 32.), cov = mod(r, 32.) / 31., bar = id.g, along = id.b; int pg = int(part) + 1;
-  vec3 room = layer(uL0, 0, uv) * uW[0], light = layer(uL1, 1, uv) * uW[1];
+  vec3 room = roomAt(uv) * uW[0], light = layer(uL1, 1, uv) * uW[1];
 #define PART(S, G) { float b = pg == G ? bar : 0.; float lit = clamp((uValue[G] - along) * 300. + .5, 0., 1.); light += paint(layer(S, G, uv), uTint[G]) * uW[G] * mix(uSpill[G], lit, b); }
   PART(uL2, 2) PART(uL3, 3) PART(uL4, 4) PART(uL5, 5) PART(uL6, 6)
   { float b = 0., lit = 0.; vec4 t = vec4(1, 1, 1, 0); if (pg >= 2 && pg <= 6) { b = bar; lit = clamp((uValue[pg] - along) * 300. + .5, 0., 1.); t = uTint[pg]; } light += paint(layer(uL7, 7, uv), t) * uW[7] * mix(1., 1. - lit, b); }
   if (uReveal >= 0.) light *= mix(1., uLow, smoothstep(uReveal - .02, uReveal + .02, 1. - uv.y));
-  vec3 c = room + light;
-  if (uDim > 0.) c *= mix(1. - uDim * .55, 1. + uDim * .22, uFocus[int(part)] * cov);
+  // the part pointed at keeps its own surface lit by the room, while the room around it goes down
+  vec3 c = room * mix(1., 1. / max(1. - .8 * uDim, .05), uFocus[int(part)] * cov) + light;
   o = vec4(c, 1);
 }`;
 // The end of home/art/post.glsl, with the bloom of the render, for the base picture and a close-up over it
@@ -86,7 +93,7 @@ void main() {
   vec3 c = look(uBase, vec2(uv.x, 1. - uv.y), uBaseSize, 1.);
   if (uNearMix > 0.) { vec2 q = (uv - uNearRect.xy) / uNearRect.zw; vec2 e = min(q, 1. - q); float m = uNearMix * smoothstep(0., .06, min(e.x, e.y)); if (m > 0.) c = mix(c, look(uNear, vec2(q.x, 1. - q.y), uNearSize, uNearK), m); }
   c *= uExposure; c = neutral(c); float g = dot(c, LUM); c = clamp(mix(vec3(g), c, uSaturation), 0., 1.);
-  if (uShade > 0.) { float dx = max(uClear.x - p.x, p.x - uClear.z), dy = max(uClear.y - p.y, p.y - uClear.w); c *= 1. - uShade * .97 * smoothstep(-uSoft * .3, uSoft, max(dx, dy)); }
+  if (uShade > 0.) { float dx = max(uClear.x - p.x, p.x - uClear.z), dy = max(uClear.y - p.y, p.y - uClear.w); c *= 1. - uShade * .97 * smoothstep(-uSoft, 0., max(dx, dy)); }
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); o = vec4(c + (n - .5) / 255., 1);
 }`;
@@ -317,6 +324,11 @@ export class Scene {
       spill[g] = l.value;
       value[g] = l.value;
       tint.set([...l.tint, l.recolor], g * 4);
+    }
+    // pointing: the part's light grows, everything else (fans and room too) goes down to about a third
+    if (look.dim > 0) {
+      const lit = new Set(look.hover.map((n) => n + 1));
+      for (let g = 0; g < 8; g++) w[g] *= lit.has(g) ? 1 + 1.2 * look.dim : 1 - .8 * look.dim;
     }
     gl.uniform1fv(u('uW'), w);
     gl.uniform1fv(u('uSpill'), spill);

@@ -32,20 +32,35 @@ export function driveOf(part: 'driveC' | 'driveD', drives: Drive[]): Drive | und
 }
 
 /** Which parts the slow check blames. */
-export function partsOfSlow(findings: SlowCheckFinding[], drives: Drive[]): PartId[] {
-  const out = new Set<PartId>();
-  const map = driveParts(drives);
-  for (const f of findings) {
-    if (f.level === 'low') continue;
-    if (f.area === 'processor' || f.area === 'apps') out.add('cpu');
-    if (f.area === 'memory') out.add('memory');
-    if (f.area === 'graphics') out.add('gpu');
-    if (f.area === 'drives' || f.area === 'space' || f.area === 'health') {
-      const named = Object.keys(map).find((d) => `${f.title} ${f.detail}`.includes(d));
-      out.add(named ? map[named] : 'driveC');
-    }
+function partOfSlow(f: SlowCheckFinding, drives: Drive[]): PartId | null {
+  if (f.area === 'processor' || f.area === 'apps') return 'cpu';
+  if (f.area === 'memory') return 'memory';
+  if (f.area === 'graphics') return 'gpu';
+  if (f.area === 'drives' || f.area === 'space' || f.area === 'health') {
+    const map = driveParts(drives);
+    const named = Object.keys(map).find((d) => `${f.title} ${f.detail}`.includes(d));
+    return named ? map[named] : 'driveC';
   }
-  return [...out];
+  return null;
+}
+
+export function partsOfSlow(findings: SlowCheckFinding[], drives: Drive[]): PartId[] {
+  return [...new Set(findings.filter((f) => f.level !== 'low').map((f) => partOfSlow(f, drives)).filter((p): p is PartId => p !== null))];
+}
+
+/** Why a part is orange when its number is not the trouble itself: a few words that go under the number. */
+export function reasonsFor(findings: PcFinding[], slow: SlowCheckFinding[] | null, drives: Drive[], models: string[]): Partial<Record<PartId, string>> {
+  const out: Partial<Record<PartId, string>> = {};
+  for (const f of findings) { const p = /^drive:/.test(f.id) ? partOfFinding(f, drives, models) : null; if (p) out[p] = 'May be failing'; }
+  for (const f of slow ?? []) {
+    if (f.level === 'low') continue;
+    const p = partOfSlow(f, drives);
+    if (!p || out[p] || f.area === 'space') continue;
+    const busy = /busy (\d+%) of the time/.exec(f.detail)?.[1];
+    const app = /^(.+?) is (?:using most of|keeping)/.exec(f.title)?.[1];
+    out[p] = f.area === 'health' ? 'May be failing' : busy ? `Busy ${busy} of the time` : app ? `Mostly ${app}` : f.area === 'memory' ? 'Almost full' : 'At its limit';
+  }
+  return out;
 }
 
 interface Inputs {
@@ -90,7 +105,7 @@ export function lightsFor({ signals, drives, findings, offline, checked, slow, h
   })) as Record<PartId, PartLight>;
   const running = slow.running && !slow.result;
   return {
-    room: 1,
+    room: running ? .45 : 1,
     fans: offline ? 0 : blamed ? .15 : 1,
     parts,
     hover: hover ? [PART_INDEX[hover]] : blamed ? blamed.map((p) => PART_INDEX[p]) : [],

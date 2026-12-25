@@ -4,9 +4,9 @@ import {
   type Drive, type PcFinding, type Signal, formatBitrate, formatBytes,
   useConnection, useDrives, useHardware, useProfile, useSignals, useSlow, useVerdict,
 } from '../shared/rig';
-import { driveOf, lightsFor, partOfFinding, partsOfSlow } from './lights';
+import { driveOf, lightsFor, partOfFinding, reasonsFor } from './lights';
 import { FindingPanel, NetworkPanel, PartPanel, SlowAnswer } from './Panels';
-import { FALLBACK, PART_INDEX, PARTS, type PartId, Scene, type View } from './scene';
+import { FALLBACK, ORANGE, PART_INDEX, PARTS, type PartId, Scene, type View } from './scene';
 import { type Layout, PLACES, ROW_TOPS, between, ease, measure, partView, restView } from './stage';
 
 export type Row = PartId | 'network';
@@ -36,7 +36,7 @@ function Spark({ values, color }: { values: number[]; color: string }) {
   return <svg className="spark" width="72" height="30" viewBox="0 0 72 30" fill="none" aria-hidden><path d={d} stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
-export interface RowData { id: Row; name: string; value: string; note: string; look: boolean; history: number[] | null; spread: string | null; signal?: Signal; drive?: Drive }
+export interface RowData { id: Row; name: string; value: string; note: string; look: boolean; reason?: string; history: number[] | null; spread: string | null; signal?: Signal; drive?: Drive }
 
 function useRows(drives: Drive[], findings: PcFinding[], models: string[]): RowData[] {
   const signals = useSignals();
@@ -44,7 +44,8 @@ function useRows(drives: Drive[], findings: PcFinding[], models: string[]): RowD
   const sig = (id: Signal['id']) => signals.find((s) => s.id === id)!;
   const pct = (x: number) => `${Math.round(x)}%`;
   const spread = (values: number[], f: (x: number) => string) => (values.length > 1 ? `Highest ${f(Math.max(...values))}, average ${f(values.reduce((a, b) => a + b, 0) / values.length)}` : null);
-  const lookParts = new Set(findings.map((f) => partOfFinding(f, drives, models)));
+  // the number is orange only when it is the trouble itself: a drive that is getting full
+  const lookParts = new Set(findings.filter((f) => f.id.startsWith('space:')).map((f) => partOfFinding(f, drives, models)));
   return ROWS.map((id): RowData => {
     if (id === 'driveC' || id === 'driveD') {
       const d = driveOf(id, drives);
@@ -120,7 +121,7 @@ export function Overview() {
     return () => { scene.current?.destroy(); scene.current = null; };
   }, [laptop]);
 
-  const blamed = slow.result?.state === 'slowed' ? partsOfSlow(slow.result.findings, drives) : [];
+  const reasons = reasonsFor(verdict.findings, slow.result?.state === 'slowed' ? slow.result.findings : null, drives, models);
   const openPart = open?.kind === 'part' && open.id !== 'network' ? open.id : null;
   const lit = hover ?? (hoverRow && hoverRow !== 'network' ? hoverRow : null) ?? null;
   const look = lightsFor({ signals: useSignals(), drives, findings: verdict.findings, offline, checked: verdict.progress.total ? verdict.progress.done / verdict.progress.total : 1, slow, hover: lit && lit !== openPart ? lit : null, models });
@@ -217,6 +218,19 @@ export function Overview() {
     addEventListener('focusin', onFocus);
     return () => removeEventListener('focusin', onFocus);
   }, []);
+  // a column's scrollbar shows only while pointing at it or scrolling it
+  useEffect(() => {
+    const timers = new WeakMap<Element, number>();
+    const onScroll = (e: Event) => {
+      const t = e.target;
+      if (!(t instanceof HTMLElement) || !t.classList.contains('col')) return;
+      t.classList.add('scrolling');
+      clearTimeout(timers.get(t));
+      timers.set(t, window.setTimeout(() => t.classList.remove('scrolling'), 900));
+    };
+    addEventListener('scroll', onScroll, true);
+    return () => removeEventListener('scroll', onScroll, true);
+  }, []);
   const wasOpen = useRef(false);
   useEffect(() => {
     if (wasOpen.current && !open) {
@@ -252,7 +266,7 @@ export function Overview() {
   const finding = open?.kind === 'finding' ? verdict.findings.find((f) => f.id === open.id) : null;
   let panel: ReactNode = null;
   if (open?.kind === 'part' && open.id === 'network') panel = <NetworkPanel row={rows[5]} onBack={back} />;
-  else if (open?.kind === 'part') panel = <PartPanel row={rows[ROWS.indexOf(open.id)]} onBack={back} findings={verdict.findings} />;
+  else if (open?.kind === 'part') panel = <PartPanel row={{ ...rows[ROWS.indexOf(open.id)], reason: reasons[open.id as PartId] }} onBack={back} findings={verdict.findings} />;
   else if (open?.kind === 'finding') panel = <FindingPanel finding={finding ?? null} onBack={back} />;
   else if (open?.kind === 'slow') panel = <SlowAnswer onBack={back} />;
   const panelOver = panel !== null && !(layout.wide && layout.roomy && partOpen);
@@ -266,14 +280,14 @@ export function Overview() {
       {offline && <button className="b go retry" onClick={retry}>Try again</button>}
       {verdict.findings.length > 0 && (
         <ul className="look">
-          {listed.map((f) => {
+          {listed.map((f, i) => {
             const Icon = iconOf(f);
             const part = partOfFinding(f, drives, models);
             return (
               <li key={f.id} onPointerEnter={() => part && setHoverRow(part)} onPointerLeave={() => setHoverRow(null)}>
                 <Icon size={23} strokeWidth={1.8} className="ic" aria-hidden />
                 <div><h2>{f.title}</h2><p>{detailOf(f)}</p></div>
-                <button className={`b${f.id.startsWith('space:') ? ' go' : ''}`} onClick={() => openFinding(f)} onFocus={() => part && setHoverRow(part)} onBlur={() => setHoverRow(null)}>{sentence(f.button)}</button>
+                <button className={`b${i === 0 ? ' go' : ''}`} onClick={() => openFinding(f)} onFocus={() => part && setHoverRow(part)} onBlur={() => setHoverRow(null)}>{sentence(f.button)}</button>
               </li>
             );
           })}
@@ -294,13 +308,16 @@ export function Overview() {
     <div className="numbers" role="list" aria-label="Live numbers">
       {rows.map((r, i) => {
         if (laptop && r.id === 'driveD' && !r.drive && drives.length) return null;
+        const reason = reasons[r.id as PartId];
         const active = (hover ?? hoverRow) === r.id || openPart === r.id || (open?.kind === 'part' && open.id === r.id);
         return (
-          <div role="listitem" key={r.id} className={`part${r.look ? ' look' : ''}${r.id === 'network' ? ' net' : ''}${active ? ' on' : ''}${blamed.includes(r.id as PartId) ? ' blamed' : ''}`} style={{ '--top': ROW_TOPS[i] } as CSSProperties}>
+          <div role="listitem" key={r.id} className={`part${r.look ? ' look' : ''}${r.id === 'network' ? ' net' : ''}${active ? ' on' : ''}${reason ? ' why' : ''}`} style={{ '--top': ROW_TOPS[i] } as CSSProperties}>
             <button onClick={() => openRow(r.id)} onPointerEnter={() => setHoverRow(r.id)} onPointerLeave={() => setHoverRow(null)} onFocus={() => setHoverRow(r.id)} onBlur={() => setHoverRow(null)} aria-current={open?.kind === 'part' && open.id === r.id ? 'true' : undefined} aria-label={`${r.name.replace(/:$/, '')}: ${r.value}${r.note ? `, ${r.note}` : ''}`}>
               <h3>{r.name}</h3>
               <strong>{r.value}</strong>
               <small>{r.note}</small>
+              {reason && <em className="reason">{reason}</em>}
+              {laptop && r.drive && <span className="dbar" aria-hidden><i className={r.look ? 'look' : ''} style={{ width: `${r.drive.usedPct}%` }} /></span>}
               {r.history && <Spark values={r.history} color={r.id === 'network' ? '#7f93c9' : '#38e8d2'} />}
             </button>
             <p className="spread" aria-live="off">{active && r.spread ? r.spread : ''}</p>
@@ -336,16 +353,16 @@ export function Overview() {
       {!laptop && !broken && (
         <svg ref={wires} className="wires" aria-hidden>
           {PARTS.map((id) => (
-            <g key={id} data-part={id} className={`${rows[ROWS.indexOf(id)].look ? 'look' : ''}${(hover ?? hoverRow) === id || openPart === id ? ' on' : ''}`}>
+            <g key={id} data-part={id} className={`${look.parts[id].tint === ORANGE ? 'look' : ''}${(hover ?? hoverRow) === id || openPart === id ? ' on' : ''}`}>
               <path /><circle r={9 * s} /><circle r={3 * s} />
             </g>
           ))}
         </svg>
       )}
       <div className={`col left${all ? ' all' : ''}`} style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>
-        <div className={`fade${panelOver ? ' gone' : ''}`}>{verdictColumn}</div>
+        <div className={`fade${panelOver ? ' gone' : ''}`}>{verdictColumn}{laptop && fine}</div>
       </div>
-      <div className={`col fineCol${panelOver || all || noFine ? ' gone' : ''}`} style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>{fine}</div>
+      {!laptop && <div className={`col fineCol${panelOver || all || noFine ? ' gone' : ''}`} style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>{fine}</div>}
       {panel && <section className="col panelbox" style={{ left: `${layout.panel / 10}rem` }} key={open?.kind === 'part' ? 'part' : open?.kind}>{panel}</section>}
       {!laptop && !broken && (
         <div ref={pins} className="pins">
