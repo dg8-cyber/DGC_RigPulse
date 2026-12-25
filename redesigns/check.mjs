@@ -263,7 +263,7 @@ try {
     let reached = 0; const names = new Set();
     for (let i = 0; i < 40; i++) {
       await key('keyDown'); await key('keyUp'); await sleep(40);
-      const where = await page.evaluate(() => { const e = document.activeElement; if (!e || e === document.body) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); const c = (e.getAttribute('class') || '').split(/\s+/)[0]; const x = Math.max(0, r.x - 14); const y = Math.max(0, r.y - 14); return { x, y, width: Math.max(4, Math.min(innerWidth - x, r.width + 28)), height: Math.max(4, Math.min(innerHeight - y, r.height + 28)), id: `${e.tagName.toLowerCase()}${c ? `.${c}` : ''} "${(e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 30)}"` }; });
+      const where = await page.evaluate(() => { const e = document.activeElement; if (!e || e === document.body) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); const c = (e.getAttribute('class') || '').split(/\s+/)[0]; const x = Math.max(0, r.x - 14); const y = Math.max(0, r.y - 14); return { x: x + scrollX, y: y + scrollY, width: Math.max(4, Math.min(innerWidth - x, r.width + 28)), height: Math.max(4, Math.min(innerHeight - y, r.height + 28)), id: `${e.tagName.toLowerCase()}${c ? `.${c}` : ''} "${(e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 30)}"` }; });
       if (!where) continue; if (names.has(where.id)) { if (i > 30) break; continue; } names.add(where.id); reached++;
       const { id, ...clip } = where; const on = await page.shot(clip);
       await page.evaluate(() => { window.__was = document.activeElement; window.__was.blur(); }); await sleep(30); const offShot = await page.shot(clip);

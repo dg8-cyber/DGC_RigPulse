@@ -18,7 +18,7 @@ import type { Scenario } from '../params';
 import { type DemoTweak, type PresetBase, fixtureFor, fixtures } from './fixtures';
 import { seeded } from './random';
 import { createStorage, storageKind } from './storage';
-import { SAMPLE_MS, createTelemetry } from './telemetry';
+import { type DriveWork, SAMPLE_MS, createTelemetry } from './telemetry';
 
 const MB = 1024 ** 2;
 const HISTORY_SAMPLES = 160;
@@ -524,8 +524,11 @@ export function createPc(scenario: Scenario) {
 
   let skipSlow: (() => void) | null = null;
   async function slowCheck(signal?: AbortSignal | null) {
-    await Promise.race([wait(SLOW_CHECK_MS, signal), new Promise<void>((resolve) => (skipSlow = resolve))]);
-    skipSlow = null;
+    try {
+      await Promise.race([wait(SLOW_CHECK_MS, signal), new Promise<void>((resolve) => (skipSlow = resolve))]);
+    } finally {
+      skipSlow = null;
+    }
     signal?.throwIfAborted();
     const pids = new Set(apps.flatMap((a) => a.programs.map((p) => p.pid)));
     const usedPct = latest?.memory.usedPct ?? 0;
@@ -546,6 +549,13 @@ export function createPc(scenario: Scenario) {
     return { ok: true, ...result, checkedAt: nowIso() };
   }
   const fixtureFine = fixtures.pcs.healthy.slowCheck;
+
+  /** While the check watches, the live readings show the busy drive that it is going to report. */
+  function busyDrive(): DriveWork | null {
+    const pids = new Set(apps.flatMap((a) => a.programs.map((p) => p.pid)));
+    const isBusy = pc.slowCheck.findings.some(({ area, actions }) => area === 'drives' && actions.some((a) => a.kind === 'end-task' && pids.has(a.pid)));
+    return skipSlow && isBusy ? { disk: 54 * 1024 ** 2, diskBusy: 64 } : null;
+  }
 
   // ------------------------------------------------------------ diagnostics
 
@@ -911,7 +921,7 @@ export function createPc(scenario: Scenario) {
   // ------------------------------------------------------------ the live readings
 
   let latest: TelemetrySnapshot | null = null;
-  const read = () => (latest = nextReading(Date.now(), uptime(), pc.disks, apps));
+  const read = () => (latest = nextReading(Date.now(), uptime(), pc.disks, apps, busyDrive()));
 
   /** Four minutes of readings from before the page was opened, so that charts start full. */
   const past: TelemetrySnapshot[] = [];
