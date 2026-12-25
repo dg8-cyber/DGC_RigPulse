@@ -1,7 +1,7 @@
 {
  "name": "driveD",
- "width": 1152,
- "height": 720,
+ "width": 2304,
+ "height": 1440,
  "k": 2.4,
  "center": [
   0.2284,
@@ -14,64 +14,64 @@
    "file": "driveD-room.webp",
    "x": 0,
    "y": 0,
-   "w": 1152,
-   "h": 720
+   "w": 2304,
+   "h": 1440
   },
   {
    "group": "fans",
    "file": "driveD-fans.webp",
    "x": 0,
    "y": 0,
-   "w": 1152,
-   "h": 720
+   "w": 2304,
+   "h": 1440
   },
   {
    "group": "cpu",
    "file": "driveD-cpu.webp",
    "x": 0,
    "y": 0,
-   "w": 1152,
-   "h": 720
+   "w": 1924,
+   "h": 1440
   },
   {
    "group": "memory",
    "file": "driveD-memory.webp",
    "x": 0,
    "y": 0,
-   "w": 1152,
-   "h": 720
+   "w": 1880,
+   "h": 1440
   },
   {
    "group": "driveC",
    "file": "driveD-driveC.webp",
    "x": 0,
    "y": 0,
-   "w": 1152,
-   "h": 720
+   "w": 2304,
+   "h": 1440
   },
   {
    "group": "gpu",
    "file": "driveD-gpu.webp",
    "x": 0,
    "y": 0,
-   "w": 1152,
-   "h": 720
+   "w": 2304,
+   "h": 1440
   },
   {
    "group": "driveD",
    "file": "driveD-driveD.webp",
-   "x": 3,
+   "x": 18,
    "y": 0,
-   "w": 997,
-   "h": 720
+   "w": 1787,
+   "h": 1440
   },
   {
    "group": "off",
    "file": "driveD-off.webp",
    "x": 0,
    "y": 0,
-   "w": 911,
-   "h": 720
+   "w": 1734,
+   "h": 1440
   }
  ],
  "id": "driveD-id.png"

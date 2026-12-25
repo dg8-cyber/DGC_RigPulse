@@ -94,6 +94,8 @@ void main() {
   if (uNearMix > 0.) { vec2 q = (uv - uNearRect.xy) / uNearRect.zw; vec2 e = min(q, 1. - q); float m = uNearMix * smoothstep(0., .06, min(e.x, e.y)); if (m > 0.) c = mix(c, look(uNear, vec2(q.x, 1. - q.y), uNearSize, uNearK), m); }
   c *= uExposure; c = neutral(c); float g = dot(c, LUM); c = clamp(mix(vec3(g), c, uSaturation), 0., 1.);
   if (uShade > 0.) { float dx = max(uClear.x - p.x, p.x - uClear.z), dy = max(uClear.y - p.y, p.y - uClear.w); c *= 1. - uShade * .97 * smoothstep(-uSoft, 0., max(dx, dy)); }
+  // the night around the PC never goes fully black: the navy of the chosen picture
+  c = max(c, vec3(.0006, .004, .013));
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); o = vec4(c + (n - .5) / 255., 1);
 }`;

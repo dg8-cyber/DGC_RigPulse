@@ -220,7 +220,7 @@ function Cleaner({ drive, finding }: { drive: string; finding: PcFinding | null 
     setStep('busy'); setFail(null);
     try {
       const r = await act.clean([...chosen]);
-      setDone({ freed: r.totalBytesFreed, skipped: r.outcomes.filter((o) => !o.ok || o.skipped > 0).map((o) => ({ name: o.name, why: o.error ?? (o.skipped ? `${o.skipped} files were in use` : 'It could not be cleaned') })) });
+      setDone({ freed: r.totalBytesFreed, skipped: r.outcomes.filter((o) => !o.ok || o.skipped > 0).map((o) => ({ name: o.name, why: o.error ?? (o.skipped ? `${o.skipped} ${o.skipped === 1 ? 'file was' : 'files were'} in use` : 'It could not be cleaned') })) });
       setPicked(null);
     } catch (e) { setFail(e instanceof Error ? e.message : String(e)); }
     setStep('pick');

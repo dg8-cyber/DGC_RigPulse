@@ -143,8 +143,8 @@ footer.fine .unknown svg { color: var(--faint); }
 
 /* ------------------------------------------------------------ panels */
 .col.panelbox {
-  top: calc(var(--oy) + 10.4rem); bottom: calc(var(--oy) + 3.2rem); width: 52rem; overflow: auto; overscroll-behavior: contain; mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent);
-  padding: 0 2rem 2rem 0; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent;
+  top: calc(var(--oy) + 10.4rem); bottom: calc(var(--oy) + 3.2rem); width: 52rem; overflow: auto; overscroll-behavior: contain;
+  padding: .6rem 2rem 2rem .6rem; margin: -.6rem 0 0 -.6rem; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent;
   animation: arrive .3s ease both;
 }
 @keyframes arrive { from { opacity: 0; transform: translateX(-1.2rem); } }
@@ -307,7 +307,7 @@ html.is-narrow .top nav a[aria-current] { background: var(--fill-2); }
 .col.left.all { bottom: calc(var(--oy) + 3.2rem); overflow: auto; overscroll-behavior: contain; padding-right: 1.2rem; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent; }
 ul.look li.more { border-bottom: 0; padding-left: 3.9rem; }
 /* "Free up" stays in sight while the list scrolls under it */
-.cleaner .act { position: sticky; bottom: 3rem; z-index: 2; padding: .4rem 0 1.2rem; background: linear-gradient(to bottom, rgba(4, 7, 15, 0), rgba(4, 7, 15, .92) 1.6rem); }
+.cleaner .act { position: sticky; bottom: 0; z-index: 2; padding: .4rem 0 1.6rem; background: rgb(2, 13, 30); border-top: 1px solid var(--line); }
 .narrow .cleaner .act { bottom: 0; }
 .phead .reason { margin-top: .4rem; font-size: 1.6rem; font-weight: 600; color: var(--look); }
 html.is-roomy .top { left: 0; width: 100vw; padding: 0 9.6rem 0 4.4rem; }

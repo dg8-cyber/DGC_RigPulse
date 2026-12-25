@@ -1,4 +1,5 @@
 // node redesigns/your-pc/contrast.mjs [--size 1600x1000] [--scenario typical] [Part …]
+// Text covered by something else (a list scrolling under a bar that stays in place) is not measured.
 // Opens the dev page, opens each part named (or rests when none), and measures every piece of text
 // against the pixels really behind it, the way redesigns/home/contrast.mjs does.
 import { PORTS, addressOf, sleep, startBrowser } from '../browser.mjs';
@@ -21,7 +22,7 @@ try {
       await page.evaluate((name) => { const b = [...document.querySelectorAll('.numbers button')].find((x) => x.querySelector('h3')?.textContent?.startsWith(name)); b?.click(); }, part);
       await sleep(1800);
     }
-    const texts = await page.evaluate(async () => { await document.fonts.ready; const out = []; const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const n = walk.currentNode, e = n.parentElement; if (!n.data.trim() || ['SCRIPT', 'STYLE'].includes(e.tagName) || e.closest('[hidden], .gone, [aria-hidden="true"]')) continue; const s = getComputedStyle(e); if (s.visibility === 'hidden' || +s.opacity === 0) continue; const r = document.createRange(); r.selectNodeContents(n); for (const b of r.getClientRects()) if (b.width > 2 && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth) out.push({ t: n.data.trim().slice(0, 34), c: e.closest('svg') ? s.fill : s.color, size: parseFloat(s.fontSize), bold: +s.fontWeight >= 700, r: [b.x, b.y, b.width, b.height].map(Math.round) }); }
+    const texts = await page.evaluate(async () => { await document.fonts.ready; const out = []; const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const n = walk.currentNode, e = n.parentElement; if (!n.data.trim() || ['SCRIPT', 'STYLE'].includes(e.tagName) || e.closest('[hidden], .gone, [aria-hidden="true"]')) continue; const s = getComputedStyle(e); if (s.visibility === 'hidden' || +s.opacity === 0) continue; const r = document.createRange(); r.selectNodeContents(n); for (const b of r.getClientRects()) if (b.width > 2 && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth && e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))) out.push({ t: n.data.trim().slice(0, 34), c: e.closest('svg') ? s.fill : s.color, size: parseFloat(s.fontSize), bold: +s.fontWeight >= 700, r: [b.x, b.y, b.width, b.height].map(Math.round) }); }
       const st = document.createElement('style'); st.textContent = '*{color:transparent!important;text-shadow:none!important;border-color:transparent!important}svg text{fill:transparent!important}'; document.head.append(st); return out; });
     await sleep(250);
     const shot = (await page.send('Page.captureScreenshot', { format: 'png' })).data;
