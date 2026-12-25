@@ -79,6 +79,18 @@
         "flight-deck"
       ],
       "port": 5185
+    },
+    {
+      "name": "your-pc",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "redesigns/dev.mjs",
+        "--port",
+        "5186",
+        "--design",
+        "your-pc"
+      ],
+      "port": 5186
     }
   ]
 }

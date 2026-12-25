@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { constants, setPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const PORTS = { current: 5180, starter: 5180, 'chart-paper': 5181, 'exploded-view': 5182, 'plain-english': 5183, faceplate: 5184, 'flight-deck': 5185 };
+export const PORTS = { current: 5180, starter: 5180, 'chart-paper': 5181, 'exploded-view': 5182, 'plain-english': 5183, faceplate: 5184, 'flight-deck': 5185, 'your-pc': 5186 };
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function reachable(url) { try { return (await fetch(url, { signal: AbortSignal.timeout(8000) })).ok; } catch { return false; } }

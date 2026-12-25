@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>RigPulse: your PC in 3D</title><link rel="stylesheet" href="base.css">
+<style>
+body{font-family:Inter,sans-serif;background:#04070f url(img/pc-night.webp) center/cover;color:#f4f7ff;--soft:rgba(214,226,255,.82);--line:rgba(190,210,255,.16);--look:#ffa24a;--glow:#38e8d2}
+header{position:absolute;inset:0 0 auto;height:84px;padding:0 44px;display:flex;align-items:center;gap:40px;font-size:15px;font-weight:500}
+.brand{display:flex;align-items:center;gap:11px;font-size:18px;font-weight:650;letter-spacing:-.02em}.brand svg{color:var(--glow)}
+nav{display:flex;gap:4px;margin:0 auto 0 26px}nav a{position:relative;padding:10px 14px;color:var(--soft)}nav a[aria-current]{color:#fff}nav a[aria-current]::after{content:"";position:absolute;left:14px;right:14px;bottom:2px;height:2px;border-radius:2px;background:var(--glow)}nav b{position:absolute;top:9px;right:5px;width:6px;height:6px;border-radius:9px;background:var(--look)}
+.find{display:flex;align-items:center;gap:10px;height:42px;padding:0 14px 0 14px;border-radius:21px;background:rgba(160,190,255,.09);border:1px solid var(--line);color:var(--soft)}.find kbd{font:500 13px Inter;padding:2px 7px;border-radius:6px;background:rgba(160,190,255,.12)}
+main{position:absolute;left:72px;top:158px;width:500px}
+h1{font-size:88px;line-height:.96;font-weight:600;letter-spacing:-.045em}h1+p{margin-top:18px;font-size:23px;letter-spacing:-.015em;color:var(--soft)}
+ul.look{margin-top:42px;border-top:1px solid var(--line)}ul.look li{display:flex;align-items:center;gap:16px;padding:19px 0;border-bottom:1px solid var(--line)}ul.look svg{color:var(--look)}ul.look div{flex:1}ul.look h2{font-size:17px;font-weight:600;letter-spacing:-.01em}ul.look p{margin-top:4px;font-size:15px;color:var(--soft)}
+.b{height:40px;padding:0 18px;border-radius:20px;font-size:15px;font-weight:600;letter-spacing:-.005em;white-space:nowrap;background:rgba(160,190,255,.13)}.b.go{background:#fff;color:#070c18}
+.ask{margin-top:36px;display:flex;align-items:center;gap:20px}.ask button{position:relative;height:60px;padding:0 28px 0 24px;border-radius:30px;display:flex;align-items:center;gap:12px;font-size:17px;font-weight:600;letter-spacing:-.01em;background:linear-gradient(#0c1426,#0c1426) padding-box,linear-gradient(100deg,#38e8d2,#2f8bff 55%,#6d6bff) border-box;border:2px solid transparent;box-shadow:0 0 44px rgba(47,139,255,.38)}.ask svg{color:var(--glow)}.ask p{font-size:15px;line-height:1.45;color:var(--soft)}
+#wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#wires path{fill:none;stroke:rgba(225,235,255,.5);stroke-width:1.25}#wires circle{fill:none;stroke:#fff;stroke-width:1.75}#wires circle+circle{fill:#fff;stroke:none}#wires .look path{stroke:var(--look)}#wires .look circle{stroke:var(--look)}#wires .look circle+circle{fill:var(--look);stroke:none}
+.part{position:absolute;left:1352px;width:200px}.part h3{font-size:16px;font-weight:500;color:var(--soft)}.part strong{display:block;margin-top:1px;font-size:32px;line-height:1.12;font-weight:600;letter-spacing:-.035em}.part small{font-size:15px;color:var(--soft)}.part svg{position:absolute;right:0;top:25px}.part.look strong{color:var(--look)}
+.part.net{padding-top:20px;border-top:1px solid var(--line)}.part.net svg{top:45px}
+footer{position:absolute;left:72px;top:800px;width:500px;padding-top:26px;border-top:1px solid var(--line);font-size:15px;color:var(--soft);display:grid;grid-template-columns:auto auto;justify-content:start;gap:12px 40px}footer span{display:flex;gap:8px;align-items:center}footer svg{color:var(--glow)}
+</style>
+<header><div class="brand"><span data-i="activity 24 2.4"></span>RigPulse</div>
+<nav><a aria-current="page">Overview</a><a>Hardware</a><a>Cleaner<b></b></a><a>Optimizer</a><a>Security<b></b></a><a>Diagnostics</a><a>Drivers &amp; Apps<b></b></a><a>Safety &amp; Updates</a></nav>
+<button class="find"><span data-i="search 17"></span>Find anything<kbd>Ctrl K</kbd></button></header>
+<main><h1>Your PC<br>is fine.</h1><p>Three things are worth a look.</p>
+<ul class="look"><li><span data-i="hard-drive 23 1.8"></span><div><h2>Drive C: is getting full</h2><p>6.4 GB of junk files can go.</p></div><button class="b go">Free up space</button></li>
+<li><span data-i="lock-open 23 1.8"></span><div><h2>Two protections are off</h2><p>Drive encryption and Memory Integrity.</p></div><button class="b">Show me</button></li>
+<li><span data-i="unplug 23 1.8"></span><div><h2>One device has no driver</h2><p>PCI Encryption/Decryption Controller.</p></div><button class="b">Find a driver</button></li></ul>
+<div class="ask"><button><span data-i="gauge 23 2"></span>Why is my PC slow?</button><p>Watches your PC for<br>30 seconds and tells you.</p></div></main>
+<svg id="wires" viewBox="0 0 1600 1000"></svg><div id="parts"></div>
+<footer id="fine"></footer>
+<script src="kit.js"></script><script>
+const S = [.15, -.012], Z = 3.12, L = [.05, 2.42, .1], az = 33 * Math.PI / 180, el = 13 * Math.PI / 180, dir = [Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = (a) => a.map((x) => x / Math.hypot(...a));
+const eye = L.map((x, i) => x + dir[i] * 26), f = dir.map((x) => -x), r = unit(cross(f, [0, 1, 0])), u = cross(r, f);
+const at = (p) => { const v = p.map((x, i) => x - eye[i]), z = dot(v, f); return [800 + (dot(v, r) / z * Z + S[0]) * 1000, 500 - (dot(v, u) / z * Z + S[1]) * 1000]; };
+const parts = [['Processor', '15%', '3.7 GHz', [-.6, 3.36, -.17], 196, PC.cpu], ['Memory', '62%', '6 GB free of 16', [.13, 2.86, -.06], 312, PC.memory], ['Drive C:', '88 GB free', 'of 465 GB', [-.12, 2.2, -.42], 428, null, 1], ['Graphics', '12%', '47 °C', [.98, 1.72, .7], 544, PC.gpu], ['Drive D:', '742 GB free', 'of 1.8 TB', [1.56, 1.15, 1.04], 660, null], ['Network', '9 Mbps', 'on a 1 Gbps line', null, 782, PC.net]];
+let wires = '', html = ''; for (const [name, value, note, p, y, series, look] of parts) {
+  html += `<section class="part${look ? ' look' : ''}${p ? '' : ' net'}" style="top:${y}px"><h3>${name}</h3><strong>${value}</strong><small>${note}</small>${series ? `<svg width="72" height="30" fill="none"><path d="${curve(smooth(series.slice(-60), 1), 72, 28, Math.max(...series) * 1.15, Math.min(...series) * .6)}" stroke="${name === 'Network' ? '#7f93c9' : '#38e8d2'}" stroke-width="2" stroke-linecap="round" transform="translate(0 1)"/></svg>` : ''}</section>`;
+  if (p) { const [x, q] = at(p), h = y + 11; wires += `<g class="${look ? 'look' : ''}"><path d="M1340 ${h}H1318L${(x + Math.min(1318 - x, 60) * 0 + 1318 - x > 0 ? x + 9 * Math.cos(Math.atan2(h - q, 1318 - x)) : x).toFixed(1)} ${(q + 9 * Math.sin(Math.atan2(h - q, 1318 - x))).toFixed(1)}"/><circle cx="${x}" cy="${q}" r="9"/><circle cx="${x}" cy="${q}" r="3"/></g>`; } }
+document.querySelector('#wires').innerHTML = wires; document.querySelector('#parts').innerHTML = html;
+document.querySelector('#fine').innerHTML = ['Windows gets security fixes', 'Drives are healthy', 'Virus protection is on', 'No crashes this week', 'Firewall is on'].map((t) => `<span>${icon('check', 17, 2.6)}${t}</span>`).join('');
+</script></html>

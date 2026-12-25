@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>RigPulse: one thing at a time</title><link rel="stylesheet" href="base.css">
+<style>
+body{font-family:"Plus Jakarta Sans",sans-serif;background:#5a34ee url(img/jar.webp) center/cover;color:#fff;--ink:#12092e;--pop:#ffd2a6}
+header{position:absolute;inset:0 0 auto;height:92px;padding:0 48px;display:flex;align-items:center;font-size:15.5px;font-weight:600}
+.brand{display:flex;align-items:center;gap:11px;font-size:20px;font-weight:800;letter-spacing:-.03em}
+nav{display:flex;gap:2px;margin:0 auto 0 34px}nav a{padding:10px 14px;border-radius:21px}nav a[aria-current]{background:#fff;color:var(--ink)}nav a{position:relative}nav b{position:absolute;right:4px;top:8px;width:7px;height:7px;border-radius:7px;background:var(--pop)}
+.find{display:flex;align-items:center;gap:9px;height:44px;padding:0 18px 0 15px;border-radius:22px;background:rgba(18,9,46,.24);font-weight:700}
+main{position:absolute;left:48px;top:176px;width:760px}
+main>p:first-child{font-size:24px;font-weight:700;letter-spacing:-.02em}
+h1{margin-top:20px;font-size:112px;line-height:.93;font-weight:800;letter-spacing:-.06em}
+h1 s{text-decoration:none;margin-left:-.05em}h1+p{margin-top:30px;font-size:24px;line-height:1.4;font-weight:600;letter-spacing:-.015em}
+.do{margin-top:36px;display:flex;align-items:center;gap:12px}.do button{height:68px;padding:0 34px;border-radius:34px;font-size:20px;font-weight:700;letter-spacing:-.02em}.do .go{background:#fff;color:var(--ink)}.do .no{padding:0 24px}
+#wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:#fff;stroke-width:2}#wires .o{stroke:var(--pop)}
+.tag{position:absolute;font-weight:700;font-size:16px;letter-spacing:-.01em;line-height:1.25}.tag strong{display:block;font-size:46px;font-weight:800;letter-spacing:-.05em;line-height:1}
+footer{position:absolute;left:48px;right:48px;bottom:44px;height:136px;display:grid;grid-template-columns:repeat(3,1fr) 1fr 1.12fr;gap:14px}
+footer>*{position:relative;border-radius:30px;padding:20px 22px;overflow:hidden;text-align:left;display:flex;flex-direction:column;justify-content:space-between;background-size:cover;background-position:center;font-size:15px;font-weight:600}
+footer h2{font-size:19px;line-height:1.14;font-weight:800;letter-spacing:-.03em;max-width:136px}
+.c1{background-image:url(img/jar-s.webp);box-shadow:0 0 0 3px #fff}.c2{background-image:linear-gradient(90deg,rgba(0,56,190,.6),rgba(0,56,190,0) 58%),url(img/lock-s.webp);color:#fff}.c3{background-image:linear-gradient(90deg,rgba(0,78,58,.8),rgba(0,78,58,0) 64%),url(img/chip-s.webp);color:#fff}.c4{background-image:url(img/watch-s.webp);color:#fff}
+.live{background:rgba(18,9,46,.3);display:grid;grid-template-columns:repeat(3,auto);align-content:center;gap:12px 10px}.live b{display:block;font-size:26px;font-weight:800;letter-spacing:-.045em;line-height:1.1}.live span{font-size:14px;font-weight:600}
+</style>
+<header><div class="brand"><span data-i="activity 25 2.8"></span>RigPulse</div>
+<nav><a aria-current="page">Overview</a><a>Hardware</a><a>Cleaner<b></b></a><a>Optimizer</a><a>Security<b></b></a><a>Diagnostics</a><a>Drivers &amp; Apps<b></b></a><a>Safety &amp; Updates</a></nav><button class="find"><span data-i="search 18 2.4"></span>Find anything</button></header>
+<main><p>Your PC is fine. Three things are worth a look.</p><h1>Drive C: is<br>getting full<s>.</s></h1><p>88 GB of 465 GB left.<br>6.4 GB of junk files can go.</p><div class="do"><button class="go">Free up space</button><button class="no">Next one</button></div></main>
+<svg id="wires" viewBox="0 0 1600 1000"><path d="M1396 296H1424"/><path class="o" d="M1174 393H1412V482"/><circle cx="1174" cy="393" r="5" fill="#ffd2a6" stroke="none"/></svg>
+<div class="tag" style="left:1436px;top:274px"><strong>81%</strong>full</div><div class="tag" style="left:1410px;top:494px"><strong style="color:var(--pop)">6.4 GB</strong>of junk files</div>
+<footer><button class="c1"><h2>Drive C: is getting full</h2><span>1 of 3</span></button><button class="c2"><h2>Two<br>protections<br>are off</h2><span>2 of 3</span></button><button class="c3"><h2>One device has no driver</h2><span>3 of 3</span></button>
+<button class="c4"><h2 style="max-width:none">Why is my<br>PC slow?</h2><span style="display:flex;gap:8px;align-items:center"><span data-i="timer 18 2.4"></span>30 second check</span></button>
+<div class="live"><div><b>15%</b><span>Processor</span></div><div><b>62%</b><span>Memory</span></div><div><b>12%</b><span>Graphics</span></div><div><b>13</b><span>MB/s drives</span></div><div><b>9</b><span>Mbps network</span></div><div><b>47 °C</b><span>GPU heat</span></div></div></footer>
+<script src="kit.js"></script></html>
