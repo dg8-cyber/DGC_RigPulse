@@ -55,7 +55,7 @@ Give most of your care to these, in this order: the home screen, "Why is my PC s
 A sidebar of icons next to a grid of rounded cards. Cards inside cards. Icons in rounded squares. Pill badges on everything. Gradient blobs, glass blur, neon glow, purple gradients. Small capitals with wide letter spacing. Coloured bars on the left edge of boxes. Decorative dots or numbers. Emoji. Fake screws, scanlines, scratches or paper-texture images. Skeleton shimmer. Text over a busy background.
 
 ## How to work
-1. Build the frame and the home screen first. Look at it at 1600x1000 in the browser pane (`preview_start` with your design's name). Ask yourself: is this idea obvious in one second, and would a good studio put its name to it? Push it further before going on.
+1. Build the frame and the home screen first. Look at it at 1600x1000 in the browser. Ask yourself: is this idea obvious in one second, and would a good studio put its name to it? Push it further before going on.
 2. Build the other areas from the parts you now have.
 3. Look at every area in light and dark, at 420, 1000, 1600x1000 and 3440x1440, in all five scenarios. `node redesigns/check.mjs <your design>` does the rounds for you (add `--full` for every scenario and size, `--routes overview,safety` or `--widths 420x900` for a part): it opens each screen in a hidden browser, lists errors, sideways scroll, cut-off and overlapping text, low contrast, small text and small hit areas, measures what the idle home screen costs, and saves contact sheets you can open with Read. The numbers catch faults, not taste: open the sheets and judge them with your own eyes. Fix what you find.
 4. Finish with the checks below, commit to your own branch, and stop. Commit earlier too, whenever something works.

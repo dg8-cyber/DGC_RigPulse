@@ -11,7 +11,7 @@
 // The design's dev server must be running (or pass --url http://127.0.0.1:5180/redesigns/chart-paper/).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, setPriority, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -66,6 +66,7 @@ const browser = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--us
   '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' });
 let gone = false;
 browser.on('exit', () => { gone = true; });
+try { setPriority(browser.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* it only keeps the PC responsive meanwhile */ }
 
 async function endpoint() {
   const file = join(profile, 'DevToolsActivePort');
