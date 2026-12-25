@@ -2,7 +2,7 @@ import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef,
 import { Check, Gauge, HardDrive, LockOpen, ShieldAlert, Unplug, X, type LucideIcon } from 'lucide-react';
 import {
   type Drive, type PcFinding, type Signal, formatBitrate, formatBytes,
-  useConnection, useDrives, useProfile, useSignals, useSlow, useVerdict,
+  useConnection, useDrives, useHardware, useProfile, useSignals, useSlow, useVerdict,
 } from '../shared/rig';
 import { driveOf, lightsFor, partOfFinding, partsOfSlow } from './lights';
 import { FindingPanel, NetworkPanel, PartPanel, SlowAnswer } from './Panels';
@@ -38,13 +38,13 @@ function Spark({ values, color }: { values: number[]; color: string }) {
 
 export interface RowData { id: Row; name: string; value: string; note: string; look: boolean; history: number[] | null; spread: string | null; signal?: Signal; drive?: Drive }
 
-function useRows(drives: Drive[], findings: PcFinding[]): RowData[] {
+function useRows(drives: Drive[], findings: PcFinding[], models: string[]): RowData[] {
   const signals = useSignals();
   const profile = useProfile();
   const sig = (id: Signal['id']) => signals.find((s) => s.id === id)!;
   const pct = (x: number) => `${Math.round(x)}%`;
   const spread = (values: number[], f: (x: number) => string) => (values.length > 1 ? `Highest ${f(Math.max(...values))}, average ${f(values.reduce((a, b) => a + b, 0) / values.length)}` : null);
-  const lookParts = new Set(findings.map((f) => partOfFinding(f, drives)));
+  const lookParts = new Set(findings.map((f) => partOfFinding(f, drives, models)));
   return ROWS.map((id): RowData => {
     if (id === 'driveC' || id === 'driveD') {
       const d = driveOf(id, drives);
@@ -75,7 +75,13 @@ export function Overview() {
   const [open, setOpen] = useState<Open>(null);
   const [hover, setHover] = useState<PartId | null>(null);
   const [hoverRow, setHoverRow] = useState<Row | null>(null);
-  const rows = useRows(drives, verdict.findings);
+  // when the findings don't fit above the fine list, show the first few and a way to the rest
+  const [fit, setFit] = useState(99);
+  const [all, setAll] = useState(false);
+  const [noFine, setNoFine] = useState(false);
+  const words = useRef<HTMLDivElement>(null);
+  const models = useHardware().data?.storage.map((d) => d.model) ?? [];
+  const rows = useRows(drives, verdict.findings, models);
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<Scene | null>(null);
   const [broken, setBroken] = useState(false);
@@ -107,7 +113,6 @@ export function Overview() {
     if (laptop || !canvas.current) return;
     try {
       scene.current = new Scene(canvas.current);
-      (window as unknown as { rigScene: Scene }).rigScene = scene.current;
       scene.current.ready.catch(() => setBroken(true));
     } catch {
       setBroken(true);
@@ -118,7 +123,7 @@ export function Overview() {
   const blamed = slow.result?.state === 'slowed' ? partsOfSlow(slow.result.findings, drives) : [];
   const openPart = open?.kind === 'part' && open.id !== 'network' ? open.id : null;
   const lit = hover ?? (hoverRow && hoverRow !== 'network' ? hoverRow : null) ?? null;
-  const look = lightsFor({ signals: useSignals(), drives, findings: verdict.findings, offline, checked: verdict.progress.total ? verdict.progress.done / verdict.progress.total : 1, slow, hover: lit && lit !== openPart ? lit : null });
+  const look = lightsFor({ signals: useSignals(), drives, findings: verdict.findings, offline, checked: verdict.progress.total ? verdict.progress.done / verdict.progress.total : 1, slow, hover: lit && lit !== openPart ? lit : null, models });
   useEffect(() => { scene.current?.setLook(look); });
 
   // canvas size
@@ -147,7 +152,7 @@ export function Overview() {
     sc.setNear(null);
     const clear: [number, number, number, number] = L.wide ? [(L.panel + 530) * L.s, L.oy + 90 * L.s, (L.numbers - 40) * L.s, L.oy + 975 * L.s] : [0, 0, 1e5, 1e5];
     const shadeFrom = from && from.s > restView(L).s * 1.01 ? 1 : 0, shadeTo = openPart && L.wide ? 1 : 0;
-    const land = () => { viewRef.current = to; sc.setView(to); sc.setShade(clear, shadeTo); placeWires(); if (openPart) { sc.setNear(openPart, 0); fadeNear(openPart); } };
+    const land = () => { viewRef.current = to; sc.setView(to); sc.setShade(clear, shadeTo); placeWires(); if (openPart) { if (reduced()) sc.setNear(openPart, 1); else { sc.setNear(openPart, 0); fadeNear(openPart); } } };
     if (!from || !focusPart || reduced() || (from.s === to.s && from.tx === to.tx && from.ty === to.ty)) { land(); return; }
     const t0 = performance.now(), ms = 520;
     const focus = PLACES[focusPart].focus;
@@ -205,13 +210,39 @@ export function Overview() {
       if (pin) { pin.style.transform = `translate(${x}px, ${y}px)`; pin.hidden = !shown; }
     }
   };
+  // when a panel closes, the keyboard goes back to whatever opened it
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => { const t = e.target as HTMLElement; if (t instanceof HTMLElement && !t.closest('.panelbox, dialog')) opener.current = t; };
+    addEventListener('focusin', onFocus);
+    return () => removeEventListener('focusin', onFocus);
+  }, []);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !open) {
+      const el = opener.current;
+      if (el?.isConnected && (el.offsetParent || getComputedStyle(el).position === 'fixed')) el.focus({ preventScroll: true });
+    }
+    wasOpen.current = !!open;
+  }, [open]);
+
   useLayoutEffect(placeWires);
+  const findingsKey = verdict.findings.map((f) => f.id).join() + verdict.title;
+  useLayoutEffect(() => { setFit(99); setAll(false); setNoFine(false); }, [findingsKey, layout.s, layout.wide]);
+  useLayoutEffect(() => {
+    const el = words.current;
+    if (!layout.wide || all || !el || fit <= 1) return;
+    const hasFine = (verdict.fine.length || verdict.unknown.length) && !noFine;
+    const limit = layout.oy + (hasFine ? 780 : 975) * layout.s;
+    if (el.getBoundingClientRect().bottom <= limit) return;
+    if (hasFine) setNoFine(true); else setFit(Math.min(fit, verdict.findings.length) - 1);
+  });
   useEffect(() => { if (scene.current) scene.current.onDraw = null; });
 
   // ------------------------------------------------------------ what each control does
   const openRow = (id: Row) => { setOpen({ kind: 'part', id }); setHover(null); };
   const openFinding = (f: PcFinding) => {
-    const part = partOfFinding(f, drives);
+    const part = partOfFinding(f, drives, models);
     setOpen(part ? { kind: 'part', id: part } : { kind: 'finding', id: f.id });
   };
   const back = () => { if (open?.kind === 'slow') slow.close(); setOpen(null); };
@@ -226,16 +257,18 @@ export function Overview() {
   else if (open?.kind === 'slow') panel = <SlowAnswer onBack={back} />;
   const panelOver = panel !== null && !(layout.wide && layout.roomy && partOpen);
 
+  const listed = layout.wide && !all ? verdict.findings.slice(0, fit) : verdict.findings;
+  const hidden = verdict.findings.length - listed.length;
   const verdictColumn = (
-    <div className="words" aria-hidden={panelOver && layout.wide ? true : undefined} inert={panelOver && layout.wide ? true : undefined}>
+    <div ref={words} className="words" aria-hidden={panelOver && layout.wide ? true : undefined} inert={panelOver && layout.wide ? true : undefined}>
       <h1>{verdict.mood === 'look' || verdict.mood === 'clear' || verdict.mood === 'act' ? verdict.title.replace(' is ', ' is\u00a0').replace('Your PC ', 'Your PC\n') : verdict.title}</h1>
       <p className="lead">{verdict.text}</p>
       {offline && <button className="b go retry" onClick={retry}>Try again</button>}
       {verdict.findings.length > 0 && (
         <ul className="look">
-          {verdict.findings.map((f) => {
+          {listed.map((f) => {
             const Icon = iconOf(f);
-            const part = partOfFinding(f, drives);
+            const part = partOfFinding(f, drives, models);
             return (
               <li key={f.id} onPointerEnter={() => part && setHoverRow(part)} onPointerLeave={() => setHoverRow(null)}>
                 <Icon size={23} strokeWidth={1.8} className="ic" aria-hidden />
@@ -244,6 +277,7 @@ export function Overview() {
               </li>
             );
           })}
+          {hidden > 0 && <li className="more"><button className="b" onClick={() => setAll(true)}>Show {hidden} more</button></li>}
         </ul>
       )}
       {!offline && <SlowButton />}
@@ -259,10 +293,11 @@ export function Overview() {
   const numbers = (
     <div className="numbers" role="list" aria-label="Live numbers">
       {rows.map((r, i) => {
+        if (laptop && r.id === 'driveD' && !r.drive && drives.length) return null;
         const active = (hover ?? hoverRow) === r.id || openPart === r.id || (open?.kind === 'part' && open.id === r.id);
         return (
           <div role="listitem" key={r.id} className={`part${r.look ? ' look' : ''}${r.id === 'network' ? ' net' : ''}${active ? ' on' : ''}${blamed.includes(r.id as PartId) ? ' blamed' : ''}`} style={{ '--top': ROW_TOPS[i] } as CSSProperties}>
-            <button onClick={() => openRow(r.id)} onPointerEnter={() => setHoverRow(r.id)} onPointerLeave={() => setHoverRow(null)} onFocus={() => setHoverRow(r.id)} onBlur={() => setHoverRow(null)} aria-current={open?.kind === 'part' && open.id === r.id ? 'true' : undefined} aria-label={`${r.name}: ${r.value}, ${r.note}`}>
+            <button onClick={() => openRow(r.id)} onPointerEnter={() => setHoverRow(r.id)} onPointerLeave={() => setHoverRow(null)} onFocus={() => setHoverRow(r.id)} onBlur={() => setHoverRow(null)} aria-current={open?.kind === 'part' && open.id === r.id ? 'true' : undefined} aria-label={`${r.name.replace(/:$/, '')}: ${r.value}${r.note ? `, ${r.note}` : ''}`}>
               <h3>{r.name}</h3>
               <strong>{r.value}</strong>
               <small>{r.note}</small>
@@ -307,18 +342,18 @@ export function Overview() {
           ))}
         </svg>
       )}
+      <div className={`col left${all ? ' all' : ''}`} style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>
+        <div className={`fade${panelOver ? ' gone' : ''}`}>{verdictColumn}</div>
+      </div>
+      <div className={`col fineCol${panelOver || all || noFine ? ' gone' : ''}`} style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>{fine}</div>
+      {panel && <section className="col panelbox" style={{ left: `${layout.panel / 10}rem` }} key={open?.kind === 'part' ? 'part' : open?.kind}>{panel}</section>}
       {!laptop && !broken && (
         <div ref={pins} className="pins">
           {PARTS.map((id) => (
-            <button key={id} data-part={id} className="pin" aria-label={`${rows[ROWS.indexOf(id)].name} in the PC`} onClick={() => openRow(id)} onPointerEnter={() => setHover(id)} onPointerLeave={() => setHover(null)} onFocus={() => setHover(id)} onBlur={() => setHover(null)} />
+            <button key={id} data-part={id} className="pin" aria-label={`${rows[ROWS.indexOf(id)].name.replace(/:$/, '')} in the PC`} onClick={() => openRow(id)} onPointerEnter={() => setHover(id)} onPointerLeave={() => setHover(null)} onFocus={() => setHover(id)} onBlur={() => setHover(null)} />
           ))}
         </div>
       )}
-      <div className="col left" style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>
-        <div className={`fade${panelOver ? ' gone' : ''}`}>{verdictColumn}</div>
-      </div>
-      <div className={`col fineCol${panelOver ? ' gone' : ''}`} style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>{fine}</div>
-      {panel && <section className="col panelbox" style={{ left: `${layout.panel / 10}rem` }} key={open?.kind === 'part' ? 'part' : open?.kind}>{panel}</section>}
       <div className="col right" style={{ left: `${(layout.ox / s + 1352) / 10}rem`, transform: `translateX(${shiftRight * s}px)` }}>{numbers}</div>
     </div>
   );

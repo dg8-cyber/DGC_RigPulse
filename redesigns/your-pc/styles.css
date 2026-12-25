@@ -40,7 +40,7 @@ kbd { font: 500 1.3rem Inter, sans-serif; padding: .2rem .7rem; border-radius: .
   position: absolute; z-index: 5; left: var(--ox); top: var(--oy); width: 160rem; height: 8.4rem; padding: 0 4.4rem;
   display: flex; align-items: center; gap: 4rem; font-size: 1.5rem; font-weight: 500;
 }
-.brand { display: flex; align-items: center; gap: 1.1rem; font-size: 1.8rem; font-weight: 700; letter-spacing: -.02em; }
+.brand { display: flex; align-items: center; gap: 1.1rem; font-size: 1.8rem; font-weight: 700; letter-spacing: -.02em; min-height: 4.4rem; padding: 0 .8rem; margin-left: -.8rem; border-radius: .8rem; }
 .brand svg { color: var(--glow); width: 2.4rem; height: 2.4rem; }
 .top nav { display: flex; gap: .4rem; margin: 0 auto 0 2.6rem; }
 .top nav a { position: relative; padding: 1rem 1.4rem; color: var(--soft); border-radius: .8rem; }
@@ -138,12 +138,12 @@ footer.fine .unknown svg { color: var(--faint); }
 .numbers .net { padding-top: 2rem; border-top: 1px solid var(--line); width: 20rem; }
 .numbers .net .spark { top: 4.5rem; }
 .numbers .on h3 { color: #fff; }
-.numbers .spread { position: absolute; left: 0; top: 100%; margin-top: .4rem; font-size: 1.5rem; color: var(--ink); white-space: nowrap; }
+.numbers .spread { position: absolute; left: 0; right: 0; top: 100%; margin-top: .4rem; font-size: 1.5rem; line-height: 1.35; color: var(--ink); }
 .numbers .part button[aria-current] h3 { color: var(--glow); }
 
 /* ------------------------------------------------------------ panels */
 .col.panelbox {
-  top: calc(var(--oy) + 10.4rem); bottom: calc(var(--oy) + 3.2rem); width: 52rem; overflow: auto; overscroll-behavior: contain;
+  top: calc(var(--oy) + 10.4rem); bottom: calc(var(--oy) + 3.2rem); width: 52rem; overflow: auto; overscroll-behavior: contain; mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent);
   padding: 0 2rem 2rem 0; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent;
   animation: arrive .3s ease both;
 }
@@ -291,3 +291,11 @@ html.is-narrow .top nav a[aria-current] { background: var(--fill-2); }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 .numbers .blamed strong { color: var(--look); }
+@media (max-width: 560px) {
+  .narrow ul.look li { display: grid; grid-template-columns: 3.9rem 1fr; align-items: start; }
+  .narrow ul.look li .b { grid-column: 2; justify-self: start; margin: 1.2rem 0 0; }
+  html.is-narrow .find span, html.is-narrow .find kbd { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  html.is-narrow .find { padding: 0 1.3rem; }
+}
+.col.left.all { bottom: calc(var(--oy) + 3.2rem); overflow: auto; overscroll-behavior: contain; padding-right: 1.2rem; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent; }
+ul.look li.more { border-bottom: 0; padding-left: 3.9rem; }

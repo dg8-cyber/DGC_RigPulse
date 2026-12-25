@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Activity, Search } from 'lucide-react';
 import { type Found, SECTIONS, type NavSection, useFinder, useRoute, useSectionFindings } from '../shared/rig';
 import { Overview } from './Overview';
@@ -69,7 +69,7 @@ export function App() {
     document.documentElement.dataset.look = 'your-pc';
     const onKey = (e: KeyboardEvent) => {
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      if ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !typing)) {
+      if ((e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !typing)) {
         e.preventDefault();
         setFinding(true);
       }
@@ -79,7 +79,7 @@ export function App() {
   }, []);
   useEffect(() => setMenu(false), [section]);
   // One picture unit of the chosen picture is a tenth of a rem: the page scales like the picture
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fit = () => {
       const s = Math.min(innerWidth / 1600, innerHeight / 1000);
       const wide = s >= .85;

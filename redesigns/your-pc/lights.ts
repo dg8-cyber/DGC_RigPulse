@@ -6,8 +6,13 @@ const WHITE: [number, number, number] = [1, 1, 1];
 const BLUE = led(1.6);
 
 /** Which part a finding of the Overview belongs to, if any. */
-export function partOfFinding(f: PcFinding, drives: Drive[]): PartId | null {
-  const drive = /^space:(.+)$/.exec(f.id)?.[1] ?? (/^drive:(\d+)$/.test(f.id) ? drives[Number(f.id.slice(6))]?.drive : undefined);
+export function partOfFinding(f: PcFinding, drives: Drive[], models: string[] = []): PartId | null {
+  // a failing drive is named by its model; the first two disks are C: and D: in the picture
+  if (/^drive:\d+$/.test(f.id)) {
+    const i = models.findIndex((m) => m && f.detail.includes(m));
+    return i === 0 ? 'driveC' : i === 1 ? 'driveD' : null;
+  }
+  const drive = /^space:(.+)$/.exec(f.id)?.[1];
   if (!drive) return null;
   return driveParts(drives)[drive] ?? null;
 }
@@ -52,12 +57,14 @@ interface Inputs {
   checked: number;
   slow: Slow;
   hover: PartId | null;
+  /** The disks' models, in the order of the hardware list. */
+  models: string[];
 }
 
-export function lightsFor({ signals, drives, findings, offline, checked, slow, hover }: Inputs): Look {
+export function lightsFor({ signals, drives, findings, offline, checked, slow, hover, models }: Inputs): Look {
   const load = (id: Signal['id']) => signals.find((s) => s.id === id)?.load ?? null;
   const drive = (part: 'driveC' | 'driveD') => driveOf(part, drives);
-  const look = new Set(findings.map((f) => partOfFinding(f, drives)).filter(Boolean));
+  const look = new Set(findings.map((f) => partOfFinding(f, drives, models)).filter(Boolean));
   const values: Record<PartId, number | null> = {
     cpu: load('cpu'),
     memory: load('memory'),

@@ -23,10 +23,21 @@ function Head({ name, product, value, note, onBack, look }: { name: string; prod
 }
 
 /** The last four minutes, on a scale you can read. Point or use the arrow keys to read a value. */
-export function Chart({ values, max, format, label }: { values: number[]; max: number; format(x: number): string; label: string }) {
+/** A round top for the scale, in the steps the unit counts in (1000 or 1024). */
+function niceCeil(v: number, base: number) {
+  if (!(v > 0)) return base;
+  const unit = base ** Math.floor(Math.log(v) / Math.log(base));
+  const r = v / unit, p = 10 ** Math.floor(Math.log10(r)), m = r / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p * unit;
+}
+
+export function Chart({ values, max: given, format, label, nice }: { values: number[]; max: number; format(x: number): string; label: string; nice?: number }) {
   const [at, setAt] = useState<number | null>(null);
-  const W = 460, H = 150, left = 44, bottom = 22, top = 10;
+  const W = 460, H = 150, bottom = 22, top = 10;
   const n = values.length;
+  const max = nice ? niceCeil(Math.max(...values, 0) * 1.05, nice) : given;
+  const tick = (v: number) => format(v).replace(/\.0(?= )/, '');
+  const left = Math.max(...[0, .5, 1].map((f) => tick(max * f).length)) * 8 + 16;
   const desc = useId();
   if (n < 2) return <p className="soft">Not enough readings yet.</p>;
   const x = (i: number) => left + (i / (n - 1)) * (W - left - 8);
@@ -47,14 +58,13 @@ export function Chart({ values, max, format, label }: { values: number[]; max: n
         {[0, .5, 1].map((f) => (
           <g key={f}>
             <line x1={left} x2={W - 8} y1={y(max * f)} y2={y(max * f)} className="grid" />
-            <text x={left - 8} y={y(max * f) + 4} textAnchor="end" className="tick">{format(max * f)}</text>
+            <text x={left - 8} y={y(max * f) + 4} textAnchor="end" className="tick">{tick(max * f)}</text>
           </g>
         ))}
         <text x={left} y={H - 4} className="tick">{minutes >= 1 ? `${minutes} min ago` : 'then'}</text>
         <text x={W - 8} y={H - 4} textAnchor="end" className="tick">now</text>
         <path d={d} className="line" />
         <circle cx={x(hi)} cy={y(values[hi])} r="3.5" className="dot" />
-        <text x={Math.min(W - 60, Math.max(left + 40, x(hi)))} y={Math.max(14, y(values[hi]) - 9)} textAnchor="middle" className="val">Highest {format(values[hi])}</text>
         {at !== null && (
           <g>
             <line x1={x(at)} x2={x(at)} y1={top} y2={H - bottom} className="cursor" />
@@ -62,7 +72,7 @@ export function Chart({ values, max, format, label }: { values: number[]; max: n
           </g>
         )}
       </svg>
-      <p className="reading" aria-live="polite">{at === null ? `Now ${format(values[n - 1])}` : `${format(values[at])}, ${ago ? `${ago} seconds ago` : 'now'}`}</p>
+      <p className="reading" aria-live="polite">{at === null ? `Now ${format(values[n - 1])}. Highest ${format(values[hi])}.` : `${format(values[at])}, ${ago ? `${ago} seconds ago` : 'now'}`}</p>
     </figure>
   );
 }
@@ -180,7 +190,7 @@ function DrivePart({ row, findings, storage, disk }: { row: RowData; findings: P
         </section>
       )}
       {d && (row.id === 'driveC' || finding) && <Cleaner drive={d.drive} finding={finding ?? null} />}
-      {row.id === 'driveD' && <Chart values={disk.history} max={disk.max} format={(x) => formatTransferRate(x)} label="All drives, reading and writing" />}
+      {row.id === 'driveD' && <Chart values={disk.history} max={disk.max} nice={1024} format={(x) => formatTransferRate(x)} label="All drives, reading and writing" />}
     </>
   );
 }
@@ -259,7 +269,7 @@ export function NetworkPanel({ row, onBack }: { row: RowData; onBack(): void }) 
   return (
     <div className="panel">
       <Head name="Network" product={adapter?.description ?? adapter?.name} value={row.value} note={row.note} onBack={onBack} />
-      <Chart values={sig.history} max={sig.max} format={(x) => formatBitrate(x)} label="Down and up together" />
+      <Chart values={sig.history} max={sig.max} nice={1000} format={(x) => formatBitrate(x)} label="Down and up together" />
       <Facts items={[...sig.details.filter(([k]) => k !== 'Highest so far'), ['Adapter', adapter?.name ?? null], ['Link', adapter?.linkSpeed ?? (sig.note || null)]]} />
     </div>
   );
