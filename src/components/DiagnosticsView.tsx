@@ -310,6 +310,7 @@ export function DiagnosticsView({
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
       setReliability(res);
       setReliabilityError(null);
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
       if (days === 7) recordPcCheckResult('diagnostics', { crashes: res });
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== reliabilitySeqRef.current) return;
@@ -339,6 +340,7 @@ export function DiagnosticsView({
       if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
       setSockets(res);
       setSocketsError(null);
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || seq !== socketsSeqRef.current) return;
       const msg =

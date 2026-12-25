@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { checkIsAdmin, getKnownAdminStatus } from './lib/ps.mjs';
-import { hasUnfinishedWork, listJobs, onJobsChange, startJob, stopJob } from './lib/jobs.mjs';
+import { hasUnfinishedWork, isRefusingNewWork, listJobs, onJobsChange, startJob, stopJob } from './lib/jobs.mjs';
 import {
   buildLiveTelemetrySnapshot,
   endProcessSafely,
@@ -713,6 +713,12 @@ export function createRigPulseServer(options = {}) {
       // Mint a fresh single-use bootstrap nonce for an authenticated launcher reusing this server
       if (method === 'POST' && pathname === '/api/session/nonce') {
         if (!requireAuth(req, res)) return;
+        if (isRefusingNewWork()) {
+          return sendJson(res, 503, {
+            ok: false,
+            error: 'DGC_RigPulse is restarting to finish an update. Try again in a moment.',
+          });
+        }
         const now = Date.now();
         for (const [k, exp] of bootstrapNonces.entries()) {
           if (exp <= now) bootstrapNonces.delete(k);
@@ -751,12 +757,14 @@ export function createRigPulseServer(options = {}) {
           // The launcher waits for this answer, so give it at once. The administrator check starts
           // PowerShell, which can take many seconds on a slow PC. Until it is done, isAdmin is null.
           void checkIsAdmin();
+          const restarting = isRefusingNewWork();
           Object.assign(health, {
             rootDir: PROJECT_ROOT,
             pid: process.pid,
             port: getActivePort(),
             isAdmin: getKnownAdminStatus(),
-            busy: hasUnfinishedWork(),
+            restarting,
+            busy: hasUnfinishedWork() || restarting,
           });
         }
         return sendJson(res, 200, health);
@@ -1153,7 +1161,7 @@ export function createRigPulseServer(options = {}) {
         if (method === 'POST' && pathname === '/api/safety/revert') {
           const body = await readJsonBody(req);
           const result = await revertAuditAction(body.id, { force: body.force === true });
-          return sendJson(res, result.ok ? 200 : result.needsConfirm ? 409 : 400, result);
+          return sendJson(res, result.ok ? 200 : result.needsConfirm ? 409 : result.status || 400, result);
         }
 
         if (method === 'POST' && pathname === '/api/safety/revert-all') {

@@ -138,7 +138,7 @@ async function getDriverInventoryImpl() {
 
     $problems = $null
     try {
-      $problems = @(Get-CimInstance Win32_PnPEntity -Filter "ConfigManagerErrorCode != 0" -ErrorAction Stop |
+      $problems = @(Get-CimInstance Win32_PnPEntity -Filter "ConfigManagerErrorCode != 0" -Property Name,PNPDeviceID,ConfigManagerErrorCode,Status -ErrorAction Stop |
         ForEach-Object {
           [PSCustomObject]@{
             deviceName = $_.Name

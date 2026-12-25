@@ -311,6 +311,96 @@ $sig = Get-AuthenticodeSignature -LiteralPath '${safePath}'
   };
 }
 
+export async function inspectUpdatePrelaunch({ serverPid = 0, paths = [] } = {}) {
+  const uniquePaths = Array.from(
+    new Set((paths || []).filter((p) => typeof p === 'string' && p.length > 0))
+  );
+  const signatures = {};
+  if (process.platform !== 'win32') {
+    for (const p of uniquePaths) {
+      signatures[p] = {
+        status: 'NotSupportedFileFormat',
+        statusMessage: 'Authenticode inspection requires Windows.',
+        signerSubject: null,
+        signerThumbprint: null,
+        timestampIssuer: null,
+      };
+    }
+    return { ticks: '', signatures };
+  }
+
+  const pidNum = Number.isInteger(serverPid) && serverPid > 0 ? serverPid : 0;
+  const psPaths = uniquePaths.map((p) => `'${escapePsSingleQuoted(p)}'`).join(', ');
+  const script = `
+$ErrorActionPreference = 'Stop'
+$ticks = ''
+if (${pidNum} -gt 0) {
+  try {
+    $proc = Get-Process -Id ${pidNum} -ErrorAction SilentlyContinue
+    if ($proc) { $ticks = [string]$proc.StartTime.ToUniversalTime().Ticks }
+  } catch {}
+}
+$paths = @(${psPaths})
+$sigs = @()
+foreach ($fp in $paths) {
+  try {
+    $sig = Get-AuthenticodeSignature -LiteralPath $fp
+    $sigs += [PSCustomObject]@{
+      status = [string]$sig.Status
+      statusMessage = [string]$sig.StatusMessage
+      signerSubject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { $null }
+      signerThumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { $null }
+      timestampIssuer = if ($sig.TimeStamperCertificate) { [string]$sig.TimeStamperCertificate.Subject } else { $null }
+    }
+  } catch {
+    $sigs += [PSCustomObject]@{
+      status = 'UnknownError'
+      statusMessage = [string]$_.Exception.Message
+      signerSubject = $null
+      signerThumbprint = $null
+      timestampIssuer = $null
+    }
+  }
+}
+[PSCustomObject]@{
+  ticks = $ticks
+  signatures = @($sigs)
+} | ConvertTo-Json -Depth 4 -Compress
+`;
+  const res = await runPowerShellJson(script, { timeoutMs: 15_000 });
+  const rawTicks = res.ok && res.data && typeof res.data.ticks === 'string' ? res.data.ticks.trim() : '';
+  const ticks = /^\d+$/.test(rawTicks) ? rawTicks : '';
+  const rawSigs =
+    res.ok && res.data
+      ? Array.isArray(res.data.signatures)
+        ? res.data.signatures
+        : res.data.signatures
+          ? [res.data.signatures]
+          : []
+      : [];
+  for (let i = 0; i < uniquePaths.length; i += 1) {
+    const parsed = rawSigs[i];
+    if (!res.ok || !parsed || typeof parsed !== 'object') {
+      signatures[uniquePaths[i]] = {
+        status: 'UnknownError',
+        statusMessage: res.error || 'Could not inspect Authenticode signature.',
+        signerSubject: null,
+        signerThumbprint: null,
+        timestampIssuer: null,
+      };
+    } else {
+      signatures[uniquePaths[i]] = {
+        status: typeof parsed.status === 'string' ? parsed.status : 'UnknownError',
+        statusMessage: typeof parsed.statusMessage === 'string' ? parsed.statusMessage : '',
+        signerSubject: typeof parsed.signerSubject === 'string' ? parsed.signerSubject : null,
+        signerThumbprint: typeof parsed.signerThumbprint === 'string' ? parsed.signerThumbprint : null,
+        timestampIssuer: typeof parsed.timestampIssuer === 'string' ? parsed.timestampIssuer : null,
+      };
+    }
+  }
+  return { ticks, signatures };
+}
+
 let cachedCheck = null;
 let cachedAt = 0;
 let installInFlight = false;
@@ -1428,7 +1518,7 @@ function Close-RigPulseAppWindows {
           }
         }
       } elseif ('${escapePsSingleQuoted(mode)}' -eq 'installed') {
-        if (($cmd -match '(?i)--app=\\"?http://127\\.0\\.0\\.1:') -and ($cmd -match '(?i)\\\\DGC_RigPulse\\\\app-profile')) {
+        if (($cmd -match '(?i)--app=\\"?http://127\\.0\\.0\\.1:') -and ($cmd -match '(?i)\\\\DGC_RigPulse\\\\app-profile(?:[\\\\/"]|\\s|$)')) {
           $isMatch = $true
         }
       }
@@ -1761,7 +1851,12 @@ try {
       } else {
         $createdItems += $dirName
       }
-      Invoke-WithRetry { Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force }
+      Invoke-WithRetry {
+        if (Test-Path -LiteralPath $dst) {
+          Remove-Item -LiteralPath $dst -Recurse -Force
+        }
+        Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+      }
     }
   }
 
@@ -1783,6 +1878,14 @@ try {
   $legacyExe = Join-Path $appDir 'RigPulse.exe'
   if ((Test-Path -LiteralPath $launcher) -and (Test-Path -LiteralPath $legacyExe)) {
     Remove-Item -LiteralPath $legacyExe -Force -ErrorAction SilentlyContinue
+  }
+
+  foreach ($reqRel in @('dist\\index.html', 'server\\index.mjs', 'runtime\\node.exe')) {
+    $srcReq = Join-Path $stageDir $reqRel
+    $dstReq = Join-Path $appDir $reqRel
+    if ((Test-Path -LiteralPath $srcReq) -and -not (Test-Path -LiteralPath $dstReq)) {
+      throw "Portable update copy verification failed: missing $reqRel after copy."
+    }
   }
 
   $updateSucceeded = $true
@@ -1840,12 +1943,15 @@ ${reopenSnippet}
 }
 
 async function spawnWindowsUpdateHelper(options) {
-  const { stagingRoot, serverPid } = options;
+  const { stagingRoot, serverPid, serverStartTicks: providedStartTicks } = options;
   const scriptPath = path.join(
     stagingRoot,
     `dgc-rigpulse-update-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.ps1`
   );
-  const serverStartTicks = await getProcessStartTicks(Number(serverPid));
+  const serverStartTicks =
+    typeof providedStartTicks === 'string' && /^\d+$/.test(providedStartTicks)
+      ? providedStartTicks
+      : await getProcessStartTicks(Number(serverPid));
   const script = buildUpdateHelperScript({ ...options, serverStartTicks });
   await fs.writeFile(scriptPath, '\uFEFF' + script, { encoding: 'utf8', flag: 'wx' });
   try {
@@ -1920,6 +2026,27 @@ function isProcessRunning(pid) {
   }
 }
 
+async function isUpdateHelperLockHeld(updatesDir) {
+  const lockPath = path.join(updatesDir, UPDATE_LOCK_FILE);
+  if (!fsSync.existsSync(lockPath)) return false;
+  try {
+    const fh = await fs.open(lockPath, 'r+');
+    await fh.close();
+    return false;
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+}
+
+async function isAnyUpdateHelperLockHeld() {
+  for (const root of [resolveProtectedAdminRoot(), getDataDir()]) {
+    if (await isUpdateHelperLockHeld(path.join(root, 'updates'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateStarting } = {}) {
   if (
     installInFlight ||
@@ -1966,6 +2093,13 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
   try {
     // Reads and clears the files of an earlier update, so they can't be mixed up with this one's
     await getLastUpdateResult();
+    if (lastUpdateHelperBusy || (await isAnyUpdateHelperLockHeld())) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'A previous DGC_RigPulse update is still finishing. Wait a moment and try again.',
+      };
+    }
     const isElevated = await checkIsAdminStrict();
     if (installMode === 'installed' && !isElevated) {
       return {
@@ -2064,14 +2198,25 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
     }
 
     // 3b. Authenticode signature verification (prevents tampered certs & signed->unsigned downgrades)
+    // Batch current launcher sig, artifact sig (if installed), and server StartTime ticks in one PowerShell spawn
     const envRequireSigned = /^(1|true|yes)$/i.test(
       String(process.env.RIGPULSE_REQUIRE_AUTHENTICODE || '').trim()
     );
     const allowedSigners = getAllowedAuthenticodeSigners();
     const currentLauncherPath = path.join(PROJECT_ROOT, 'DGC_RigPulse.exe');
+    const hasCurrentLauncher = fsSync.existsSync(currentLauncherPath);
+    const prelaunchPaths = [];
+    if (hasCurrentLauncher) prelaunchPaths.push(currentLauncherPath);
+    if (installMode === 'installed') prelaunchPaths.push(artifactPath);
+
+    const prelaunch = await inspectUpdatePrelaunch({
+      serverPid: process.pid,
+      paths: prelaunchPaths,
+    });
+
     let currentLauncherSig = null;
-    if (fsSync.existsSync(currentLauncherPath)) {
-      currentLauncherSig = await inspectAuthenticodeSignature(currentLauncherPath);
+    if (hasCurrentLauncher) {
+      currentLauncherSig = prelaunch.signatures[currentLauncherPath];
       const curStatus = String(currentLauncherSig?.status || 'UnknownError').trim();
       if (curStatus !== 'Valid' && curStatus !== 'NotSigned') {
         await fs.unlink(artifactPath).catch(() => {});
@@ -2097,7 +2242,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
     const mustRequireSigned = envRequireSigned || currentLauncherSig?.status === 'Valid';
 
     if (installMode === 'installed') {
-      const artifactSig = await inspectAuthenticodeSignature(artifactPath);
+      const artifactSig = prelaunch.signatures[artifactPath];
       authenticodeOutcome = evaluateAuthenticodePolicy(artifactSig, {
         currentLauncherSig,
         requireSigned: mustRequireSigned,
@@ -2118,7 +2263,15 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
     };
 
     const pendingPath = path.join(updatesDir, PENDING_UPDATE_FILE);
+    let wrotePending = false;
     try {
+      if (lastUpdateHelperBusy || (await isUpdateHelperLockHeld(updatesDir))) {
+        const busyErr = new Error(
+          'A previous DGC_RigPulse update is still finishing. Wait a moment and try again.'
+        );
+        busyErr.status = 409;
+        throw busyErr;
+      }
       await assertNotReparsePoint(pendingPath);
       await fs.writeFile(
         pendingPath,
@@ -2135,6 +2288,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
         }),
         { flush: true }
       );
+      wrotePending = true;
       await spawnWindowsUpdateHelper({
         mode: installMode,
         artifactPath,
@@ -2142,6 +2296,7 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
         stagingRoot: updatesDir,
         appDir: PROJECT_ROOT,
         serverPid: process.pid,
+        serverStartTicks: prelaunch.ticks,
         appProfileDir: resolveAppProfileDirForUpdater(installMode),
         authenticodePolicy: {
           requireSigned: mustRequireSigned || Boolean(authenticodeOutcome.signed),
@@ -2151,7 +2306,9 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
       });
     } catch (spawnErr) {
       await fs.unlink(artifactPath).catch(() => {});
-      await fs.unlink(pendingPath).catch(() => {});
+      if (wrotePending && spawnErr?.code !== 'EBUSY' && !(await isUpdateHelperLockHeld(updatesDir))) {
+        await fs.unlink(pendingPath).catch(() => {});
+      }
       throw spawnErr;
     }
 
@@ -2188,7 +2345,12 @@ export async function downloadAndInstallUpdate({ onShutdownRequested, onUpdateSt
         error: errMsg,
       };
     }
-    return { ok: false, error: errMsg, installState };
+    return {
+      ok: false,
+      ...(Number.isInteger(err?.status) ? { status: err.status } : {}),
+      error: errMsg,
+      installState,
+    };
   } finally {
     installInFlight = false;
     job.finish();

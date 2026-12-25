@@ -1,5 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
+import fs from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -118,6 +119,13 @@ let workerGeneration = 0;
 let workerConsecutiveFailures = 0;
 let workerNextAllowedSpawnAt = 0;
 
+const MAX_APP_SIGNATURE_CACHE = 500;
+const SIGNATURE_CHECK_BATCH_SIZE = 3;
+const appSignatureCache = new Map();
+let latestProgramPaths = new Map();
+let sigCheckInFlight = null;
+let sigCheckController = null;
+
 function parseWorkerErrorPayload(rawPayload) {
   const trimmed = String(rawPayload || '').trim();
   if (!trimmed) return 'Telemetry worker reported an unknown error.';
@@ -134,6 +142,11 @@ function parseWorkerErrorPayload(rawPayload) {
 
 export function stopTelemetryWorker({ resetBackoff = true } = {}) {
   workerGeneration += 1;
+  if (sigCheckController) {
+    sigCheckController.abort();
+    sigCheckController = null;
+  }
+  sigCheckInFlight = null;
   if (resetBackoff) {
     workerConsecutiveFailures = 0;
     workerNextAllowedSpawnAt = 0;
@@ -688,7 +701,7 @@ export async function getStaticProfile() {
     const cpus = os.cpus();
     const script = `
       $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
-      $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+      $cpu = Get-CimInstance Win32_Processor -Property Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed -ErrorAction SilentlyContinue | Select-Object -First 1
       $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
       $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
       $batteries = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
@@ -891,6 +904,150 @@ function hasMemoryDetailValues(detail) {
 
 const toList = (value) => (value == null ? [] : [value].flat());
 
+function setCachedAppSignature(pathLower, entry) {
+  if (appSignatureCache.has(pathLower)) {
+    appSignatureCache.delete(pathLower);
+  } else if (appSignatureCache.size >= MAX_APP_SIGNATURE_CACHE) {
+    const oldestKey = appSignatureCache.keys().next().value;
+    if (oldestKey !== undefined) appSignatureCache.delete(oldestKey);
+  }
+  appSignatureCache.set(pathLower, entry);
+}
+
+function mergeCachedSignaturesIntoLatestApps() {
+  if (!Array.isArray(cachedHeavy.apps) || cachedHeavy.apps.length === 0) return false;
+  let changed = false;
+  const nextApps = cachedHeavy.apps.map((app) => {
+    if (!Array.isArray(app.programs) || app.programs.length === 0) return app;
+    let appChanged = false;
+    const nextPrograms = app.programs.map((program) => {
+      const pathLower = latestProgramPaths.get(program.pid);
+      if (!pathLower) return program;
+      const cached = appSignatureCache.get(pathLower);
+      if (!cached) return program;
+      if (
+        program.signatureStatus === cached.signatureStatus &&
+        program.signerName === cached.signerName
+      ) {
+        return program;
+      }
+      appChanged = true;
+      return {
+        ...program,
+        signatureStatus: cached.signatureStatus,
+        signerName: cached.signerName,
+      };
+    });
+    if (!appChanged) return app;
+    changed = true;
+    return { ...app, programs: nextPrograms };
+  });
+  if (changed) {
+    cachedHeavy = { ...cachedHeavy, apps: nextApps };
+    appsRevision += 1;
+  }
+  return changed;
+}
+
+function isWindowsSystemPath(filePath) {
+  const sysRoot = (process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+  const lower = filePath.toLowerCase();
+  return lower === sysRoot || lower.startsWith(`${sysRoot}\\`);
+}
+
+/**
+ * Resolves Authenticode signatures for uncached non-Windows app executables in the background
+ * (at most 3 per PowerShell call, single non-overlapping runner) so telemetry-worker.ps1 never stalls.
+ */
+export function scheduleAppSignatureChecks(paths) {
+  if (sigCheckInFlight) return sigCheckInFlight;
+  const uniquePaths = [];
+  const seen = new Set();
+  for (const rawPath of toList(paths)) {
+    if (typeof rawPath !== 'string') continue;
+    const trimmed = rawPath.trim();
+    if (!trimmed) continue;
+    const pathLower = trimmed.toLowerCase();
+    if (seen.has(pathLower) || isWindowsSystemPath(trimmed)) continue;
+    seen.add(pathLower);
+    uniquePaths.push({ path: trimmed, pathLower });
+  }
+  if (uniquePaths.length === 0) return Promise.resolve();
+
+  const gen = workerGeneration;
+  const controller = new AbortController();
+  sigCheckController = controller;
+
+  const runPromise = (async () => {
+    try {
+      const uncached = [];
+      for (const item of uniquePaths) {
+        if (gen !== workerGeneration || controller.signal.aborted) return;
+        try {
+          const st = await fs.stat(item.path);
+          if (!st.isFile()) continue;
+          const cached = appSignatureCache.get(item.pathLower);
+          if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+            continue;
+          }
+          uncached.push({ ...item, size: st.size, mtimeMs: st.mtimeMs });
+        } catch {
+          // File disappeared or unreadable
+        }
+      }
+
+      for (let i = 0; i < uncached.length; i += SIGNATURE_CHECK_BATCH_SIZE) {
+        if (gen !== workerGeneration || controller.signal.aborted) return;
+        const batch = uncached.slice(i, i + SIGNATURE_CHECK_BATCH_SIZE);
+        const pathsB64 = Buffer.from(JSON.stringify(batch.map((b) => b.path)), 'utf8').toString('base64');
+        const script = `
+          $ErrorActionPreference = 'SilentlyContinue'
+          $pathsJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${pathsB64}'))
+          $paths = $pathsJson | ConvertFrom-Json
+          $results = @(foreach ($rawPath in $paths) {
+            $p = [string]$rawPath
+            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+            $sig = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction SilentlyContinue
+            [PSCustomObject]@{
+              path = $p
+              signatureStatus = if ($sig) { [string]$sig.Status } else { $null }
+              signerSubject = if ($sig -and $sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { $null }
+            }
+          })
+          ConvertTo-Json -InputObject $results -Depth 3 -Compress
+        `;
+        const res = await runPowerShellJson(script, { timeoutMs: 15000, signal: controller.signal });
+        if (gen !== workerGeneration || controller.signal.aborted) return;
+        if (!res.ok) continue;
+
+        const rows = toList(res.data).filter((r) => r && typeof r.path === 'string');
+        const byPath = new Map(rows.map((r) => [r.path.trim().toLowerCase(), r]));
+        for (const item of batch) {
+          const row = byPath.get(item.pathLower);
+          const normalized = normalizeAuthenticodeStatus(row?.signatureStatus, row?.signerSubject);
+          setCachedAppSignature(item.pathLower, {
+            signatureStatus: normalized.signatureStatus,
+            signerName: normalized.signerName,
+            size: item.size,
+            mtimeMs: item.mtimeMs,
+          });
+        }
+        mergeCachedSignaturesIntoLatestApps();
+      }
+    } finally {
+      if (sigCheckInFlight === runPromise) {
+        sigCheckInFlight = null;
+      }
+      if (sigCheckController === controller) {
+        sigCheckController = null;
+      }
+    }
+  })();
+
+  sigCheckInFlight = runPromise;
+  return runPromise;
+}
+
 /** The apps that use the most memory, from what telemetry-worker.ps1 says about the running programs. */
 export function listBiggestApps({ programs, programDetails, ownWindows }) {
   const detailsByPid = new Map(toList(programDetails).map((details) => [details.pid, details]));
@@ -928,16 +1085,26 @@ export function listBiggestApps({ programs, programDetails, ownWindows }) {
           .sort((a, b) => isMain(b) - isMain(a) || b.memoryBytes - a.memoryBytes)
           // Closing an app means ending all of its main programs, so none of them may be missing
           .slice(0, canClose ? Math.max(MAX_PROGRAMS_PER_APP, main.length) : MAX_PROGRAMS_PER_APP)
-          .map((program) => ({
-            pid: program.pid,
-            name: program.name,
-            memoryBytes: program.memoryBytes,
-            priority: program.priority || null,
-            startTime: program.startTime ?? null,
-            isMain: isMain(program),
-            isProtected: isProtectedProcess(program.pid, program.name),
-            ...normalizeAuthenticodeStatus(program.signatureStatus, program.signerSubject),
-          })),
+          .map((program) => {
+            const pathLower =
+              typeof program.path === 'string' && program.path.trim()
+                ? program.path.trim().toLowerCase()
+                : null;
+            const cachedSig = pathLower ? appSignatureCache.get(pathLower) : null;
+            const sigInfo = cachedSig
+              ? { signatureStatus: cachedSig.signatureStatus, signerName: cachedSig.signerName }
+              : normalizeAuthenticodeStatus(program.signatureStatus, program.signerSubject);
+            return {
+              pid: program.pid,
+              name: program.name,
+              memoryBytes: program.memoryBytes,
+              priority: program.priority || null,
+              startTime: program.startTime ?? null,
+              isMain: isMain(program),
+              isProtected: isProtectedProcess(program.pid, program.name),
+              ...sigInfo,
+            };
+          }),
       };
     });
 }
@@ -1064,10 +1231,24 @@ async function runSingleHeavyRefresh() {
         networkIo,
         gpu: nextGpu,
       };
-      // Pace follow-up signature checks across normal ticks instead of saturating the 3s loop back-to-back
       if (d.running) {
+        const nextProgramPaths = new Map();
+        const uncachedCandidates = [];
+        for (const detail of toList(d.running.programDetails)) {
+          if (!detail || typeof detail.path !== 'string') continue;
+          const trimmedPath = detail.path.trim();
+          if (!trimmedPath) continue;
+          if (detail.pid != null) {
+            nextProgramPaths.set(detail.pid, trimmedPath.toLowerCase());
+          }
+          if (detail.fromWindows === false) {
+            uncachedCandidates.push(trimmedPath);
+          }
+        }
+        latestProgramPaths = nextProgramPaths;
         appsRevision += 1;
-        appsReadAt = d.running.hasUncheckedFiles ? startedAt - READ_APPS_EVERY_MS + 3500 : startedAt;
+        appsReadAt = startedAt;
+        void scheduleAppSignatureChecks(uncachedCandidates);
       }
     } else if (nvResult) {
       cachedHeavy.gpu = nvResult;

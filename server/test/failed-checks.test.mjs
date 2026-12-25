@@ -420,7 +420,7 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
   it('Device errors', async () => {
     const isDeviceList = "$ClassName -eq 'Win32_PnPEntity'";
     const inventory = await withBroken(
-      breakWhen('Get-CimInstance', 'CimCmdlets', '[Parameter(Position = 0)][string]$ClassName, [string]$Filter', isDeviceList),
+      breakWhen('Get-CimInstance', 'CimCmdlets', '[Parameter(Position = 0)][string]$ClassName, [string]$Filter, [string[]]$Property', isDeviceList),
       () => getDriverInventory()
     );
     assert.equal(inventory.summary.errors, null);
@@ -431,7 +431,7 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
     // With British settings, Windows reads "3-9-2026" (9 March) as 3 September. Here, it gets every date wrong.
     const inventory = await withBroken(
       `function Get-CimInstance {
-        [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter)
+        [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter, [string[]]$Property)
         CimCmdlets\\Get-CimInstance @PSBoundParameters | Add-Member DriverDate ([DateTime]'2001-02-03') -Force -PassThru
       }`,
       () => getDriverInventory()
@@ -452,7 +452,14 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
 
   it('Network Adapters', async () => {
     const withAdapters = (answer) =>
-      withBroken(`Import-Module NetAdapter; function Get-NetAdapter { ${answer} }`, () => getNetworkDiagnostics());
+      withBroken(
+        `function Get-CimInstance {
+          [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Namespace, [string]$Filter, [string[]]$Property)
+          if ($ClassName -eq 'MSFT_NetAdapter') { ${answer} }
+          else { CimCmdlets\\Get-CimInstance @PSBoundParameters }
+        }`,
+        () => getNetworkDiagnostics()
+      );
 
     const failed = await withAdapters("throw 'The data is invalid.'");
     assert.equal(failed.adaptersReadable, false);
@@ -460,7 +467,7 @@ describe('A broken Windows command is noticed', { skip: process.platform !== 'wi
 
     // Every adapter shares its number with another one, which has no connection.
     const twins = await withAdapters(
-      "NetAdapter\\Get-NetAdapter | ForEach-Object { [PSCustomObject]@{ InterfaceIndex = $_.InterfaceIndex; Name = 'Twin' }; $_ }"
+      "CimCmdlets\\Get-CimInstance @PSBoundParameters | ForEach-Object { [PSCustomObject]@{ InterfaceIndex = $_.InterfaceIndex; Name = 'Twin' }; $_ }"
     );
     assert.ok(twins.adapters.length > 0);
     assert.ok(twins.adapters.every(({ name }) => name !== 'Twin'));

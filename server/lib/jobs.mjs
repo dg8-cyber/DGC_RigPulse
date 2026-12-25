@@ -113,3 +113,7 @@ export function hasUnfinishedWork() {
 export function refuseNewWork() {
   restarting = true;
 }
+
+export function isRefusingNewWork() {
+  return restarting;
+}

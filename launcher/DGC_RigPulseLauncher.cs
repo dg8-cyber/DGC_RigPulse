@@ -1743,10 +1743,151 @@ namespace DGC_RigPulseLauncher
             }
         }
 
+        private static System.Collections.Generic.List<int> GetDescendantProcessIds(int rootPid, DateTime rootStartUtc)
+        {
+            var result = new System.Collections.Generic.List<int>();
+            IntPtr snap = INVALID_HANDLE_VALUE;
+            try
+            {
+                snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snap == INVALID_HANDLE_VALUE) return result;
+
+                var childrenByParent = new System.Collections.Generic.Dictionary<int, System.Collections.Generic.List<int>>();
+                PROCESSENTRY32W entry = new PROCESSENTRY32W();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (Process32FirstW(snap, ref entry))
+                {
+                    do
+                    {
+                        int procId = unchecked((int)entry.th32ProcessID);
+                        int parentId = unchecked((int)entry.th32ParentProcessID);
+                        if (procId <= 4 || procId == parentId) continue;
+                        System.Collections.Generic.List<int> list;
+                        if (!childrenByParent.TryGetValue(parentId, out list))
+                        {
+                            list = new System.Collections.Generic.List<int>();
+                            childrenByParent[parentId] = list;
+                        }
+                        list.Add(procId);
+                    } while (Process32NextW(snap, ref entry));
+                }
+
+                var visited = new System.Collections.Generic.HashSet<int>();
+                visited.Add(rootPid);
+                var queue = new System.Collections.Generic.Queue<int>();
+                queue.Enqueue(rootPid);
+                while (queue.Count > 0)
+                {
+                    int cur = queue.Dequeue();
+                    System.Collections.Generic.List<int> kids;
+                    if (!childrenByParent.TryGetValue(cur, out kids)) continue;
+                    for (int i = 0; i < kids.Count; i++)
+                    {
+                        int kid = kids[i];
+                        if (!visited.Add(kid)) continue;
+                        if (rootStartUtc != DateTime.MinValue)
+                        {
+                            try
+                            {
+                                using (Process kp = Process.GetProcessById(kid))
+                                {
+                                    if (kp.StartTime.ToUniversalTime() < rootStartUtc) continue;
+                                }
+                            }
+                            catch
+                            {
+                                continue;
+                            }
+                        }
+                        result.Add(kid);
+                        queue.Enqueue(kid);
+                    }
+                }
+            }
+            catch
+            {
+                // ignore snapshot enumeration errors
+            }
+            finally
+            {
+                if (snap != INVALID_HANDLE_VALUE && snap != IntPtr.Zero) CloseHandle(snap);
+            }
+            return result;
+        }
+
         private static void TryStopVerifiedNodeProcess(int pid, string expectedNodeExe, int expectedPort, bool requireElevated)
         {
             if (!IsVerifiedNodeProcess(pid, expectedNodeExe, expectedPort, requireElevated)) return;
-            // Terminate the entire process tree (node.exe + persistent telemetry-worker.ps1) first so no workers are orphaned
+
+            DateTime rootStartUtc = DateTime.MinValue;
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    if (p.HasExited || !string.Equals(p.ProcessName, "node", StringComparison.OrdinalIgnoreCase)) return;
+                    try { rootStartUtc = p.StartTime.ToUniversalTime(); } catch { }
+                }
+            }
+            catch
+            {
+                return;
+            }
+
+            // Terminate descendants + target directly via Win32 snapshot + Process.Kill() (avoids ~1s taskkill.exe spawn)
+            var descendants = GetDescendantProcessIds(pid, rootStartUtc);
+            for (int i = descendants.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    using (Process cp = Process.GetProcessById(descendants[i]))
+                    {
+                        if (!cp.HasExited)
+                        {
+                            cp.Kill();
+                            cp.WaitForExit(2000);
+                        }
+                    }
+                }
+                catch
+                {
+                    // already exited or inaccessible
+                }
+            }
+
+            bool targetStillAlive = false;
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    if (!p.HasExited && string.Equals(p.ProcessName, "node", StringComparison.OrdinalIgnoreCase))
+                    {
+                        p.Kill();
+                        targetStillAlive = !p.WaitForExit(2000) && !p.HasExited;
+                    }
+                }
+            }
+            catch (ArgumentException)
+            {
+                targetStillAlive = false;
+            }
+            catch
+            {
+                try
+                {
+                    using (Process p = Process.GetProcessById(pid))
+                    {
+                        targetStillAlive = !p.HasExited && string.Equals(p.ProcessName, "node", StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+                catch
+                {
+                    targetStillAlive = false;
+                }
+            }
+
+            if (!targetStillAlive) return;
+
+            // Fallback to taskkill.exe only if the target process is still alive after direct kill
             try
             {
                 string taskkill = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "taskkill.exe");
@@ -1762,21 +1903,6 @@ namespace DGC_RigPulseLauncher
                     }))
                     {
                         if (tk != null) tk.WaitForExit(3000);
-                    }
-                }
-            }
-            catch
-            {
-                // fall through to direct kill
-            }
-            try
-            {
-                using (Process p = Process.GetProcessById(pid))
-                {
-                    if (!p.HasExited && string.Equals(p.ProcessName, "node", StringComparison.OrdinalIgnoreCase))
-                    {
-                        p.Kill();
-                        p.WaitForExit(2000);
                     }
                 }
             }
@@ -1973,6 +2099,23 @@ namespace DGC_RigPulseLauncher
         private const int TCP_TABLE_OWNER_PID_LISTENER = 3;
         private const int ProcessCommandLineInformation = 60;
         private const uint WM_CLOSE = 0x0010;
+        private const uint TH32CS_SNAPPROCESS = 0x00000002;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct UNICODE_STRING
@@ -2085,6 +2228,18 @@ namespace DGC_RigPulseLauncher
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
 
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("advapi32.dll", SetLastError = true)]

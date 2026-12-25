@@ -179,22 +179,41 @@ async function detectWslVhdxHogs(localAppData) {
   return hogs;
 }
 
-let storageOverviewInFlight = null;
+const STORAGE_OVERVIEW_CACHE_TTL_MS = 15_000;
+const storageOverviewCache = new Map();
+const storageOverviewInFlight = new Map();
 
-export async function getStorageOverview() {
-  if (storageOverviewInFlight) return storageOverviewInFlight;
-  const run = getStorageOverviewImpl();
-  storageOverviewInFlight = run;
+export async function getStorageOverview({ forceRefresh = false, fresh = false } = {}) {
+  // These folders belong to the account this service runs as, so leave them out if that is someone else
+  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
+  const bypass = Boolean(forceRefresh || fresh);
+  if (!bypass) {
+    const cached = storageOverviewCache.get(personalBlocked);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    const inFlight = storageOverviewInFlight.get(personalBlocked);
+    if (inFlight) return inFlight;
+  }
+  const run = getStorageOverviewImpl(personalBlocked);
+  storageOverviewInFlight.set(personalBlocked, run);
   try {
-    return await run;
+    const result = await run;
+    if (result?.ok && result.drivesReadable) {
+      storageOverviewCache.set(personalBlocked, {
+        expiresAt: Date.now() + STORAGE_OVERVIEW_CACHE_TTL_MS,
+        value: result,
+      });
+    }
+    return result;
   } finally {
-    if (storageOverviewInFlight === run) storageOverviewInFlight = null;
+    if (storageOverviewInFlight.get(personalBlocked) === run) {
+      storageOverviewInFlight.delete(personalBlocked);
+    }
   }
 }
 
-async function getStorageOverviewImpl() {
-  // These folders belong to the account this service runs as, so leave them out if that is someone else
-  const personalBlocked = Boolean(await getPersonalFeaturesBlock());
+async function getStorageOverviewImpl(personalBlocked) {
   const homeDir = os.homedir();
   const localAppData = resolveSafeLocalAppData();
   const systemRoot = resolveSafeSystemRoot();
@@ -485,6 +504,7 @@ export async function analyzeStoragePath(
         truncated: false,
         accessDenied: false,
         queue: [{ dir: fullPath, depth: 1 }],
+        head: 0,
       });
     } else if (entry.isFile()) {
       scannedEntries += 1;
@@ -543,6 +563,7 @@ export async function analyzeStoragePath(
           const st = await fs.lstat(bucket.path);
           if (st.isSymbolicLink()) {
             bucket.queue.length = 0;
+            bucket.head = 0;
             skippedDirs += 1;
             return;
           }
@@ -552,6 +573,7 @@ export async function analyzeStoragePath(
         } catch {
           bucket.accessDenied = true;
           bucket.queue.length = 0;
+          bucket.head = 0;
           skippedDirs += 1;
         }
       },
@@ -560,105 +582,124 @@ export async function analyzeStoragePath(
   ]);
 
   // Round-robin BFS across top-level buckets for fair coverage under time/entry caps
-  let activeBuckets = buckets.filter((b) => b.queue.length > 0);
+  let activeBuckets = buckets.filter((b) => b.head < b.queue.length);
   const DIRS_PER_SLICE = 4;
+  const BUCKET_CONCURRENCY = 8;
 
   while (activeBuckets.length > 0 && !checkBudgetExceeded()) {
     const nextActive = [];
 
-    for (const bucket of activeBuckets) {
+    for (let i = 0; i < activeBuckets.length; i += BUCKET_CONCURRENCY) {
       if (checkBudgetExceeded()) {
-        nextActive.push(bucket);
-        continue;
+        for (let j = i; j < activeBuckets.length; j += 1) {
+          nextActive.push(activeBuckets[j]);
+        }
+        break;
       }
 
-      let processedInSlice = 0;
-      while (bucket.queue.length > 0 && processedInSlice < DIRS_PER_SLICE) {
-        if (checkBudgetExceeded()) break;
-        const { dir, depth } = bucket.queue.shift();
-        processedInSlice += 1;
+      const batch = activeBuckets.slice(i, i + BUCKET_CONCURRENCY);
+      const statConcurrency = batch.length > 1 ? 8 : FS_CONCURRENCY;
 
-        let entries;
-        try {
-          entries = await fs.readdir(dir, { withFileTypes: true });
-        } catch {
-          if (depth === 1) bucket.accessDenied = true;
-          skippedDirs += 1;
-          continue;
-        }
-
-        const filePaths = [];
-        for (const entry of entries) {
-          if (entry.isSymbolicLink()) {
-            skippedDirs += 1;
-            continue;
-          }
-          if (scannedEntries >= maxEntries) {
-            truncatedReason = truncatedReason || 'entry-limit';
-            bucket.truncated = true;
-            break;
-          }
-          const fullPath = path.join(dir, entry.name);
-          if (entry.isDirectory()) {
-            scannedEntries += 1;
-            scannedDirs += 1;
-            bucket.dirCount += 1;
-            if (depth < maxDepth) {
-              bucket.queue.push({ dir: fullPath, depth: depth + 1 });
-            } else {
-              bucket.truncated = true;
-              truncatedReason = truncatedReason || 'depth-limit';
+      await Promise.all(
+        batch.map(async (bucket) => {
+          let processedInSlice = 0;
+          while (bucket.head < bucket.queue.length && processedInSlice < DIRS_PER_SLICE) {
+            if (checkBudgetExceeded()) break;
+            const { dir, depth } = bucket.queue[bucket.head++];
+            if (bucket.head >= 1024 && bucket.head * 2 >= bucket.queue.length) {
+              bucket.queue = bucket.queue.slice(bucket.head);
+              bucket.head = 0;
             }
-          } else if (entry.isFile()) {
-            scannedEntries += 1;
-            filePaths.push({ name: entry.name, fullPath });
-          }
-        }
+            processedInSlice += 1;
 
-        if (filePaths.length > 0) {
-          await runWithConcurrency(
-            filePaths,
-            FS_CONCURRENCY,
-            async ({ name, fullPath }) => {
-              try {
-                const st = await fs.lstat(fullPath);
-                if (st.isSymbolicLink() || !st.isFile()) return;
-                const size = st.size;
-                bucket.bytes += size;
-                bucket.fileCount += 1;
-                scannedFiles += 1;
-                if (
-                  largestFiles.length < maxLargestFiles ||
-                  size > largestFiles[largestFiles.length - 1].bytes
-                ) {
-                  const ext = path.extname(name).toLowerCase();
-                  const rel = path.relative(rootPath, fullPath);
-                  insertLargestFile(
-                    largestFiles,
-                    {
-                      name,
-                      path: fullPath,
-                      relativePath: rel || name,
-                      bytes: size,
-                      extension: ext ? ext.slice(1) : null,
-                      modifiedAt: Number.isFinite(st.mtimeMs)
-                        ? new Date(st.mtimeMs).toISOString()
-                        : null,
-                    },
-                    maxLargestFiles
-                  );
-                }
-              } catch {
-                // locked or vanished file
+            let entries;
+            try {
+              entries = await fs.readdir(dir, { withFileTypes: true });
+            } catch {
+              if (depth === 1) bucket.accessDenied = true;
+              skippedDirs += 1;
+              continue;
+            }
+
+            const filePaths = [];
+            for (const entry of entries) {
+              if (entry.isSymbolicLink()) {
+                skippedDirs += 1;
+                continue;
               }
-            },
-            () => Boolean(signal?.aborted)
-          );
-        }
-      }
+              if (scannedEntries >= maxEntries) {
+                truncatedReason = truncatedReason || 'entry-limit';
+                bucket.truncated = true;
+                break;
+              }
+              const fullPath = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                scannedEntries += 1;
+                scannedDirs += 1;
+                bucket.dirCount += 1;
+                if (depth < maxDepth) {
+                  bucket.queue.push({ dir: fullPath, depth: depth + 1 });
+                } else {
+                  bucket.truncated = true;
+                  truncatedReason = truncatedReason || 'depth-limit';
+                }
+              } else if (entry.isFile()) {
+                scannedEntries += 1;
+                filePaths.push({ name: entry.name, fullPath });
+              }
+            }
 
-      if (bucket.queue.length > 0) {
-        nextActive.push(bucket);
+            if (filePaths.length > 0) {
+              await runWithConcurrency(
+                filePaths,
+                statConcurrency,
+                async ({ name, fullPath }) => {
+                  try {
+                    const st = await fs.lstat(fullPath);
+                    if (st.isSymbolicLink() || !st.isFile()) return;
+                    const size = st.size;
+                    bucket.bytes += size;
+                    bucket.fileCount += 1;
+                    scannedFiles += 1;
+                    if (
+                      largestFiles.length < maxLargestFiles ||
+                      size > largestFiles[largestFiles.length - 1].bytes
+                    ) {
+                      const ext = path.extname(name).toLowerCase();
+                      const rel = path.relative(rootPath, fullPath);
+                      insertLargestFile(
+                        largestFiles,
+                        {
+                          name,
+                          path: fullPath,
+                          relativePath: rel || name,
+                          bytes: size,
+                          extension: ext ? ext.slice(1) : null,
+                          modifiedAt: Number.isFinite(st.mtimeMs)
+                            ? new Date(st.mtimeMs).toISOString()
+                            : null,
+                        },
+                        maxLargestFiles
+                      );
+                    }
+                  } catch {
+                    // locked or vanished file
+                  }
+                },
+                () => Boolean(signal?.aborted)
+              );
+            }
+          }
+        })
+      );
+
+      for (const bucket of batch) {
+        if (bucket.head >= bucket.queue.length) {
+          bucket.queue.length = 0;
+          bucket.head = 0;
+        } else {
+          nextActive.push(bucket);
+        }
       }
     }
 

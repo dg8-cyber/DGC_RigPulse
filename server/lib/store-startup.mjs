@@ -2,13 +2,46 @@ import { runPowerShellJson } from './ps.mjs';
 
 // "Enabled" and "enabled by policy" in Windows' StartupTaskState
 const ENABLED_STATES = new Set([2, 4]);
+const STORE_STARTUP_CACHE_TTL_MS = 20_000;
+
+let cachedStoreStartup = null;
+let cachedStoreStartupAt = 0;
+let cachedStoreStartupGen = 0;
+let storeStartupGen = 0;
+let storeStartupInFlight = null;
 
 /**
  * Lists the Microsoft Store apps that can start with Windows. Each app names its startup tasks in its
  * manifest, and Windows keeps for each person whether they are on. Only Windows itself may change that,
  * so RigPulse shows it and leaves the switch to Windows Settings. Returns null when it can't be read.
  */
-export async function getStoreStartupApps() {
+export async function getStoreStartupApps({ fresh = false } = {}) {
+  if (
+    !fresh &&
+    cachedStoreStartup !== null &&
+    Date.now() - cachedStoreStartupAt < STORE_STARTUP_CACHE_TTL_MS
+  ) {
+    return cachedStoreStartup;
+  }
+  if (!fresh && storeStartupInFlight) return storeStartupInFlight;
+
+  const gen = ++storeStartupGen;
+  const run = getStoreStartupAppsImpl();
+  storeStartupInFlight = run;
+  try {
+    const result = await run;
+    if (result !== null && gen >= cachedStoreStartupGen) {
+      cachedStoreStartup = result;
+      cachedStoreStartupAt = Date.now();
+      cachedStoreStartupGen = gen;
+    }
+    return result;
+  } finally {
+    if (storeStartupInFlight === run) storeStartupInFlight = null;
+  }
+}
+
+async function getStoreStartupAppsImpl() {
   const res = await runPowerShellJson(
     `
     $ErrorActionPreference = 'Stop'

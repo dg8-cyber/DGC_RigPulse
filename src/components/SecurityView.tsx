@@ -28,7 +28,7 @@ import { usePersonalOffReason } from '../lib/account';
 import { cn } from '../lib/cn';
 import { apiGet, apiPost } from '../lib/api';
 import { formatRelativeDate } from '../lib/format';
-import { recordPcCheckResult } from '../lib/pcChecks';
+import { getPcChecksSnapshot, recordPcCheckResult } from '../lib/pcChecks';
 import type {
   DefenderActionStatus,
   DefenderExclusionItem,
@@ -53,6 +53,7 @@ type FirewallFilter = 'all' | 'public' | 'orphaned' | 'enabled' | 'disabled';
 type PrivacyFilter = 'all' | PrivacyCapabilityId;
 
 let cachedCheckup: SecurityCheckupSnapshot | null = null;
+let cachedCheckupAt = 0;
 let cachedThreats: DefenderThreatHistorySnapshot | null = null;
 let cachedScanStatus: DefenderActionStatus | null = null;
 let cachedFirewallRules: FirewallAppRulesSnapshot | null = null;
@@ -210,13 +211,29 @@ function ScoreRing({ scorePct }: { scorePct: number }) {
   );
 }
 
+function pickLatestCheckup(): { data: SecurityCheckupSnapshot | null; at: number } {
+  const pcChecks = getPcChecksSnapshot();
+  const fromPcChecks = pcChecks.answers.security ?? null;
+  const pcAt = fromPcChecks && pcChecks.runs.security?.ok ? pcChecks.runs.security.at : 0;
+  if (cachedCheckup && fromPcChecks) {
+    return pcAt > cachedCheckupAt
+      ? { data: fromPcChecks, at: pcAt }
+      : { data: cachedCheckup, at: cachedCheckupAt };
+  }
+  if (cachedCheckup) return { data: cachedCheckup, at: cachedCheckupAt };
+  if (fromPcChecks) return { data: fromPcChecks, at: pcAt };
+  return { data: null, at: 0 };
+}
+
 export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
   const personalOffReason = usePersonalOffReason();
   const [tab, setTab] = useState<SecurityTab>('checkup');
 
-  // Tab 1: Security Checkup (hydrated from session cache so tab switching feels instant)
-  const [checkup, setCheckup] = useState<SecurityCheckupSnapshot | null>(() => cachedCheckup);
-  const [checkupLoading, setCheckupLoading] = useState(() => !cachedCheckup);
+  // Tab 1: Security Checkup (hydrated from whichever of session cache or Overview PC check is newest)
+  const [checkup, setCheckup] = useState<SecurityCheckupSnapshot | null>(
+    () => pickLatestCheckup().data
+  );
+  const [checkupLoading, setCheckupLoading] = useState(() => !pickLatestCheckup().data);
   const [checkupError, setCheckupError] = useState<string | null>(null);
 
   // Tab 2: Virus Scan & Threat History
@@ -293,6 +310,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       const res = await apiGet<SecurityCheckupSnapshot>('/api/security/checkup', controller.signal);
       if (controller.signal.aborted || !mountedRef.current || seq !== checkupSeqRef.current) return;
       cachedCheckup = res;
+      cachedCheckupAt = Date.now();
       setCheckup(res);
       recordPcCheckResult('security', { security: res });
     } catch (err) {
@@ -435,7 +453,13 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
 
   useEffect(() => {
     mountedRef.current = true;
-    void loadCheckup();
+    const latest = pickLatestCheckup();
+    if (latest.data && latest.at > 0 && Date.now() - latest.at < 60_000) {
+      setCheckup(latest.data);
+      setCheckupLoading(false);
+    } else {
+      void loadCheckup();
+    }
     return () => {
       mountedRef.current = false;
       checkupAbortRef.current?.abort();
@@ -596,7 +620,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       });
     } finally {
       if (mountedRef.current) {
-        setOpeningSettingId(null);
+        setOpeningSettingId((prev) => (prev === settingId ? null : prev));
       }
     }
   }, []);
@@ -661,7 +685,7 @@ export function SecurityView({ isAdmin }: { isAdmin: boolean }) {
       });
     } finally {
       if (mountedRef.current) {
-        setOpeningPathId(null);
+        setOpeningPathId((prev) => (prev === entry.id ? null : prev));
       }
     }
   }, []);

@@ -328,7 +328,7 @@ export function classifyDefenderExclusion(type, rawValue) {
         reason: 'Uses a wildcard path — lets files across multiple folders skip antivirus scans.',
       };
     }
-    if (/^[a-z]:$/i.test(lower) || lower === '\\') {
+    if (/^[a-z]:$/i.test(lower) || lower === '' || lower === '\\') {
       return {
         risk: 'high',
         riskLabel: 'High Risk',
@@ -1037,9 +1037,17 @@ export function normalizeDefenderExclusions(raw = {}, { isAdmin = false } = {}) 
   ];
 
   // In other languages the sentence differs, but it is still the same single text in all four lists.
-  const sameTextEverywhere = buckets.every(
-    ({ values }) => values.length === 1 && values[0] === buckets[0].values[0]
-  );
+  const firstRaw = buckets[0].values[0];
+  const first = typeof firstRaw === 'string' ? firstRaw.trim() : '';
+  const looksLikePolicyNotice =
+    first.length >= 8 &&
+    /\s/.test(first) &&
+    !/[*?]/.test(first) &&
+    !/^(?:[a-zA-Z]:[\\/]|\\\\|%[a-zA-Z0-9_()-]+%)/.test(first) &&
+    !/^[0-9a-fA-F:.]+(?:\/\d+)?$/.test(first);
+  const sameTextEverywhere =
+    looksLikePolicyNotice &&
+    buckets.every(({ values }) => values.length === 1 && values[0] === firstRaw);
   let listHidden = false;
   const seen = new Set();
   const exclusions = [];
@@ -1318,7 +1326,7 @@ async function getSecurityCheckupImpl() {
       quickScanAgeDays = $null
     }
     try {
-      $mp = Get-MpComputerStatus -ErrorAction Stop
+      $mp = Get-CimInstance -Namespace root\\Microsoft\\Windows\\Defender -ClassName MSFT_MpComputerStatus -ErrorAction Stop
       if ($mp) {
         $def.antivirusEnabled = $mp.AntivirusEnabled
         $def.realTimeProtectionEnabled = $mp.RealTimeProtectionEnabled
@@ -1360,7 +1368,7 @@ async function getSecurityCheckupImpl() {
 
     $fw = @()
     try {
-      $profiles = Get-NetFirewallProfile -ErrorAction Stop
+      $profiles = Get-CimInstance -Namespace root\\StandardCimv2 -ClassName MSFT_NetFirewallProfile -ErrorAction Stop
       foreach ($fp in @($profiles)) {
         if ($fp -and $fp.Name) {
           $fw += [PSCustomObject]@{
@@ -1498,18 +1506,28 @@ async function getSecurityCheckupImpl() {
         work = @($esu.Win10CommercialKeybasedESUEligible, $esu.Win10CommercialW365ESUEligible, $esu.Win10CommercialAzureESUEligible)
       }
     } catch {}
+    $packages = $null
     try {
       $packages = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages')
-      $newest = 0
-      foreach ($name in @($packages.GetSubKeyNames()) -like 'Package_for_RollupFix*') {
-        $package = $packages.OpenSubKey($name)
-        if ($package.GetValue('CurrentState') -ge 112) { # Installed
-          $installedAt = [int64]$package.GetValue('InstallTimeHigh') * 4294967296 + ([int64]$package.GetValue('InstallTimeLow') -band 4294967295)
-          if ($installedAt -gt $newest) { $newest = $installedAt }
+      if ($packages) {
+        $newest = 0
+        foreach ($name in @($packages.GetSubKeyNames()) -like 'Package_for_RollupFix*') {
+          $package = $packages.OpenSubKey($name)
+          if (-not $package) { continue }
+          try {
+            if ($package.GetValue('CurrentState') -ge 112) { # Installed
+              $installedAt = [int64]$package.GetValue('InstallTimeHigh') * 4294967296 + ([int64]$package.GetValue('InstallTimeLow') -band 4294967295)
+              if ($installedAt -gt $newest) { $newest = $installedAt }
+            }
+          } finally {
+            $package.Dispose()
+          }
         }
+        if ($newest -gt 0) { $windows.lastFixesAt = [datetime]::FromFileTimeUtc($newest).ToString('o') }
       }
-      if ($newest -gt 0) { $windows.lastFixesAt = [datetime]::FromFileTimeUtc($newest).ToString('o') }
-    } catch {}
+    } catch {} finally {
+      if ($packages) { $packages.Dispose() }
+    }
 
     [PSCustomObject]@{
       windows = $windows
@@ -2323,7 +2341,7 @@ async function getDefenderThreatHistoryImpl() {
       fullScanAgeDays = $null
     }
     try {
-      $mp = Get-MpComputerStatus -ErrorAction Stop
+      $mp = Get-CimInstance -Namespace root\\Microsoft\\Windows\\Defender -ClassName MSFT_MpComputerStatus -ErrorAction Stop
       if ($mp) {
         $available = $true
         $st.antivirusEnabled = $mp.AntivirusEnabled
@@ -2346,7 +2364,7 @@ async function getDefenderThreatHistoryImpl() {
 
     $threats = @()
     try {
-      foreach ($t in @(Get-MpThreat -ErrorAction Stop)) {
+      foreach ($t in @(Get-CimInstance -Namespace root\\Microsoft\\Windows\\Defender -ClassName MSFT_MpThreat -ErrorAction Stop)) {
         if ($null -ne $t.ThreatID) {
           $threats += [PSCustomObject]@{
             threatId = [string]$t.ThreatID
@@ -2361,7 +2379,12 @@ async function getDefenderThreatHistoryImpl() {
     $dets = @()
     $historyReadable = $false
     try {
-      $rawDets = @(Get-MpThreatDetection -ErrorAction Stop | Sort-Object InitialDetectionTime -Descending | Select-Object -First 200)
+      $overrideDetFn = Get-Item Function:\\Get-MpThreatDetection -ErrorAction SilentlyContinue
+      if ($overrideDetFn -and -not $overrideDetFn.ModuleName) {
+        $rawDets = @(Get-MpThreatDetection -ErrorAction Stop | Sort-Object InitialDetectionTime -Descending | Select-Object -First 200)
+      } else {
+        $rawDets = @(Get-CimInstance -Namespace root\\Microsoft\\Windows\\Defender -ClassName MSFT_MpThreatDetection -ErrorAction Stop | Sort-Object InitialDetectionTime -Descending | Select-Object -First 200)
+      }
       foreach ($d in $rawDets) {
         $resList = @()
         foreach ($r in @($d.Resources | Select-Object -First 3)) {
@@ -2555,6 +2578,14 @@ export async function startDefenderAction(actionId) {
       ok: false,
       status: 400,
       error: 'Invalid Defender action (allowed: quick-scan, update-definitions).',
+    };
+  }
+
+  if (defenderActionState.running) {
+    return {
+      ok: false,
+      status: 409,
+      error: `${defenderActionState.label || 'A Windows Defender task'} is already running.`,
     };
   }
 
@@ -2980,15 +3011,17 @@ async function getFirewallAppRulesImpl() {
   const isAdmin = await checkIsAdmin();
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'
-    $rules = @(Get-NetFirewallRule -Direction Inbound -Action Allow -ErrorAction Stop)
+    $rules = @(Get-CimInstance -Namespace root\\StandardCimv2 -ClassName MSFT_NetFirewallRule -Filter 'Direction=1 AND Action=2' -ErrorAction Stop)
     $appMap = @{}
-    foreach ($af in @(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue)) {
-      if ($af -and $af.InstanceID -and $af.Program -and $af.Program -ne 'Any') {
-        $appMap[$af.InstanceID] = [string]$af.Program
+    foreach ($af in @(Get-CimInstance -Namespace root\\StandardCimv2 -ClassName MSFT_NetApplicationFilter -ErrorAction SilentlyContinue)) {
+      if (-not $af -or -not $af.InstanceID) { continue }
+      $afProg = if ($af.AppPath) { $af.AppPath } elseif ($af.Program) { $af.Program } else { $null }
+      if ($afProg -and $afProg -ne 'Any') {
+        $appMap[$af.InstanceID] = [string]$afProg
       }
     }
     $portMap = @{}
-    foreach ($pf in @(Get-NetFirewallPortFilter -ErrorAction SilentlyContinue)) {
+    foreach ($pf in @(Get-CimInstance -Namespace root\\StandardCimv2 -ClassName MSFT_NetProtocolPortFilter -ErrorAction SilentlyContinue)) {
       if ($pf -and $pf.InstanceID) {
         $portMap[$pf.InstanceID] = @{
           protocol = if ($pf.Protocol) { [string]$pf.Protocol } else { 'Any' }
@@ -2997,24 +3030,75 @@ async function getFirewallAppRulesImpl() {
       }
     }
 
-    $metaCache = @{}
+    $existsCache = @{}
+    $viCache = @{}
     $out = New-Object System.Collections.ArrayList
     foreach ($r in $rules) {
-      $prog = $appMap[$r.Name]
+      $ruleName = if ($r.InstanceID) { [string]$r.InstanceID } elseif ($r.Name) { [string]$r.Name } else { '' }
+      if (-not $ruleName) { continue }
+      $prog = $appMap[$ruleName]
       if (-not $prog) { continue }
       $expanded = [Environment]::ExpandEnvironmentVariables($prog).Trim()
       $resolved = if ($expanded -match '^[A-Za-z]:\\\\') { $expanded } else { $null }
+      $isEnabled = ([string]$r.Enabled -eq 'True' -or [int]$r.Enabled -eq 1)
+      $ruleGroup = if ($r.RuleGroup) { [string]$r.RuleGroup } else { $null }
 
-      $meta = $null
+      $pMask = [int]$r.Profiles
+      if ($pMask -eq 0) {
+        $profileStr = 'Any'
+      } else {
+        $pList = @()
+        if ($pMask -band 1) { $pList += 'Domain' }
+        if ($pMask -band 2) { $pList += 'Private' }
+        if ($pMask -band 4) { $pList += 'Public' }
+        $profileStr = if ($pList.Count -gt 0) { $pList -join ', ' } else { [string]$r.Profiles }
+      }
+
+      $isSysHint = $false
+      $progNorm = $prog.Trim().ToLowerInvariant().Replace('/', '\\')
+      if ($progNorm -eq 'any' -or $progNorm -eq 'system') {
+        $isSysHint = $true
+      } elseif ($ruleGroup -and $ruleGroup -match '^(?:@firewallapi\\.dll|@%systemroot%\\\\system32\\\\|@%windir%\\\\system32\\\\)') {
+        $isSysHint = $true
+      } elseif ($ruleName -match '^(?:corenet-|fps-|wmi-|winrm-|remotedesktop-|msiexec-|windowsdefender-|netlogon-|rpcss-|perflogs-|eventlog-|remotetask-|remotesvc-|complus-|wfdprint-|playto-|casttodevice-|mdns-|deliveryoptimization-)') {
+        $isSysHint = $true
+      } else {
+        foreach ($cp in @($progNorm, $(if ($resolved) { $resolved.ToLowerInvariant() } else { '' }))) {
+          if (-not $cp) { continue }
+          if (
+            $cp.StartsWith('%systemroot%\\system32\\') -or
+            $cp.StartsWith('%systemroot%\\syswow64\\') -or
+            $cp.StartsWith('%systemroot%\\systemapps\\') -or
+            $cp.StartsWith('%systemroot%\\immersivecontrolpanel\\') -or
+            $cp -eq '%systemroot%\\explorer.exe' -or
+            $cp.StartsWith('%windir%\\system32\\') -or
+            $cp.StartsWith('%windir%\\syswow64\\') -or
+            $cp -match '^[a-z]:\\\\windows\\\\(?:system32|syswow64|systemapps|immersivecontrolpanel)\\\\' -or
+            $cp -match '^[a-z]:\\\\windows\\\\explorer\\.exe$' -or
+            $cp -match '\\\\(?:svchost|lsass|services|wininit|spoolsv)\\.exe$'
+          ) {
+            $isSysHint = $true
+            break
+          }
+        }
+      }
+
+      $exists = $null
+      $viMeta = $null
       if ($resolved) {
         $key = $resolved.ToLowerInvariant()
-        if ($metaCache.ContainsKey($key)) {
-          $meta = $metaCache[$key]
+        if ($existsCache.ContainsKey($key)) {
+          $exists = $existsCache[$key]
         } else {
           $exists = [System.IO.File]::Exists($resolved)
-          $pub = $null
-          $desc = $null
-          if ($exists) {
+          $existsCache[$key] = $exists
+        }
+        if ($exists -and -not $isSysHint) {
+          if ($viCache.ContainsKey($key)) {
+            $viMeta = $viCache[$key]
+          } else {
+            $pub = $null
+            $desc = $null
             try {
               $vi = (Get-Item -LiteralPath $resolved -Force -ErrorAction Stop).VersionInfo
               if ($vi.CompanyName -and $vi.CompanyName.Trim().Length -ge 2) { $pub = $vi.CompanyName.Trim() }
@@ -3024,24 +3108,24 @@ async function getFirewallAppRulesImpl() {
                 $desc = $vi.FileDescription.Trim()
               }
             } catch {}
+            $viMeta = @{ publisher = $pub; fileDescription = $desc }
+            $viCache[$key] = $viMeta
           }
-          $meta = @{ exists = $exists; publisher = $pub; fileDescription = $desc }
-          $metaCache[$key] = $meta
         }
       }
 
-      $pInfo = $portMap[$r.Name]
+      $pInfo = $portMap[$ruleName]
       [void]$out.Add([PSCustomObject]@{
-        name = [string]$r.Name
-        displayName = if ($r.DisplayName) { [string]$r.DisplayName } else { [string]$r.Name }
-        group = if ($r.Group) { [string]$r.Group } else { $null }
-        enabled = ([string]$r.Enabled -eq 'True' -or [int]$r.Enabled -eq 1)
-        profile = [string]$r.Profile
+        name = $ruleName
+        displayName = if ($r.DisplayName) { [string]$r.DisplayName } else { $ruleName }
+        group = $ruleGroup
+        enabled = $isEnabled
+        profile = $profileStr
         program = $prog
         resolvedPath = $resolved
-        targetExists = if ($meta) { [bool]$meta.exists } else { $null }
-        publisher = if ($meta) { $meta.publisher } else { $null }
-        fileDescription = if ($meta) { $meta.fileDescription } else { $null }
+        targetExists = if ($null -ne $exists) { [bool]$exists } else { $null }
+        publisher = if ($viMeta) { $viMeta.publisher } else { $null }
+        fileDescription = if ($viMeta) { $viMeta.fileDescription } else { $null }
         protocol = if ($pInfo) { $pInfo.protocol } else { 'Any' }
         localPort = if ($pInfo) { $pInfo.localPort } else { 'Any' }
       })

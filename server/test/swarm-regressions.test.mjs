@@ -14,7 +14,12 @@ import { startJob } from '../lib/jobs.mjs';
 import { redactExclusionValue } from '../lib/privacy.mjs';
 import { escapePsSingleQuoted, runExe, runPowerShellJson } from '../lib/ps.mjs';
 import { sanitizeHealthReport } from '../lib/report.mjs';
-import { normalizeFirewallAppRules, normalizeThreatHistory } from '../lib/security.mjs';
+import {
+  classifyDefenderExclusion,
+  normalizeDefenderExclusions,
+  normalizeFirewallAppRules,
+  normalizeThreatHistory,
+} from '../lib/security.mjs';
 import { judgePc } from '../lib/slow-check-verdict.mjs';
 import { analyzeStoragePath, openPathInExplorer } from '../lib/storage-analyzer.mjs';
 import {
@@ -800,5 +805,120 @@ describe('Swarm bug-hunt regressions', () => {
     const parsed = JSON.parse(stdout.trim());
     assert.equal(parsed.outcome, 'rejected');
     assert.equal(parsed.stopped, true);
+  });
+
+  it('never masks wildcard exclusions as hiddenByPolicy and flags bare backslash paths as high risk', () => {
+    const wildcard = normalizeDefenderExclusions(
+      { paths: ['*'], extensions: ['*'], processes: ['*'], ips: ['*'] },
+      { isAdmin: true }
+    );
+    assert.equal(wildcard.hiddenByPolicy, false);
+    assert.equal(wildcard.summary.totalCount, 4);
+    assert.equal(wildcard.summary.highRiskCount, 4);
+
+    assert.equal(classifyDefenderExclusion('path', '\\').risk, 'high');
+    assert.equal(classifyDefenderExclusion('path', '\\\\').risk, 'high');
+  });
+
+  it('skips drive busy calculation on PercentIdleTime counter reset in slow-check-verdict', () => {
+    const verdict = judgePc(
+      {
+        seconds: 30,
+        load: {
+          busyPct: 20,
+          busyPctPerSecond: Array(30).fill(20),
+          threads: 8,
+          freeBytes: 8 * 1024 ** 3,
+          totalBytes: 16 * 1024 ** 3,
+          uptimeSeconds: 86_400,
+        },
+        windows: {
+          elapsedMs: 30_000,
+          before: {
+            atMs: 0,
+            pagesRead: 0,
+            speed: 1000,
+            speedBase: 10,
+            deviceTime: 0,
+            drives: [{ name: '0 C:', clock: 10000, idle: 20000, waited100ns: 0, requests: 10, bytes: 1000 }],
+          },
+          after: {
+            atMs: 30_000,
+            pagesRead: 0,
+            speed: 1500,
+            speedBase: 15,
+            deviceTime: 0,
+            drives: [{ name: '0 C:', clock: 20000, idle: 10000, waited100ns: 0, requests: 20, bytes: 2000 }],
+          },
+          programs: [],
+          drives: [],
+          graphics: { elapsedMs: 30_000, engines: [] },
+          windowsDrive: { letter: 'C:', totalBytes: 256 * 1024 ** 3, freeBytes: 100 * 1024 ** 3 },
+          powerPlan: '381b4222-f694-41f0-9685-ff5bb260df2e',
+          restart: { rebootPending: false },
+        },
+      },
+      99999
+    );
+    const driveArea = verdict.areas.find((a) => a.id === 'drives');
+    assert.equal(driveArea?.value, null);
+    assert.equal(verdict.findings.filter((f) => f.area === 'drives').length, 0);
+  });
+
+  it('honors timeoutMs: null in runPowerShellViaStdin without premature 1ms timeout', { skip: process.platform !== 'win32' }, async () => {
+    const pad = '#'.repeat(12_500);
+    const res = await runPowerShellJson(`Start-Sleep -Milliseconds 150\n[PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress\n${pad}`, {
+      timeoutMs: null,
+    });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.data?.ok, true);
+  });
+
+  it('rejects POST /api/session/nonce with 503 and marks health restarting after refuseNewWork', async () => {
+    const script = `
+      const { createRigPulseServer } = await import('./server/index.mjs');
+      const { refuseNewWork } = await import('./server/lib/jobs.mjs');
+      const token = 'cd'.repeat(32);
+      const { server } = createRigPulseServer({ strictAuth: true, sessionToken: token });
+      await new Promise((r) => server.listen(0, '127.0.0.1', r));
+      const port = server.address().port;
+      refuseNewWork();
+      const nonceRes = await fetch(\`http://127.0.0.1:\${port}/api/session/nonce\`, {
+        method: 'POST',
+        headers: { 'X-RigPulse-Token': token },
+      });
+      const healthRes = await fetch(\`http://127.0.0.1:\${port}/api/health\`, {
+        headers: { 'X-RigPulse-Token': token },
+      });
+      const health = await healthRes.json();
+      server.close();
+      console.log(JSON.stringify({ nonceStatus: nonceRes.status, busy: health.busy, restarting: health.restarting }));
+    `;
+    const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: path.resolve(import.meta.dirname, '..', '..'),
+      timeout: 10_000,
+    });
+    const parsed = JSON.parse(stdout.trim());
+    assert.equal(parsed.nonceStatus, 503);
+    assert.equal(parsed.busy, true);
+    assert.equal(parsed.restarting, true);
+  });
+
+  it('portable helper clears partial dst before Copy-Item retry and anchors fallback app-profile boundary', () => {
+    const portableScript = buildUpdateHelperScript({
+      mode: 'portable',
+      artifactPath: 'C:\\Tools\\RigPulse\\RigPulse.zip',
+      expectedHash: 'b'.repeat(64),
+      stagingRoot: 'C:\\Tools\\RigPulse\\data\\updates',
+      appDir: 'C:\\Tools\\RigPulse',
+      serverPid: 12345,
+      serverStartTicks: '',
+      appProfileDir: '',
+    });
+    assert.match(portableScript, /Remove-Item -LiteralPath \$dst -Recurse -Force/);
+    assert.ok(
+      portableScript.includes('\\\\DGC_RigPulse\\\\app-profile(?:[\\\\/"]|\\s|$)'),
+      'fallback app-profile regex must anchor trailing path boundary'
+    );
   });
 });

@@ -3,7 +3,7 @@
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ProgressPreference = 'SilentlyContinue'
 $script:Paths = @{}      # Which file a running program comes from
-$script:Files = @{}      # The title and the signature of a program file
+$script:Files = @{}      # The title of a program file
 $script:OwnWindows = @{} # Whether a running browser is the window of RigPulse
 $script:PrevGpuEngines = @{}
 $script:LastGpuUtil = $null
@@ -138,8 +138,7 @@ function Get-ProgramDetails($Programs, $ById, $Processes) {
   $processById = @{}
   foreach ($process in $Processes) { $processById["$($process.Id)"] = $process }
 
-  $newSignatures = 0
-  $script:HasUncheckedFiles = $false
+  $selected = @()
   $count = @{}
   foreach ($p in $Programs | Sort-Object memoryBytes -Descending) {
     if ($p.name -eq 'svchost' -or $names -notcontains $p.name) { continue }
@@ -147,37 +146,58 @@ function Get-ProgramDetails($Programs, $ById, $Processes) {
     $isMain = $ById["$($p.parentPid)"].name -ne $p.name
     $count[$p.name] += 1
     if (-not $isMain -and $count[$p.name] -gt 12) { continue }
+    $selected += $p
+  }
 
+  if ($script:Paths.Count -ge 500) { $script:Paths.Clear() }
+  $needsPathLookup = $false
+  foreach ($p in $selected) {
+    $key = "$($p.pid) $($p.startTime)"
+    if (-not $script:Paths.ContainsKey($key)) {
+      $needsPathLookup = $true
+      break
+    }
+  }
+  $cimPaths = @{}
+  if ($needsPathLookup) {
+    foreach ($row in Invoke-WorkerCim 'Win32_Process' @('ProcessId','ExecutablePath')) {
+      if ($null -ne $row.ProcessId -and -not [string]::IsNullOrWhiteSpace([string]$row.ExecutablePath)) {
+        $cimPaths["$($row.ProcessId)"] = [string]$row.ExecutablePath
+      }
+    }
+  }
+
+  foreach ($p in $selected) {
     $process = $processById["$($p.pid)"]
     $key = "$($p.pid) $($p.startTime)"
     if (-not $script:Paths.ContainsKey($key)) {
       if ($script:Paths.Count -ge 500) { $script:Paths.Clear() }
-      $script:Paths[$key] = $null
-      try { $script:Paths[$key] = $process.Path } catch {}
+      $resolvedPath = $cimPaths["$($p.pid)"]
+      if ([string]::IsNullOrWhiteSpace([string]$resolvedPath)) {
+        $resolvedPath = $null
+        try {
+          if ($process -and -not [string]::IsNullOrWhiteSpace([string]$process.Path)) {
+            $resolvedPath = [string]$process.Path
+          }
+        } catch {}
+      }
+      $script:Paths[$key] = $resolvedPath
     }
     $path = $script:Paths[$key]
     $fromWindows = if ($path) { $path -like "$env:SystemRoot\*" } else { $null }
 
-    $file = $null
+    $title = $null
     if ($path) {
       if (-not $script:Files.ContainsKey($path)) {
         if ($script:Files.Count -ge 500) { $script:Files.Clear() }
-        $script:Files[$path] = @{}
-        try { $script:Files[$path].title = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileDescription } catch {}
+        $script:Files[$path] = $null
+        try {
+          $fvi = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+          $t = if (-not [string]::IsNullOrWhiteSpace($fvi.FileDescription)) { $fvi.FileDescription } else { $fvi.ProductName }
+          if (-not [string]::IsNullOrWhiteSpace($t)) { $script:Files[$path] = $t }
+        } catch {}
       }
-      $file = $script:Files[$path]
-      # Checking a signature reads the whole file, so check at most one per poll to stay well inside the 3s loop
-      if (-not $file.checked -and -not $fromWindows) {
-        if ($newSignatures -lt 1) {
-          $newSignatures += 1
-          $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue
-          $file.checked = $true
-          $file.status = [string]$signature.Status
-          $file.subject = [string]$signature.SignerCertificate.Subject
-        } else {
-          $script:HasUncheckedFiles = $true
-        }
-      }
+      $title = $script:Files[$path]
     }
     $priority = $null
     try {
@@ -186,11 +206,12 @@ function Get-ProgramDetails($Programs, $ById, $Processes) {
     } catch {}
     [PSCustomObject]@{
       pid = $p.pid
-      title = $file.title
+      path = $path
+      title = $title
       fromWindows = $fromWindows
       priority = $priority
-      signatureStatus = $file.status
-      signerSubject = $file.subject
+      signatureStatus = $null
+      signerName = $null
     }
   }
 }
@@ -207,7 +228,7 @@ function Get-RunningPrograms {
     programs = $programs
     programDetails = $programDetails
     ownWindows = @(Find-OwnWindows $programs $programById)
-    hasUncheckedFiles = $script:HasUncheckedFiles
+    hasUncheckedFiles = $false
   }
 }
 

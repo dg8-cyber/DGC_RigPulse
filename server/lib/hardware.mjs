@@ -306,7 +306,7 @@ export async function getHardwareInventory(forceRefresh = false) {
   const gen = ++hardwareGen;
   const run = (async () => {
     const script = `
-    $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+    $cpu = Get-CimInstance Win32_Processor -Property Name,Manufacturer,SocketDesignation,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed,L2CacheSize,L3CacheSize,VirtualizationFirmwareEnabled -ErrorAction SilentlyContinue | Select-Object -First 1
     $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
     $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
     $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -384,13 +384,43 @@ export async function getHardwareInventory(forceRefresh = false) {
 
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-    $disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
+    function Get-RawCimProp($obj, [string]$prop) {
+      try {
+        $cimProp = $obj.PSBase.CimInstanceProperties[$prop]
+        if ($null -ne $cimProp) { return $cimProp.Value }
+      } catch {}
+      return $obj.$prop
+    }
+
+    $diskMediaMap = @{ 0 = 'Unspecified'; 3 = 'HDD'; 4 = 'SSD'; 5 = 'SCM' }
+    $diskBusMap = @{
+      0 = 'Unknown'; 1 = 'SCSI'; 2 = 'ATAPI'; 3 = 'ATA'; 4 = '1394'; 5 = 'SSA'
+      6 = 'Fibre Channel'; 7 = 'USB'; 8 = 'RAID'; 9 = 'iSCSI'; 10 = 'SAS'; 11 = 'SATA'
+      12 = 'SD'; 13 = 'MMC'; 14 = 'Virtual'; 15 = 'File Backed Virtual'; 16 = 'Spaces'
+      17 = 'NVMe'; 18 = 'SCM'; 19 = 'UFS'
+    }
+    $diskHealthMap = @{ 0 = 'Healthy'; 1 = 'Warning'; 2 = 'Unhealthy'; 5 = 'Unknown' }
+    $diskOpMap = @{
+      1 = 'Other'; 2 = 'OK'; 3 = 'Degraded'; 4 = 'Stressed'; 5 = 'Predictive Failure'
+      6 = 'Error'; 7 = 'Non-Recoverable Error'; 8 = 'Starting'; 9 = 'Stopping'; 10 = 'Stopped'
+      11 = 'In Service'; 12 = 'No Contact'; 13 = 'Lost Communication'; 14 = 'Aborted'; 15 = 'Dormant'
+      16 = 'Supporting Entity in Error'; 17 = 'Completed'; 18 = 'Power Mode'; 19 = 'Relocating'
+      53252 = 'Failed Media'; 53253 = 'Split'; 53254 = 'Stale Metadata'; 53255 = 'IO Error'
+      53256 = 'Unrecognized Metadata'; 53269 = 'Removing From Pool'; 53270 = 'In Maintenance Mode'
+      53271 = 'Updating Firmware'; 53272 = 'Device Hardware Error'; 53273 = 'Not Usable'
+      53274 = 'Transient Error'; 53276 = 'Starting Maintenance Mode'; 53277 = 'Stopping Maintenance Mode'
+      53285 = 'Threshold Exceeded'; 53286 = 'Abnormal Latency'
+    }
+
+    $disks = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
       $rc = $null
       $smartErr = $null
-      try {
-        $rc = $_ | Get-StorageReliabilityCounter -ErrorAction Stop
-      } catch {
-        $smartErr = $_.Exception.Message
+      if ($isAdmin) {
+        try {
+          $rc = $_ | Get-StorageReliabilityCounter -ErrorAction Stop
+        } catch {
+          $smartErr = $_.Exception.Message
+        }
       }
       $smartRaw = if ($null -ne $rc) {
         [PSCustomObject]@{
@@ -408,27 +438,85 @@ export async function getHardwareInventory(forceRefresh = false) {
           startStopCycleCount = $rc.StartStopCycleCount
         }
       } else { $null }
+      $rawMt = Get-RawCimProp $_ 'MediaType'
+      $rawBt = Get-RawCimProp $_ 'BusType'
+      $rawHs = Get-RawCimProp $_ 'HealthStatus'
+      $rawOps = Get-RawCimProp $_ 'OperationalStatus'
+      $mtKey = if ($null -ne $rawMt) { [int]$rawMt } else { -1 }
+      $btKey = if ($null -ne $rawBt) { [int]$rawBt } else { -1 }
+      $hsKey = if ($null -ne $rawHs) { [int]$rawHs } else { -1 }
+      $ops = @($rawOps | Where-Object { $null -ne $_ } | ForEach-Object {
+        $ok = [int]$_
+        if ($diskOpMap.ContainsKey($ok)) { $diskOpMap[$ok] } else { 'Unknown' }
+      })
+      $modelVal = if ($_.FriendlyName) { [string]$_.FriendlyName } elseif ($_.Model) { [string]$_.Model } else { $null }
       [PSCustomObject]@{
         deviceId = [string]$_.DeviceId
-        model = $_.FriendlyName
-        mediaType = [string]$_.MediaType
-        busType = [string]$_.BusType
+        model = $modelVal
+        mediaType = if ($diskMediaMap.ContainsKey($mtKey)) { $diskMediaMap[$mtKey] } else { 'Unspecified' }
+        busType = if ($diskBusMap.ContainsKey($btKey)) { $diskBusMap[$btKey] } else { 'Unknown' }
         sizeBytes = [int64]$_.Size
-        healthStatus = [string]$_.HealthStatus
-        operationalStatus = [string]$_.OperationalStatus
+        healthStatus = if ($diskHealthMap.ContainsKey($hsKey)) { $diskHealthMap[$hsKey] } else { 'Unknown' }
+        operationalStatus = if ($ops.Count -gt 0) { $ops -join ' ' } else { 'Unknown' }
         firmwareVersion = if ($_.FirmwareVersion) { ($_.FirmwareVersion -as [string]).Trim() } else { $null }
         smartRaw = $smartRaw
         smartError = $smartErr
       }
     })
 
-    $nics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
+    function Format-AdapterLinkSpeed($bitsPerSec) {
+      if ($null -eq $bitsPerSec) { return 'Unknown' }
+      [Decimal]$val = [Decimal]$bitsPerSec
+      $postfixes = @('', 'K', 'M', 'G', 'T')
+      for ($i = 0; $val -ge 1000 -and $i -lt $postfixes.Length - 1; $i++) {
+        $val /= 1000
+      }
+      return "$([Math]::Round($val, 1)) $($postfixes[$i])bps"
+    }
+
+    function Format-AdapterMac($rawMac) {
+      if ([string]::IsNullOrEmpty($rawMac)) { return '' }
+      $clean = ($rawMac -replace '[:-]', '').ToUpperInvariant()
+      if ($clean.Length -lt 2) { return $clean }
+      return (($clean -split '(..)' | Where-Object { $_ }) -join '-')
+    }
+
+    $nics = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -Filter 'HardwareInterface=True' -ErrorAction SilentlyContinue | ForEach-Object {
+      $nic = $_
+      $ifOp = [int]$nic.InterfaceOperationalStatus
+      $nicStatus = switch ($ifOp) {
+        1 { 'Up' }
+        3 { 'Testing' }
+        4 { 'Unknown' }
+        5 { 'Dormant' }
+        6 { 'Not Present' }
+        7 { 'Lower Layer Down' }
+        2 {
+          if ([int]$nic.InterfaceAdminStatus -eq 2) { 'Disabled' }
+          else {
+            $reasons = @()
+            if ($nic.OperationalStatusDownDefaultPortNotAuthenticated) { $reasons += 'Not Authenticated' }
+            if ($nic.OperationalStatusDownMediaDisconnected) { $reasons += 'Disconnected' }
+            if ($nic.OperationalStatusDownLowPowerState) { $reasons += 'Low Power State' }
+            if ($reasons.Count -gt 0) { $reasons -join ', ' }
+            elseif ([int]$nic.MediaConnectState -eq 2) { 'Disconnected' }
+            else { 'Down' }
+          }
+        }
+        default { 'Unknown' }
+      }
+      $rawSpeed = if ($null -ne $nic.TransmitLinkSpeed) { $nic.TransmitLinkSpeed } else { $nic.Speed }
+      $rawAddr = if ($nic.NetworkAddresses -and $nic.NetworkAddresses.Count -ge 1 -and $nic.NetworkAddresses[0]) {
+        [string]$nic.NetworkAddresses[0]
+      } elseif ($nic.PermanentAddress) {
+        [string]$nic.PermanentAddress
+      } else { '' }
       [PSCustomObject]@{
-        name = $_.Name
-        description = $_.InterfaceDescription
-        status = [string]$_.Status
-        linkSpeed = $_.LinkSpeed
-        mac = $_.MacAddress
+        name = $nic.Name
+        description = $nic.InterfaceDescription
+        status = $nicStatus
+        linkSpeed = (Format-AdapterLinkSpeed $rawSpeed)
+        mac = (Format-AdapterMac $rawAddr)
       }
     })
 

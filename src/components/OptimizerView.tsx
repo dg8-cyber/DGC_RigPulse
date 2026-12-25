@@ -221,11 +221,14 @@ export function OptimizerView({
   const servicesAbortRef = useRef<AbortController | null>(null);
   const tasksAttemptedRef = useRef(false);
   const servicesAttemptedRef = useRef(false);
+  const tasksCompletedRef = useRef(false);
+  const servicesCompletedRef = useRef(false);
   const mutatingRef = useRef(false);
   const mountedRef = useRef(true);
 
   const loadTasks = useCallback(async () => {
     tasksAttemptedRef.current = true;
+    tasksCompletedRef.current = false;
     tasksAbortRef.current?.abort();
     const controller = new AbortController();
     tasksAbortRef.current = controller;
@@ -237,10 +240,13 @@ export function OptimizerView({
         controller.signal
       );
       if (controller.signal.aborted || !mountedRef.current) return;
+      tasksCompletedRef.current = true;
       setTasks(res.tasks);
       setTasksLoaded(true);
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
+      tasksCompletedRef.current = true;
       const msg = err instanceof Error ? err.message : 'Failed to load scheduled tasks.';
       setTasksError(msg);
       setBanner({
@@ -257,6 +263,7 @@ export function OptimizerView({
 
   const loadServices = useCallback(async () => {
     servicesAttemptedRef.current = true;
+    servicesCompletedRef.current = false;
     servicesAbortRef.current?.abort();
     const controller = new AbortController();
     servicesAbortRef.current = controller;
@@ -268,10 +275,13 @@ export function OptimizerView({
         controller.signal
       );
       if (controller.signal.aborted || !mountedRef.current) return;
+      servicesCompletedRef.current = true;
       setServices(res.services);
       setServicesLoaded(true);
+      setBanner((prev) => (prev?.fromLoading ? null : prev));
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current) return;
+      servicesCompletedRef.current = true;
       const msg = err instanceof Error ? err.message : 'Failed to load third-party services.';
       setServicesError(msg);
       setBanner({
@@ -411,6 +421,12 @@ export function OptimizerView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (!tasksCompletedRef.current) {
+        tasksAttemptedRef.current = false;
+      }
+      if (!servicesCompletedRef.current) {
+        servicesAttemptedRef.current = false;
+      }
       loadAbortRef.current?.abort();
       tasksAbortRef.current?.abort();
       servicesAbortRef.current?.abort();
@@ -654,7 +670,7 @@ export function OptimizerView({
     if (svc.startType === startType || busyKey !== null || mutatingRef.current) return;
     setConfirmService(null);
     mutatingRef.current = true;
-    setBusyKey(`service:${svc.name}`);
+    setBusyKey(`service:${svc.name}:${startType}`);
     setBanner(null);
     try {
       await apiPost('/api/optimizer/services/mode', {
@@ -2160,7 +2176,7 @@ export function OptimizerView({
               </div>
             ) : (
               filteredServices.map((svc) => {
-                const isBusy = busyKey === `service:${svc.name}`;
+                const isServiceBusy = busyKey?.startsWith(`service:${svc.name}:`) ?? false;
                 const locked = svc.requiresAdmin && !isAdmin;
                 const wanted = confirmService?.name === svc.name ? confirmService.startType : null;
                 const question = wanted && getServiceQuestion(svc, wanted);
@@ -2197,11 +2213,12 @@ export function OptimizerView({
                       <div className="flex shrink-0 items-center gap-1 rounded-xl border border-border bg-elevated p-1">
                         {(['Automatic', 'Manual', 'Disabled'] as const).map((mode) => {
                           const active = svc.startType === mode;
+                          const isModeBusy = busyKey === `service:${svc.name}:${mode}`;
                           return (
                             <button
                               key={mode}
                               type="button"
-                              disabled={locked || busyKey !== null || active}
+                              disabled={locked || isServiceBusy || busyKey !== null || active}
                               onClick={() => {
                                 if (getServiceQuestion(svc, mode)) {
                                   setConfirmService({ name: svc.name, startType: mode });
@@ -2218,7 +2235,7 @@ export function OptimizerView({
                                   : 'text-ink-secondary hover:text-ink'
                               )}
                             >
-                              {isBusy && active ? '...' : mode === 'Automatic' ? 'Auto' : mode}
+                              {isModeBusy ? '...' : mode === 'Automatic' ? 'Auto' : mode}
                             </button>
                           );
                         })}

@@ -40,7 +40,7 @@ function measureDrives({ before, after, drives }) {
   return (after?.drives ?? []).flatMap((now) => {
     const start = before?.drives.find((drive) => drive.name === now.name);
     const time = now.clock - start?.clock;
-    if (!(time > 0)) return [];
+    if (!(time > 0) || now.idle < start.idle) return [];
     // The number of requests is a 32-bit counter, which starts again at zero when it is full
     const requests = (now.requests - start.requests + 2 ** 32) % 2 ** 32;
     const [number, ...letters] = now.name.split(' '); // Such as "0 C: D:"
@@ -50,7 +50,7 @@ function measureDrives({ before, after, drives }) {
         letters,
         label: letters.length > 0 ? `drive ${joinWords(letters)}` : 'a drive without a letter',
         isHardDisk: drives.some((d) => String(d.number) === number && d.mediaType === HARD_DISK),
-        busyPct: Math.max(0, 100 - (100 * (now.idle - start.idle)) / time),
+        busyPct: Math.min(100, Math.max(0, 100 - (100 * (now.idle - start.idle)) / time)),
         answerMs: requests > 0 ? (now.waited100ns - start.waited100ns) / 10_000 / requests : 0,
         bytes: now.bytes - start.bytes,
       },

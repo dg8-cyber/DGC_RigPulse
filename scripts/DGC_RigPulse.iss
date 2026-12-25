@@ -96,20 +96,26 @@ begin
       '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "' +
       '$appDir = [System.Environment]::CurrentDirectory; ' +
       '$targets = @([System.IO.Path]::Combine($appDir, ''DGC_RigPulse.exe''), [System.IO.Path]::Combine($appDir, ''runtime\node.exe'')); ' +
+      '$stopped = @(); ' +
       'foreach ($p in @(Get-Process -Name DGC_RigPulse, node -ErrorAction SilentlyContinue)) { ' +
       '  $pp = $null; try { $pp = $p.Path } catch {}; ' +
       '  if ($pp -and ($targets -contains $pp)) { ' +
-      '    foreach ($c in @(Get-CimInstance Win32_Process -Filter (''ParentProcessId='' + $p.Id) -ErrorAction SilentlyContinue)) { Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
-      '    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue ' +
+      '    foreach ($c in @(Get-CimInstance Win32_Process -Filter (''ParentProcessId='' + $p.Id) -ErrorAction SilentlyContinue)) { Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue; $stopped += [int]$c.ProcessId }; ' +
+      '    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $stopped += [int]$p.Id ' +
       '  } ' +
+      '}; ' +
+      'for ($i = 0; $i -lt 20 -and $stopped.Count -gt 0; $i++) { ' +
+      '  $alive = @($stopped | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }); ' +
+      '  if ($alive.Count -eq 0) { break }; ' +
+      '  Start-Sleep -Milliseconds 100 ' +
       '}; ' +
       '$closed = @(); ' +
       'foreach ($b in @(Get-CimInstance Win32_Process -Filter \"Name=''chrome.exe'' OR Name=''msedge.exe'' OR Name=''brave.exe''\" -ErrorAction SilentlyContinue)) { ' +
       '  $cmd = [string]$b.CommandLine; ' +
       '  if (-not $cmd -or ($cmd -match ''(?i)(?:^|\s)--type='')) { continue }; ' +
-      '  if (($cmd -match ''(?i)--app=\"?http://127\.0\.0\.1:'') -and ($cmd -match ''(?i)\\DGC_RigPulse\\app-profile'')) { ' +
+      '  if (($cmd -match ''(?i)--app=\"?http://127\.0\.0\.1:'') -and ($cmd -match ''(?i)\\DGC_RigPulse\\app-profile(?:[\\/\"]|\s|$)'')) { ' +
       '    $gp = Get-Process -Id $b.ProcessId -ErrorAction SilentlyContinue; ' +
-      '    if ($gp) { [void]$gp.CloseMainWindow(); $closed += [int]$b.ProcessId } ' +
+      '    if ($gp -and $gp.CloseMainWindow()) { $closed += [int]$b.ProcessId } ' +
       '  } ' +
       '}; ' +
       'for ($i = 0; $i -lt 20 -and $closed.Count -gt 0; $i++) { ' +

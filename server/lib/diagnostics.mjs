@@ -646,9 +646,9 @@ function joinNetworkAdapters({ cards, interfaces, addresses, routers, dnsServers
       sameNumber(item) && (!item.name || !name || item.name === name);
     // Windows can give two adapters the same number, such as a real one and a virtual one from Docker.
     // Match by (number, alias) whenever alias is known, falling back to number only when unnamed.
-    const card =
-      (name ? cards.find((c) => sameNumber(c) && c.name === name) : null) ??
-      cards.find(sameNumber);
+    const card = name
+      ? cards.find((c) => sameNumber(c) && c.name === name)
+      : cards.find(sameNumber);
     if (!card) continue; // Windows hides it, or it is no adapter at all.
 
     const address = (family) =>
@@ -687,40 +687,76 @@ export async function getNetworkDiagnostics() {
 async function getNetworkDiagnosticsImpl() {
   const isAdmin = await checkIsAdmin();
   const script = `
+    function Format-NetLinkSpeed($bitsPerSec) {
+      if ($null -eq $bitsPerSec) { return 'Unknown' }
+      [Decimal]$val = [Decimal]$bitsPerSec
+      $postfixes = @('', 'K', 'M', 'G', 'T')
+      for ($i = 0; $val -ge 1000 -and $i -lt $postfixes.Length - 1; $i++) {
+        $val /= 1000
+      }
+      return "$([Math]::Round($val, 1)) $($postfixes[$i])bps"
+    }
+
     # Get-NetIPConfiguration would put this together, but it gives up on all adapters if two have the same number.
     $network = $null
     try {
       $network = [PSCustomObject]@{
-        cards = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object {
+        cards = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -ErrorAction Stop | ForEach-Object {
+          $nic = $_
+          $ifOp = if ($null -ne $nic.InterfaceOperationalStatus) { [int]$nic.InterfaceOperationalStatus } else { 0 }
+          $nicStatus = switch ($ifOp) {
+            1 { 'Up' }
+            3 { 'Testing' }
+            4 { 'Unknown' }
+            5 { 'Dormant' }
+            6 { 'Not Present' }
+            7 { 'Lower Layer Down' }
+            2 {
+              if ([int]$nic.InterfaceAdminStatus -eq 2) { 'Disabled' }
+              else {
+                $reasons = @()
+                if ($nic.OperationalStatusDownDefaultPortNotAuthenticated) { $reasons += 'Not Authenticated' }
+                if ($nic.OperationalStatusDownMediaDisconnected) { $reasons += 'Disconnected' }
+                if ($nic.OperationalStatusDownLowPowerState) { $reasons += 'Low Power State' }
+                if ($reasons.Count -gt 0) { $reasons -join ', ' }
+                elseif ([int]$nic.MediaConnectState -eq 2) { 'Disconnected' }
+                else { 'Down' }
+              }
+            }
+            default { if ($nic.Status) { [string]$nic.Status } else { 'Unknown' } }
+          }
+          $rawSpeed = if ($null -ne $nic.TransmitLinkSpeed) { $nic.TransmitLinkSpeed } else { $nic.Speed }
           [PSCustomObject]@{
-            number = [int]$_.InterfaceIndex
-            name = [string]$_.Name
-            description = [string]$_.InterfaceDescription
-            status = [string]$_.Status
-            linkSpeed = [string]$_.LinkSpeed
+            number = [int]$nic.InterfaceIndex
+            name = [string]$nic.Name
+            description = [string]$nic.InterfaceDescription
+            status = $nicStatus
+            linkSpeed = if ($null -ne $rawSpeed) { Format-NetLinkSpeed $rawSpeed } else { [string]$nic.LinkSpeed }
           }
         })
-        interfaces = @(Get-NetIPInterface -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object {
+        # ActiveStore = 1; Dhcp Enabled = 1
+        interfaces = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetIPInterface -Filter 'Store=1' -ErrorAction Stop | ForEach-Object {
           [PSCustomObject]@{
             number = [int]$_.InterfaceIndex
             name = [string]$_.InterfaceAlias
             family = [int]$_.AddressFamily
-            dhcp = $_.Dhcp -eq 'Enabled'
+            dhcp = ([int]$_.Dhcp -eq 1)
           }
         })
         # Without the IPv6 addresses that only work in the local network (fe80) or that Windows changes every day.
-        addresses = @(Get-NetIPAddress -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
-          $_.IPAddress -notlike 'fe80*' -and -not ($_.PrefixOrigin -eq 'RouterAdvertisement' -and $_.SuffixOrigin -eq 'Random')
+        # PrefixOrigin 4 = RouterAdvertisement; SuffixOrigin 5 = Random
+        addresses = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetIPAddress -Filter 'Store=1' -ErrorAction Stop | Where-Object {
+          $_.IPAddress -notlike 'fe80*' -and -not ([int]$_.PrefixOrigin -eq 4 -and [int]$_.SuffixOrigin -eq 5)
         } | ForEach-Object {
           [PSCustomObject]@{ number = [int]$_.InterfaceIndex; name = [string]$_.InterfaceAlias; family = [int]$_.AddressFamily; address = [string]$_.IPAddress }
         })
         # Having no router counts as an error here. A VPN can say 0.0.0.0, which is no router either.
-        routers = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+        routers = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetRoute -Filter "DestinationPrefix='0.0.0.0/0' AND Store=1" -ErrorAction SilentlyContinue |
           Where-Object { $_.NextHop -ne '0.0.0.0' } |
-          Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
+          Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } |
           ForEach-Object { [PSCustomObject]@{ number = [int]$_.InterfaceIndex; name = [string]$_.InterfaceAlias; address = [string]$_.NextHop } })
         # Without an answer to this one, the rest is still worth showing.
-        dnsServers = @(Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object {
+        dnsServers = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_DNSClientServerAddress -ErrorAction SilentlyContinue | Where-Object { [int]$_.AddressFamily -eq 2 } | ForEach-Object {
           [PSCustomObject]@{ number = [int]$_.InterfaceIndex; name = [string]$_.InterfaceAlias; addresses = @($_.ServerAddresses | Select-Object -Unique) }
         })
       }
@@ -728,20 +764,32 @@ async function getNetworkDiagnosticsImpl() {
 
     $tcp = $null
     try {
-      $setting = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop | Select-Object -First 1
-      $tcp = [PSCustomObject]@{
-        autoTuningLevel = [string]$setting.AutoTuningLevelLocal
-        congestionProvider = [string]$setting.CongestionProvider
-        ecnCapability = [string]$setting.EcnCapability
-        timestamps = [string]$setting.Timestamps
-        scalingHeuristics = [string]$setting.ScalingHeuristics
-        initialRtoMs = if ($null -ne $setting.InitialRto) { [int]$setting.InitialRto } else { $null }
+      $autoTuningMap = @{ 0 = 'Disabled'; 1 = 'HighlyRestricted'; 2 = 'Restricted'; 3 = 'Normal'; 4 = 'Experimental' }
+      $congestionMap = @{ 0 = 'Default'; 1 = 'NewReno'; 2 = 'CTCP'; 3 = 'DCTCP'; 4 = 'LEDBAT'; 5 = 'CUBIC'; 6 = 'BBR2' }
+      $ecnMap = @{ 0 = 'Disabled'; 1 = 'Enabled' }
+      $timestampsMap = @{ 0 = 'Disabled'; 1 = 'Enabled'; 2 = 'Allowed' }
+      $heuristicsMap = @{ 0 = 'Disabled'; 1 = 'Enabled' }
+      $setting = Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPSetting -Filter "SettingName='Internet'" -ErrorAction Stop | Select-Object -First 1
+      if ($null -ne $setting) {
+        $atKey = if ($null -ne $setting.AutoTuningLevelLocal) { [int]$setting.AutoTuningLevelLocal } else { -1 }
+        $cpKey = if ($null -ne $setting.CongestionProvider) { [int]$setting.CongestionProvider } else { -1 }
+        $ecnKey = if ($null -ne $setting.EcnCapability) { [int]$setting.EcnCapability } else { -1 }
+        $tsKey = if ($null -ne $setting.Timestamps) { [int]$setting.Timestamps } else { -1 }
+        $shKey = if ($null -ne $setting.ScalingHeuristics) { [int]$setting.ScalingHeuristics } else { -1 }
+        $tcp = [PSCustomObject]@{
+          autoTuningLevel = if ($autoTuningMap.ContainsKey($atKey)) { $autoTuningMap[$atKey] } else { [string]$setting.AutoTuningLevelLocal }
+          congestionProvider = if ($congestionMap.ContainsKey($cpKey)) { $congestionMap[$cpKey] } else { [string]$setting.CongestionProvider }
+          ecnCapability = if ($ecnMap.ContainsKey($ecnKey)) { $ecnMap[$ecnKey] } else { [string]$setting.EcnCapability }
+          timestamps = if ($timestampsMap.ContainsKey($tsKey)) { $timestampsMap[$tsKey] } else { [string]$setting.Timestamps }
+          scalingHeuristics = if ($heuristicsMap.ContainsKey($shKey)) { $heuristicsMap[$shKey] } else { [string]$setting.ScalingHeuristics }
+          initialRtoMs = if ($null -ne $setting.InitialRto) { [int]$setting.InitialRto } else { $null }
+        }
       }
     } catch {}
 
     $dnsCacheCount = $null
     try {
-      $dnsCacheCount = @(Get-DnsClientCache -ErrorAction SilentlyContinue).Count
+      $dnsCacheCount = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_DNSClientCache -ErrorAction SilentlyContinue).Count
     } catch {}
 
     [PSCustomObject]@{
@@ -822,8 +870,8 @@ export function summarizePingSamples(timesMs, sentCount) {
 }
 
 export async function runNetworkProbe() {
-  // Resolve the active IPv4 default gateway via Find-NetRoute (lowest-metric route, ~35ms),
-  // falling back to .NET NetworkInterface only when Find-NetRoute returns nothing.
+  // Resolve the active IPv4 default gateway via direct MSFT_NetRoute CIM query (lowest combined metric),
+  // falling back to .NET NetworkInterface only when MSFT_NetRoute returns nothing.
   const pingScript = `
     $gwIp = $null
     $gwName = $null
@@ -836,16 +884,18 @@ export async function runNetworkProbe() {
           if ($v4) { $nicByIndex[[int]$v4.Index] = [string]$nic.Name }
         } catch {}
       }
-      $route = @(Find-NetRoute -RemoteIPAddress '1.1.1.1' -ErrorAction SilentlyContinue) |
+      $route = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetRoute -Filter "DestinationPrefix='0.0.0.0/0' AND NextHop<>'0.0.0.0' AND Store=1" -ErrorAction SilentlyContinue |
         Where-Object { $_ -and $_.NextHop -and $_.NextHop -ne '0.0.0.0' } |
-        Select-Object -First 1
-      if ($route) {
-        $gwIp = [string]$route.NextHop
-        $ifIdx = [int]$route.InterfaceIndex
+        Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } |
+        Select-Object -First 1)
+      if ($route.Count -gt 0) {
+        $r0 = $route[0]
+        $gwIp = [string]$r0.NextHop
+        $ifIdx = [int]$r0.InterfaceIndex
         if ($nicByIndex.ContainsKey($ifIdx)) {
           $gwName = $nicByIndex[$ifIdx]
-        } elseif ($route.InterfaceAlias) {
-          $gwName = [string]$route.InterfaceAlias
+        } elseif ($r0.InterfaceAlias) {
+          $gwName = [string]$r0.InterfaceAlias
         }
       }
       if (-not $gwIp) {
@@ -1570,6 +1620,7 @@ async function getReliabilityDiagnosticsImpl(safeDays) {
     $hardwareRules = "(Provider[@Name='Display' or @Name='nvlddmkm' or @Name='amdwddmg' or @Name='amdkmdag' or @Name='igfx' or @Name='igdkmdn64'] and EventID=4101) or " +
       "(Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (EventID=18 or EventID=19))"
     $driveRules = "Provider[@Name='disk' or @Name='Disk' or @Name='stornvme' or @Name='storahci' or @Name='nvme' or @Name='Ntfs' or @Name='Microsoft-Windows-Ntfs' or @Name='partmgr' or @Name='volmgr' or @Name='spaceport'] and (EventID=7 or EventID=51 or EventID=129 or EventID=153)"
+    $vendorDriveRules = "Provider[@Name='iaStor' or @Name='iaStorA' or @Name='iaStorAC' or @Name='iaStorVD' or @Name='iaStorV' or @Name='amd_sata' or @Name='secnvme'] and (EventID=7 or EventID=51 or EventID=129 or EventID=153)"
     $appRules = "(Provider[@Name='Application Error'] and EventID=1000) or " +
       "(Provider[@Name='Application Hang'] and EventID=1002)"
 
@@ -1577,6 +1628,7 @@ async function getReliabilityDiagnosticsImpl(safeDays) {
     Add-XmlLogEvents 'bsod-power' 'System' $shutdownRules 240
     Add-XmlLogEvents 'driver-hw' 'System' $hardwareRules 80
     Add-XmlLogEvents 'driver-hw' 'System' $driveRules 80
+    Add-XmlLogEvents 'driver-hw' 'System' $vendorDriveRules 80
     Add-XmlLogEvents 'app-crash' 'Application' $appRules 80
 
     $dumps = @()
@@ -2038,16 +2090,24 @@ async function getActiveSocketsDiagnosticsImpl() {
     $udpOk = $false
     $pids = New-Object 'System.Collections.Generic.HashSet[int]'
 
+    $tcpStateMap = @{
+      1 = 'Closed'; 2 = 'Listen'; 3 = 'SynSent'; 4 = 'SynReceived'; 5 = 'Established'
+      6 = 'FinWait1'; 7 = 'FinWait2'; 8 = 'CloseWait'; 9 = 'Closing'; 10 = 'LastAck'
+      11 = 'TimeWait'; 12 = 'DeleteTCB'; 100 = 'Bound'
+    }
+
     try {
-      foreach ($c in @(Get-NetTCPConnection -ErrorAction Stop)) {
+      foreach ($c in @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -ErrorAction Stop)) {
         $pidVal = [int]$c.OwningProcess
         [void]$pids.Add($pidVal)
+        $stKey = if ($null -ne $c.State) { [int]$c.State } else { -1 }
+        $stStr = if ($tcpStateMap.ContainsKey($stKey)) { $tcpStateMap[$stKey] } else { [string]$c.State }
         $tcp += [PSCustomObject]@{
           localAddress = [string]$c.LocalAddress
           localPort = [int]$c.LocalPort
           remoteAddress = [string]$c.RemoteAddress
           remotePort = [int]$c.RemotePort
-          state = [string]$c.State
+          state = $stStr
           pid = $pidVal
         }
       }
@@ -2055,7 +2115,7 @@ async function getActiveSocketsDiagnosticsImpl() {
     } catch {}
 
     try {
-      foreach ($u in @(Get-NetUDPEndpoint -ErrorAction Stop)) {
+      foreach ($u in @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetUDPEndpoint -ErrorAction Stop)) {
         $pidVal = [int]$u.OwningProcess
         [void]$pids.Add($pidVal)
         $udp += [PSCustomObject]@{
@@ -2070,11 +2130,12 @@ async function getActiveSocketsDiagnosticsImpl() {
     $procs = @()
     $companyCache = @{}
     if ($pids.Count -gt 0) {
-      foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
-        if (-not $pids.Contains([int]$p.Id)) { continue }
-        $exePath = $null
+      foreach ($p in @(Get-CimInstance Win32_Process -Property ProcessId,Name,ExecutablePath -ErrorAction SilentlyContinue)) {
+        $pidVal = [int]$p.ProcessId
+        if (-not $pids.Contains($pidVal)) { continue }
+        $exePath = if ($p.ExecutablePath) { [string]$p.ExecutablePath } else { $null }
+        $pName = if ($p.Name) { ([string]$p.Name) -replace '\\.exe$', '' } else { '' }
         $company = $null
-        try { $exePath = $p.Path } catch { $exePath = $null }
         if ($exePath) {
           if ($companyCache.ContainsKey($exePath)) {
             $company = $companyCache[$exePath]
@@ -2087,8 +2148,8 @@ async function getActiveSocketsDiagnosticsImpl() {
           }
         }
         $procs += [PSCustomObject]@{
-          pid = [int]$p.Id
-          name = [string]$p.ProcessName
+          pid = $pidVal
+          name = $pName
           path = $exePath
           company = $company
         }

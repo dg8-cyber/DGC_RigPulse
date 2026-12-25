@@ -146,7 +146,7 @@ async function getThirdPartyServicesImpl() {
   const res = await runPowerShellJson(
     `
     $metaCache = @{}
-    $svcs = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | ForEach-Object {
+    $svcs = @(Get-CimInstance Win32_Service -Property Name,DisplayName,State,StartMode,PathName,Description,ProcessId -ErrorAction SilentlyContinue | ForEach-Object {
       $pn = if ($_.PathName) { ([string]$_.PathName).Trim() } else { '' }
       if (-not $pn) { return }
       if ($pn -match '(?i)(?:svchost\\.exe|^(?:"?)(?:[a-z]:\\\\windows\\\\(?:system32|syswow64|winsxs|servicing|systemapps)|%systemroot%\\\\(?:system32|syswow64)|\\\\systemroot\\\\system32|system32\\\\))') {

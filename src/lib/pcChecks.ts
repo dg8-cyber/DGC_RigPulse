@@ -370,10 +370,13 @@ export function listWhatIsUnknown({ answers, runs }: PcChecksState, disks: DiskI
   // The free space comes with the live readings, long before the last check is done
   const isDone = CHECKS.every(({ name }) => runs[name]);
   const failedChecks = CHECKS.filter(({ name }) => runs[name]?.ok === false).map(({ name }) => name);
+  const driveHealthUnknown = (answers.hardware?.storage ?? []).some(
+    (d) => !/^(healthy|warning|unhealthy)$/i.test(String(d.healthStatus || ''))
+  );
   const driveHealthMissing =
-    Boolean(answers.hardware?.error) &&
-    (answers.hardware?.storage?.length ?? 0) === 0 &&
-    !failedChecks.includes('drive health');
+    !failedChecks.includes('drive health') &&
+    ((Boolean(answers.hardware?.error) && (answers.hardware?.storage?.length ?? 0) === 0) ||
+      driveHealthUnknown);
   return [
     ...failedChecks,
     ...(driveHealthMissing ? ['drive health'] : []),

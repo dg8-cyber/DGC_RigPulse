@@ -1037,6 +1037,7 @@ async function getStartupItemsImpl() {
   }
   const script = `
     ${STARTUP_FILES_PS}
+    $shellHosts = @('cmd','powershell','pwsh','wscript','cscript','rundll32','mshta','regsvr32','msiexec','explorer')
     function Resolve-StartupPath([string]$cmd) {
       if ([string]::IsNullOrWhiteSpace($cmd)) { return $null }
       $raw = $cmd.Trim()
@@ -1044,10 +1045,22 @@ async function getStartupItemsImpl() {
       if ($raw.StartsWith('"')) {
         $end = $raw.IndexOf('"', 1)
         $cand = if ($end -gt 1) { $raw.Substring(1, $end - 1).Trim() } else { $raw.Substring(1).Trim() }
-      } elseif ($raw -match '^(.+?\\.(?:exe|com|bat|cmd|msc|vbs|ps1))(?=$|\\s|/|\\-)') {
-        $cand = $Matches[1].Trim()
       } else {
-        $cand = ($raw -split '\\s+')[0].Trim()
+        $firstToken = ($raw -split '\\s+', 2)[0].Trim()
+        $expandedFirst = [Environment]::ExpandEnvironmentVariables($firstToken).Trim()
+        $firstBase = ''
+        try { $firstBase = [System.IO.Path]::GetFileName($expandedFirst).ToLowerInvariant() } catch {}
+        $firstBaseNoExt = if ($firstBase.EndsWith('.exe')) { $firstBase.Substring(0, $firstBase.Length - 4) } else { $firstBase }
+        if ($shellHosts -contains $firstBaseNoExt) {
+          $cand = $firstToken
+          if ($expandedFirst -match '^[A-Za-z]:[\\\\/]' -and -not $firstBase.EndsWith('.exe') -and [System.IO.File]::Exists($expandedFirst + '.exe')) {
+            $cand = $firstToken + '.exe'
+          }
+        } elseif ($raw -match '^(.+?\\.(?:exe|com|bat|cmd|msc|vbs|ps1))(?=$|\\s|/|\\-)') {
+          $cand = $Matches[1].Trim()
+        } else {
+          $cand = $firstToken
+        }
       }
       if ([string]::IsNullOrWhiteSpace($cand)) { return $null }
       $expanded = [Environment]::ExpandEnvironmentVariables($cand).Trim()

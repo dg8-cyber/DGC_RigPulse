@@ -272,6 +272,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
     let stopped = false;
     let bufferExceeded = false;
     let settled = false;
+    let timer = null;
     let graceTimer = null;
     let outputTimer = null;
 
@@ -296,7 +297,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       clearTimeout(outputTimer);
       signal?.removeEventListener('abort', stop);
       if (graceTimer) {
@@ -322,7 +323,7 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
       if (graceTimer || settled) return;
       graceTimer = setTimeout(() => {
         cleanupStreams();
-        finish(result);
+        finish(stopped ? stoppedResult : result);
       }, waitGraceMs);
       graceTimer.unref?.();
     };
@@ -342,23 +343,26 @@ function runPowerShellViaStdin(fullScript, { timeoutMs, maxBuffer, signal }) {
       terminateAndFinish(tooMuchOutput);
     };
 
-    const timer = setTimeout(() => {
-      if (bufferExceeded || settled || stopped) return;
-      timedOut = true;
-      terminateAndFinish({
-        ok: false,
-        stdout: stdout.trim(),
-        stderr: explainNoAnswer(PS_EXE, { timedOut }),
-        exitCode: 1,
-        timedOut: true,
-      });
-    }, timeoutMs);
-    timer.unref();
+    timer =
+      timeoutMs === null
+        ? null
+        : setTimeout(() => {
+            if (bufferExceeded || settled || stopped) return;
+            timedOut = true;
+            terminateAndFinish({
+              ok: false,
+              stdout: stdout.trim(),
+              stderr: explainNoAnswer(PS_EXE, { timedOut }),
+              exitCode: 1,
+              timedOut: true,
+            });
+          }, timeoutMs);
+    timer?.unref();
 
     function stop() {
       if (settled) return;
       stopped = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       terminateAndFinish(stoppedResult);
     }
     if (signal?.aborted) stop();

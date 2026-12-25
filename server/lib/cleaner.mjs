@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
 import { checkIsAdmin, runPowerShell, runPowerShellJson } from './ps.mjs';
 import { getPersonalFeaturesBlock } from './account-context.mjs';
@@ -587,7 +588,7 @@ function newestDateMs(stats) {
   return Math.max(stats.mtimeMs, stats.birthtimeMs, stats.ctimeMs);
 }
 
-async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0 } = {}) {
+async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0, deadlineMs = 0 } = {}) {
   let bytes = 0;
   let files = 0;
   let exists = false;
@@ -605,57 +606,107 @@ async function measureDirectory(dirPath, { maxEntries = 25000, minAgeMs = 0 } = 
     return { exists: false, bytes: 0, files: 0, truncated: false };
   }
 
-  const stack = [dirPath];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = await fs.readdir(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
+  const DIR_CONCURRENCY = 16;
+  const queue = [dirPath];
+  let head = 0;
+  let active = 0;
+  const waiters = [];
+  let stop = false;
 
-    const filePaths = [];
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      const fullPath = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        if (inspected >= maxEntries) {
-          truncated = true;
-          break;
-        }
-        inspected += 1;
-        stack.push(fullPath);
-      } else if (entry.isFile()) {
-        if (inspected >= maxEntries) {
-          truncated = true;
-          break;
-        }
-        inspected += 1;
-        filePaths.push(fullPath);
+  const deadline = deadlineMs > 0 ? performance.now() + deadlineMs : Infinity;
+  const wakeWaiters = (count = waiters.length) => {
+    while (count > 0 && waiters.length > 0) {
+      count -= 1;
+      const wake = waiters.shift();
+      wake();
+    }
+  };
+  const isTimedOut = () => {
+    if (performance.now() >= deadline) {
+      truncated = true;
+      stop = true;
+      wakeWaiters();
+      return true;
+    }
+    return false;
+  };
+
+  const worker = async () => {
+    while (true) {
+      if (stop || isTimedOut()) {
+        wakeWaiters();
+        return;
       }
-    }
-
-    await runWithConcurrency(filePaths, FS_CONCURRENCY, async (fullPath) => {
+      if (head >= queue.length) {
+        if (active === 0) {
+          stop = true;
+          wakeWaiters();
+          return;
+        }
+        await new Promise((resolve) => waiters.push(resolve));
+        continue;
+      }
+      const current = queue[head++];
+      active += 1;
       try {
-        const st = await fs.lstat(fullPath);
-        if (st.isSymbolicLink() || !st.isFile()) {
-          return;
+        let entries;
+        try {
+          entries = await fs.readdir(current, { withFileTypes: true });
+        } catch {
+          continue;
         }
-        if (minAgeMs > 0 && now - newestDateMs(st) < minAgeMs) {
-          return;
-        }
-        bytes += st.size;
-        files += 1;
-      } catch {
-        // locked or disappeared
-      }
-    });
 
-    if (truncated) {
-      return { exists, bytes, files, truncated };
+        const filePaths = [];
+        for (const entry of entries) {
+          if (stop || isTimedOut()) break;
+          if (entry.isSymbolicLink()) continue;
+          const fullPath = path.join(current, entry.name);
+          if (entry.isDirectory()) {
+            if (inspected >= maxEntries) {
+              truncated = true;
+              stop = true;
+              break;
+            }
+            inspected += 1;
+            queue.push(fullPath);
+            wakeWaiters(1);
+          } else if (entry.isFile()) {
+            if (inspected >= maxEntries) {
+              truncated = true;
+              stop = true;
+              break;
+            }
+            inspected += 1;
+            filePaths.push(fullPath);
+          }
+        }
+
+        if (filePaths.length > 0) {
+          await runWithConcurrency(filePaths, FS_CONCURRENCY, async (fullPath) => {
+            if (isTimedOut()) return;
+            try {
+              const st = await fs.lstat(fullPath);
+              if (st.isSymbolicLink() || !st.isFile()) return;
+              if (minAgeMs > 0 && now - newestDateMs(st) < minAgeMs) return;
+              bytes += st.size;
+              files += 1;
+            } catch {
+              // locked or disappeared
+            }
+          });
+        }
+      } finally {
+        active -= 1;
+        if (stop || (head >= queue.length && active === 0)) {
+          wakeWaiters();
+        } else if (head < queue.length) {
+          wakeWaiters(1);
+        }
+      }
     }
-  }
+  };
+
+  await Promise.all(Array.from({ length: DIR_CONCURRENCY }, () => worker()));
 
   return { exists, bytes, files, truncated };
 }
