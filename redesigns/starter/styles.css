@@ -1,0 +1,28 @@
+:root {
+  --page: #fff;
+  --ink: #16181d;
+}
+[data-theme='dark'] {
+  --page: #16181d;
+  --ink: #f2f3f5;
+}
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+main {
+  max-width: 60ch;
+  margin: 10vh auto;
+  padding: 0 1.5rem;
+}
+dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+}
+dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}

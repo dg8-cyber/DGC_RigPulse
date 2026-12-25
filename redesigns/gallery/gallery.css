@@ -1,0 +1,99 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+.gallery {
+  --bar: #f3f3f4;
+  --stage: #dcdde0;
+  --ink: #1d1f23;
+  --quiet: #5b5f68;
+  --line: #cfd1d6;
+  --on: #fff;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  background: var(--stage);
+  color: var(--ink);
+  font: 13px/1.3 'Segoe UI', system-ui, sans-serif;
+}
+.gallery[data-look='dark'] {
+  color-scheme: dark;
+  --bar: #1b1c1f;
+  --stage: #0c0d0e;
+  --ink: #ecedef;
+  --quiet: #a3a7b0;
+  --line: #3a3d43;
+  --on: #34373d;
+}
+.gallery header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+  white-space: nowrap;
+}
+.gallery nav {
+  display: flex;
+  gap: 2px;
+  margin-right: auto;
+}
+.gallery button,
+.gallery select {
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  cursor: pointer;
+}
+.gallery select,
+.gallery header > button,
+.gallery .choice {
+  border-color: var(--line);
+}
+.gallery select {
+  background: var(--bar);
+  color: var(--ink);
+}
+.gallery button:hover:enabled {
+  color: var(--ink);
+}
+.gallery :focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: -1px;
+}
+.gallery :disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.gallery [aria-current='page'],
+.gallery [aria-pressed='true'] {
+  background: var(--on);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.gallery .choice {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.gallery .stage {
+  display: grid;
+  justify-items: center;
+  overflow: auto;
+}
+.gallery iframe {
+  height: 100%;
+  border: 0;
+  background: var(--bar);
+}
+.gallery .stage p {
+  align-self: center;
+  color: var(--quiet);
+}

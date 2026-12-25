@@ -1,0 +1,84 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "rigpulse-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "redesigns",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "redesigns/dev.mjs",
+        "--port",
+        "5180"
+      ],
+      "port": 5180
+    },
+    {
+      "name": "chart-paper",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "redesigns/dev.mjs",
+        "--port",
+        "5181",
+        "--design",
+        "chart-paper"
+      ],
+      "port": 5181
+    },
+    {
+      "name": "exploded-view",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "redesigns/dev.mjs",
+        "--port",
+        "5182",
+        "--design",
+        "exploded-view"
+      ],
+      "port": 5182
+    },
+    {
+      "name": "plain-english",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "redesigns/dev.mjs",
+        "--port",
+        "5183",
+        "--design",
+        "plain-english"
+      ],
+      "port": 5183
+    },
+    {
+      "name": "faceplate",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "redesigns/dev.mjs",
+        "--port",
+        "5184",
+        "--design",
+        "faceplate"
+      ],
+      "port": 5184
+    },
+    {
+      "name": "flight-deck",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "redesigns/dev.mjs",
+        "--port",
+        "5185",
+        "--design",
+        "flight-deck"
+      ],
+      "port": 5185
+    }
+  ]
+}

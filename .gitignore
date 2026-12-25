@@ -11,3 +11,4 @@ launcher/AssemblyVersion.g.cs
 .env
 .env.*
 .DS_Store
+redesigns/dist/
