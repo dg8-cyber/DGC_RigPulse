@@ -7,7 +7,8 @@ node redesigns/dev.mjs                                       gallery on http://1
 node redesigns/dev.mjs --port 5181 --design chart-paper      one design on its own port
 node redesigns/build.mjs                                     redesigns/dist/*.html, open with a double-click
 npx tsc -p redesigns/tsconfig.json                           types
-node redesigns/check.mjs chart-paper                         opens every screen in a hidden browser and lists what is wrong
+node redesigns/look.mjs chart-paper overview click:"Check again"   opens one screen in a hidden browser, clicks, takes pictures
+node redesigns/check.mjs chart-paper                         opens every screen and lists what is wrong
 ```
 
 `.claude/launch.json` has the same servers: `redesigns` (5180), `chart-paper` (5181) to `flight-deck` (5185). They also run in a git worktree without its own `node_modules`.

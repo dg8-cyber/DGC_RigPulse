@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type Plugin, defineConfig } from 'vite';
+import { type Plugin, defineConfig, normalizePath } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
@@ -51,7 +51,8 @@ export default defineConfig({
     port,
     strictPort: true,
     fs: { allow: [root, nodeModules] },
-    watch: { ignored: ['**/.claude/**', '**/data/**', '**/release/**', '**/dist/**'] },
+    // Only the folders of this checkout. A worktree is itself in a folder called .claude
+    watch: { ignored: ['.claude', 'data', 'release', 'dist', 'redesigns/dist'].map((folder) => `${normalizePath(path.join(root, folder))}/**`) },
     proxy: {
       '/api': {
         target: service,
