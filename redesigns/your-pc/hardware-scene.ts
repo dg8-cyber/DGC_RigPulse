@@ -10,6 +10,8 @@ const urlOf = (file: string) => files[`./hardware-img/${file}`];
 export type Shot = 'hw' | 'hw-wide';
 export const FRAME: Record<Shot, [number, number]> = { hw: [1600, 1000], 'hw-wide': [3440, 1290] };
 
+/** How far the parts that are not pointed at go down: the Overview uses .85, which here hid the lid and the edges of the case. */
+const DIM = .55;
 const VERT = '#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}';
 const LUM = 'const vec3 LUM = vec3(.2126, .7152, .0722);';
 // The same as COMPOSE in scene.ts: the map now has parts 6 (mainboard) and 7 (network), which have no light of their own
@@ -17,7 +19,7 @@ const COMPOSE = `#version 300 es
 precision highp float;
 uniform sampler2D uL0, uL1, uL2, uL3, uL4, uL5, uL6, uL7, uId;
 uniform vec4 uRect[8]; uniform float uW[8], uSpill[8], uValue[8]; uniform vec4 uTint[8];
-uniform float uFocus[8]; uniform float uDim, uScale; uniform vec2 uSize;
+uniform float uFocus[8]; uniform float uDim, uScale; uniform vec2 uSize; const float DIM = ${DIM.toFixed(2)};
 out vec4 o; ${LUM}
 vec3 layer(sampler2D s, int g, vec2 uv) { vec4 r = uRect[g]; if (r.z <= 0.) return vec3(0); vec2 q = (uv - r.xy) / r.zw; if (any(lessThan(q, vec2(0))) || any(greaterThan(q, vec2(1)))) return vec3(0); vec3 v = texture(s, q).rgb; v *= v; return v * v * uScale; }
 vec3 roomAt(vec2 uv) {
@@ -34,7 +36,7 @@ void main() {
   PART(uL2, 2) PART(uL3, 3) PART(uL4, 4) PART(uL5, 5) PART(uL6, 6)
   { float b = 0., lit = 0.; vec4 t = vec4(1, 1, 1, 0); if (pg >= 2 && pg <= 6) { b = bar; lit = clamp((uValue[pg] - along) * 300. + .5, 0., 1.); t = uTint[pg]; } light += paint(layer(uL7, 7, uv), t) * uW[7] * mix(1., 1. - lit, b); }
   // the part pointed at keeps its own surface lit by the room, while the room around it goes down
-  vec3 c = room * mix(1., 1. / max(1. - .85 * uDim, .05), uFocus[int(part)] * cov) + light;
+  vec3 c = room * mix(1., 1. / max(1. - DIM * uDim, .05), uFocus[int(part)] * cov) + light;
   o = vec4(c, 1);
 }`;
 const PRESENT = `#version 300 es
@@ -272,10 +274,10 @@ export class HardwareScene {
       value[g] = l.value;
       tint.set([...l.tint, l.recolor], g * 4);
     }
-    // pointing: the part's light grows, everything else (fans and room too) goes down to about a third
+    // pointing: the part's light grows a little; everything else (fans and room too) goes down to a little under half, so the case stays readable
     if (look.dim > 0) {
       const lit = new Set(look.hover.map((n) => n + 1));
-      for (let g = 0; g < 8; g++) w[g] *= lit.has(g) ? 1 + 1.2 * look.dim : 1 - .85 * look.dim;
+      for (let g = 0; g < 8; g++) w[g] *= lit.has(g) ? 1 + .5 * look.dim : 1 - DIM * look.dim;
     }
     gl.uniform1fv(u('uW'), w);
     gl.uniform1fv(u('uSpill'), spill);

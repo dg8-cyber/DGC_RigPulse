@@ -59,15 +59,18 @@ interface Frame {
   panelY: number;
   listY: number;
 }
+/** On a laptop: the list (356 units), a gap, and the panel (1008 units). */
+const LAPTOP = 1456;
 function frameOf(vw: number, vh: number, laptop: boolean): Frame {
   const s = Math.min(vw / 1600, vh / 1000);
   if (s < .85) return { narrow: true, shot: 'hw', u: 1, ox: 0, oy: 0, W: vw, H: vh, artX: 0, edge: 0, panelX: 0, panelY: 0, listY: 0 };
   if (vw / vh > 2) {
     // the ultrawide picture: 1290 units high, as wide as the window
-    const u = vh / 1290, W = vw / u, edge = Math.max(72, (W - 2600) / 2);
-    return { narrow: false, shot: 'hw-wide', u, ox: 0, oy: 0, W, H: 1290, artX: (W - 3440) / 2, edge, panelX: laptop ? edge + 520 : W - edge - 392, panelY: 170, listY: 420 };
+    // a laptop has no PC to show: the list and a wide panel stand side by side, as one group in the middle
+    const u = vh / 1290, W = vw / u, edge = laptop ? (W - LAPTOP) / 2 : Math.max(72, (W - 2600) / 2);
+    return { narrow: false, shot: 'hw-wide', u, ox: 0, oy: 0, W, H: 1290, artX: (W - 3440) / 2, edge, panelX: laptop ? edge + 448 : W - edge - 392, panelY: 170, listY: 420 };
   }
-  return { narrow: false, shot: 'hw', u: s, ox: (vw - 1600 * s) / 2, oy: (vh - 1000 * s) / 2, W: 1600, H: 1000, artX: 0, edge: 72, panelX: laptop ? 560 : 1144, panelY: 150, listY: 392 };
+  return { narrow: false, shot: 'hw', u: s, ox: (vw - 1600 * s) / 2, oy: (vh - 1000 * s) / 2, W: 1600, H: 1000, artX: 0, edge: 72, panelX: laptop ? 72 + 448 : 1144, panelY: 150, listY: 392 };
 }
 
 function useWindow() {
@@ -186,15 +189,17 @@ function hours(h: number | null): string {
 function drivePanel(d: DiskInfo, reason: string | undefined): PanelData {
   const { disk } = d, s = disk.smart;
   const v = d.volumes[0];
-  const where = d.volumes.length
-    ? ` ${d.volumes.map((x) => `Drive ${x.drive}${x.label ? ` (${x.label})` : ''}`).join(' and ')} ${d.volumes.length > 1 ? 'are' : 'is'} on it${v ? `, with ${formatBytes(v.freeBytes, 0)} free` : ''}.`
-    : ' RigPulse cannot tell which drive letter is on it.';
+  // the size is that of its drive letter, as the Overview shows it; the whole disk only when no letter is matched
+  const kind = [disk.busType, disk.mediaType].filter((x) => x && !/unspecified/i.test(x)).join(' ');
+  const where = v
+    ? `${kind} drive. ${d.volumes.map((x) => `Drive ${x.drive}${x.label ? ` (${x.label})` : ''}`).join(' and ')} ${d.volumes.length > 1 ? 'are' : 'is'} on it: ${formatBytes(v.freeBytes, 0)} free of ${sizeOf(v.totalBytes)}.`
+    : `${kind} drive of ${sizeOf(disk.sizeBytes)}. RigPulse cannot tell which drive letter is on it.`;
   const errors = s?.uncorrectedErrors ?? null;
   const total = s && (s.readErrorsTotal !== null || s.writeErrorsTotal !== null) ? (s.readErrorsTotal ?? 0) + (s.writeErrorsTotal ?? 0) : null;
   const temp = s?.temperatureC != null ? `${s.temperatureC} °C${s.thermalStatus ? `, ${s.thermalStatus}` : ''}` : null;
   return {
     head: disk.model,
-    text: `${[disk.busType, disk.mediaType].filter((x) => x && !/unspecified/i.test(x)).join(' ')} drive of ${sizeOf(disk.sizeBytes)}.${where}${reason === 'may be failing' ? ' Windows reports a problem with it: copy your important files now.' : ''}`,
+    text: `${where}${reason === 'may be failing' ? ' Windows reports a problem with it: copy your important files now.' : ''}`,
     live: v ? (
       <div className="live">
         <strong>{Math.round(v.usedPct)}%</strong><p>full<br />{formatBytes(v.freeBytes, 0)} free</p>
@@ -473,10 +478,14 @@ export function Hardware() {
           <small>{index + 1} of {rows.length}</small>
           <button className="close" onClick={() => setChosen(null)} aria-label="Close the details"><X aria-hidden /></button>
         </div>
-        <h2 className={d.head.length > 22 ? 'long' : undefined}>{d.head}</h2>
-        <p className="say">{d.text}</p>
-        {d.live}
-        <div className="pbody">{d.body}</div>
+        <div className="pmain">
+          <div className="phead">
+            <h2 className={d.head.length > 22 ? 'long' : undefined}>{d.head}</h2>
+            <p className="say">{d.text}</p>
+            {d.live}
+          </div>
+          <div className="pbody">{d.body}</div>
+        </div>
         {rows.length > 1 && (
           <div className="step">
             <button className="b" onClick={() => setChosen(prev.id)}><ArrowLeft aria-hidden />{prev.name}</button>
@@ -527,7 +536,7 @@ export function Hardware() {
       {pins}
       {intro}
       {list}
-      {panel}
+      {panel ?? (laptop && hw && <p className="panel none" style={{ left: px(F.panelX), top: py(F.panelY) }}>Choose a part on the left to see everything RigPulse reads about it.</p>)}
     </main>
   );
 }

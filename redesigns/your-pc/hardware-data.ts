@@ -52,7 +52,8 @@ export function matchDisks(storage: Disk[], volumes: Drive[]): DiskInfo[] {
 }
 
 const ORDINAL = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
-const sizeOf = (b: number) => formatBytes(b, b >= 1024 ** 4 ? 1 : 0);
+/** Sizes are rounded as the Overview rounds them. */
+const sizeOf = (b: number) => formatBytes(b, b >= 1e12 ? 1 : 0);
 /** "Samsung SSD 980 PRO 500GB" becomes "Samsung 980 PRO": the brand and the model, without the kind and the size. */
 export function shortDisk(model: string): string {
   const s = model.replace(/\b(SSD|HDD|NVMe)\b/gi, '').replace(/\b\d+(\.\d+)?\s?(GB|TB)\b/gi, '').replace(/\s+/g, ' ').trim();

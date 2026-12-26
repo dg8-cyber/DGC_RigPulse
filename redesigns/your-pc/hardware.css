@@ -126,7 +126,10 @@
 }
 
 /* ------------------------------------------------------------ a laptop: no PC to show, the details sit next to the list */
-.wide-hw.laptop .panel { width: calc(480 * var(--p)); }
+.wide-hw.laptop .panel { width: calc(1008 * var(--p)); padding: calc(32 * var(--p)) calc(36 * var(--p)); }
+.wide-hw.laptop .pmain { display: grid; grid-template-columns: 5fr 6fr; gap: calc(44 * var(--p)); align-items: start; }
+.wide-hw.laptop .pbody { margin-top: calc(16 * var(--p)); }
+.wide-hw.laptop .panel.none { color: var(--soft); font-size: max(13px, calc(15 * var(--p))); }
 
 /* ------------------------------------------------------------ narrow windows: one column that scrolls */
 .narrow-hw { max-width: 960px; margin: 0 auto; padding: 24px 20px 60px; display: grid; gap: 28px; grid-template-columns: minmax(0, 1fr); }
