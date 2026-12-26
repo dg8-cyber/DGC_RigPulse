@@ -100,8 +100,17 @@ export class HardwareScene {
     this.gl = gl;
     this.compose = this.program(COMPOSE);
     this.present = this.program(PRESENT);
-    canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    canvas.addEventListener('webglcontextlost', this.lost);
   }
+
+  /** Called when the graphics card drops the picture: the screen then makes a fresh canvas and scene. */
+  onLost: (() => void) | null = null;
+  private gone = false;
+  private readonly lost = (e: Event) => {
+    e.preventDefault();
+    cancelAnimationFrame(this.frame);
+    if (!this.gone) this.onLost?.();
+  };
 
   private program(fs: string): WebGLProgram {
     const { gl } = this;
@@ -320,7 +329,9 @@ export class HardwareScene {
   }
 
   destroy(): void {
+    this.gone = true;
     cancelAnimationFrame(this.frame);
     this.look = null;
+    this.canvas.removeEventListener('webglcontextlost', this.lost);
   }
 }

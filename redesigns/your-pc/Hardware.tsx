@@ -315,6 +315,8 @@ export function Hardware() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<HardwareScene | null>(null);
   const [broken, setBroken] = useState(false);
+  // a new canvas each time the graphics card drops the old one's picture
+  const [canvasGen, setCanvasGen] = useState(0);
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []);
 
@@ -341,17 +343,18 @@ export function Hardware() {
     try {
       const sc = new HardwareScene(canvas.current);
       scene.current = sc;
+      sc.onLost = () => setCanvasGen((g) => g + 1);
       sc.resize();
     } catch {
       setBroken(true);
     }
     return () => { scene.current?.destroy(); scene.current = null; };
-  }, [laptop, F.narrow]);
+  }, [laptop, F.narrow, canvasGen]);
   useEffect(() => {
     const sc = scene.current;
     if (!sc) return;
     void sc.use(F.shot).then((ok) => { if (!ok) setBroken(true); });
-  }, [F.shot, laptop, F.narrow]);
+  }, [F.shot, laptop, F.narrow, canvasGen]);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   useLayoutEffect(() => {
     const c = canvas.current;
@@ -359,7 +362,7 @@ export function Hardware() {
     const ro = new ResizeObserver(() => { setBox({ w: c.clientWidth, h: c.clientHeight }); scene.current?.resize(); });
     ro.observe(c);
     return () => ro.disconnect();
-  }, [laptop, F.narrow]);
+  }, [laptop, F.narrow, canvasGen]);
 
   const view: View = F.narrow
     ? (() => { const bw = box?.w ?? 1, bh = box?.h ?? 1, s = Math.min(bw / 660, bh / 700); return { s, tx: bw / 2 - 804 * s, ty: bh / 2 - 598 * s }; })()
@@ -489,7 +492,6 @@ export function Hardware() {
         {rows.length > 1 && (
           <div className="step">
             <button className="b" onClick={() => setChosen(prev.id)}><ArrowLeft aria-hidden />{prev.name}</button>
-            <span className="hint" aria-hidden><kbd>←</kbd><kbd>→</kbd></span>
             <button className="b" onClick={() => setChosen(next.id)}>{next.name}<ArrowRight aria-hidden /></button>
           </div>
         )}
@@ -515,7 +517,7 @@ export function Hardware() {
   );
 
   const art = !laptop && (broken ? null : (
-    <canvas ref={canvas} className="art" aria-hidden onPointerMove={(e) => { const r = pick(e); setHover(r?.id ?? null); }} onPointerLeave={() => setHover(null)}
+    <canvas key={canvasGen} ref={canvas} className="art" aria-hidden onPointerMove={(e) => { const r = pick(e); setHover(r?.id ?? null); }} onPointerLeave={() => setHover(null)}
       onClick={(e) => { const r = pick(e); if (r) setChosen(r.id); }} style={{ cursor: hover && rows.find((r) => r.id === hover)?.part ? 'pointer' : undefined }} />
   ));
 
