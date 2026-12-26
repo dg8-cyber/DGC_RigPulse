@@ -24,6 +24,12 @@ class Cdp {
       if (m.id) { const w = cdp.#waiting.get(m.id); cdp.#waiting.delete(m.id); if (m.error) w?.no(new Error(`${w.method}: ${m.error.message}`)); else w?.ok(m.result); }
       else cdp.#listeners.get(m.sessionId)?.forEach((fn) => fn(m.method, m.params));
     };
+    const failAll = (reason) => {
+      for (const [, w] of cdp.#waiting) w.no(new Error(`${w.method}: ${reason}`));
+      cdp.#waiting.clear();
+    };
+    cdp.ws.onclose = () => failAll('Browser connection closed.');
+    cdp.ws.onerror = () => failAll('Browser connection error.');
     return cdp;
   }
   send(method, params = {}, sessionId) {
@@ -49,7 +55,7 @@ export async function startBrowser() {
     const file = join(profile, 'DevToolsActivePort');
     for (let i = 0; i < 100; i++) {
       if (gone) throw new Error('The browser closed right away.');
-      try { const [port, path] = readFileSync(file, 'utf8').trim().split('\n'); if (path) return `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
+      try { const [port, path] = readFileSync(file, 'utf8').trim().split(/\r?\n/); if (path) return `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
       await sleep(100);
     }
     throw new Error('The browser did not start.');

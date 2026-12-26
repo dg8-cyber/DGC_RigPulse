@@ -38,6 +38,8 @@ function Spark({ values, color }: { values: number[]; color: string }) {
 
 export interface RowData { id: Row; name: string; value: string; note: string; look: boolean; reason?: string; history: number[] | null; spread: string | null; signal?: Signal; drive?: Drive }
 
+const TB = 1024 ** 4;
+
 function useRows(drives: Drive[], findings: PcFinding[], models: string[]): RowData[] {
   const signals = useSignals();
   const profile = useProfile();
@@ -49,12 +51,17 @@ function useRows(drives: Drive[], findings: PcFinding[], models: string[]): RowD
   return ROWS.map((id): RowData => {
     if (id === 'driveC' || id === 'driveD') {
       const d = driveOf(id, drives);
-      return { id, name: d ? `Drive ${d.drive}` : NAMES[id], value: d ? `${formatBytes(d.freeBytes, 0)} free` : '—', note: d ? `of ${formatBytes(d.totalBytes, d.totalBytes >= 1e12 ? 1 : 0)}` : '', look: lookParts.has(id), history: null, spread: d ? `${Math.round(d.usedPct)}% full` : null, drive: d };
+      return { id, name: d ? `Drive ${d.drive}` : NAMES[id], value: d ? `${formatBytes(d.freeBytes, 0)} free` : '—', note: d ? `of ${formatBytes(d.totalBytes, d.totalBytes >= TB ? 1 : 0)}` : '', look: lookParts.has(id), history: null, spread: d ? `${Math.round(d.usedPct)}% full` : null, drive: d };
     }
     const s = sig(id === 'cpu' ? 'cpu' : id === 'memory' ? 'memory' : id === 'gpu' ? 'gpu' : 'network');
     const f = id === 'network' ? formatBitrate : pct;
     let note = s.note;
-    if (id === 'memory' && profile?.totalRamBytes && s.note) note = `${s.note} of ${formatBytes(profile.totalRamBytes, 0)}`;
+    if (id === 'memory' && s.note) {
+      const inUse = s.details.find(([k]) => k === 'In use')?.[1];
+      const usableTotal = inUse?.split(' of ')[1];
+      const totalLabel = usableTotal ?? (profile?.totalRamBytes ? formatBytes(profile.totalRamBytes, 0) : null);
+      if (totalLabel) note = `${s.note} of ${totalLabel}`;
+    }
     if (id === 'network' && s.note) note = `on a ${s.note} line`;
     return { id, name: NAMES[id], value: s.value, note, look: false, history: s.history, spread: spread(s.history, f), signal: s };
   });
@@ -69,6 +76,7 @@ export function Overview() {
   const verdict = useVerdict();
   const { retry } = useConnection();
   const drives = useDrives();
+  const signals = useSignals();
   const slow = useSlow();
   const profile = useProfile();
   const laptop = Boolean(profile?.hasBattery);
@@ -81,11 +89,13 @@ export function Overview() {
   const [all, setAll] = useState(false);
   const [noFine, setNoFine] = useState(false);
   const words = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const models = useHardware().data?.storage.map((d) => d.model) ?? [];
   const rows = useRows(drives, verdict.findings, models);
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<Scene | null>(null);
   const [broken, setBroken] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
   const partOpen = open?.kind === 'part' && open.id !== 'network';
   const layout = measure(w, h, partOpen);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
@@ -97,52 +107,81 @@ export function Overview() {
     if (slow.result) setOpen({ kind: 'slow' });
   }, [slow.result]);
   useEffect(() => {
-    if (open?.kind === 'slow' && !slow.result && !slow.running) setOpen(null);
-  }, [open, slow.result, slow.running]);
+    if (open?.kind === 'slow' && !slow.result) setOpen(null);
+  }, [open, slow.result]);
+
+  const openRef = useRef(open);
+  openRef.current = open;
+  const slowCloseRef = useRef(slow.close);
+  slowCloseRef.current = slow.close;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
-      if (open?.kind === 'slow') slow.close();
+      if (openRef.current?.kind === 'slow') slowCloseRef.current();
       setOpen(null);
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  });
-
-  // ------------------------------------------------------------ the PC
-  useEffect(() => {
-    if (laptop || !canvas.current) return;
-    try {
-      scene.current = new Scene(canvas.current);
-      // the size observer may have fired before the scene was there: take the size now
-      scene.current.resize();
-      scene.current.ready.catch(() => setBroken(true));
-    } catch {
-      setBroken(true);
-    }
-    return () => { scene.current?.destroy(); scene.current = null; };
-  }, [laptop]);
+  }, []);
 
   const reasons = reasonsFor(verdict.findings, slow.result?.state === 'slowed' ? slow.result.findings : null, drives, models);
   const openPart = open?.kind === 'part' && open.id !== 'network' ? open.id : null;
   const lit = hover ?? (hoverRow && hoverRow !== 'network' ? hoverRow : null) ?? null;
-  const look = lightsFor({ signals: useSignals(), drives, findings: verdict.findings, offline, checked: verdict.progress.total ? verdict.progress.done / verdict.progress.total : 1, slow, hover: lit && lit !== openPart ? lit : null, models });
-  useEffect(() => { scene.current?.setLook(look); scene.current?.setFloor(L.wide); });
+  const look = lightsFor({ signals, drives, findings: verdict.findings, offline, checked: verdict.progress.total ? verdict.progress.done / verdict.progress.total : 1, slow, hover: lit && lit !== openPart ? lit : null, models });
+  const lookRef = useRef(look);
+  lookRef.current = look;
+
+  // ------------------------------------------------------------ the PC
+  const viewRef = useRef<View | null>(null);
+  const flight = useRef(0);
+  const [sceneSeq, setSceneSeq] = useState(0);
+  useEffect(() => {
+    if (laptop || broken || !canvas.current) return;
+    let alive = true;
+    viewRef.current = null;
+    try {
+      const sc = new Scene(canvas.current);
+      scene.current = sc;
+      sc.onLost = () => { if (alive) setContextLost(true); };
+      sc.onRestored = () => { if (alive) { setContextLost(false); sc.setLook(lookRef.current); } };
+      // the size observer may have fired before the scene was there: take the size now
+      sc.resize();
+      sc.setLook(lookRef.current);
+      sc.setFloor(layout.wide);
+      setSceneSeq((n) => n + 1);
+      sc.ready.catch(() => { if (alive) setBroken(true); });
+    } catch {
+      setBroken(true);
+    }
+    return () => {
+      alive = false;
+      cancelAnimationFrame(flight.current);
+      scene.current?.destroy();
+      scene.current = null;
+      viewRef.current = null;
+      setContextLost(false);
+    };
+  }, [laptop, broken, layout.wide]);
+
+  useEffect(() => {
+    scene.current?.setLook(look);
+    scene.current?.setFloor(L.wide);
+  }, [look, L.wide, sceneSeq]);
 
   // canvas size
   useLayoutEffect(() => {
     const c = canvas.current;
-    if (!c) return;
-    const ro = new ResizeObserver(() => { setBox({ w: c.clientWidth, h: c.clientHeight }); scene.current?.resize(); });
+    if (laptop || broken || !c) return;
+    const sync = () => { setBox({ w: c.clientWidth, h: c.clientHeight }); scene.current?.resize(); };
+    sync();
+    const ro = new ResizeObserver(sync);
     ro.observe(c);
     return () => ro.disconnect();
-  }, [laptop]);
+  }, [laptop, broken, layout.wide]);
 
   // the camera
-  const viewRef = useRef<View | null>(null);
-  const flight = useRef(0);
   const target = openPart ? partView(L, openPart) : restView(L);
-  const targetKey = `${openPart}|${target.s.toFixed(4)}|${target.tx.toFixed(1)}|${target.ty.toFixed(1)}`;
+  const targetKey = `${sceneSeq}|${openPart}|${target.s.toFixed(4)}|${target.tx.toFixed(1)}|${target.ty.toFixed(1)}`;
   const lastPart = useRef<PartId | null>(null);
   useEffect(() => {
     const sc = scene.current;
@@ -156,7 +195,7 @@ export function Overview() {
     const clear: [number, number, number, number] = L.wide ? [(L.panel + 530) * L.s, L.oy + 90 * L.s, (L.numbers - 40) * L.s, L.oy + 975 * L.s] : [0, 0, 1e5, 1e5];
     const shadeFrom = from && from.s > restView(L).s * 1.01 ? 1 : 0, shadeTo = openPart && L.wide ? 1 : 0;
     const land = () => { viewRef.current = to; sc.setView(to); sc.setShade(clear, shadeTo); placeWires(); if (openPart) { if (reduced()) sc.setNear(openPart, 1); else { sc.setNear(openPart, 0); fadeNear(openPart); } } };
-    if (!from || !focusPart || reduced() || (from.s === to.s && from.tx === to.tx && from.ty === to.ty)) { land(); return; }
+    if (!from || !focusPart || reduced() || (from.s === to.s && from.tx === to.tx && from.ty === to.ty)) { land(); return () => cancelAnimationFrame(flight.current); }
     const t0 = performance.now(), ms = 520;
     const focus = PLACES[focusPart].focus;
     const step = (now: number) => {
@@ -169,6 +208,7 @@ export function Overview() {
       if (t < 1) flight.current = requestAnimationFrame(step); else land();
     };
     flight.current = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(flight.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey]);
   const fadeNear = (id: PartId) => {
@@ -183,12 +223,12 @@ export function Overview() {
 
   // pointing at the PC
   const pick = (e: { clientX: number; clientY: number }) => {
-    const v = viewRef.current, sc = scene.current;
-    if (!v || !sc) return null;
-    const r = canvas.current!.getBoundingClientRect();
+    const v = viewRef.current, sc = scene.current, c = canvas.current;
+    if (!v || !sc || !c || !(v.s > 0)) return null;
+    const r = c.getBoundingClientRect();
     const x = (e.clientX - r.left - v.tx) / v.s, y = (e.clientY - r.top - v.ty) / v.s;
     const n = sc.partAt(x / 1600, y / 1000);
-    return n ? PARTS.find((p) => PART_INDEX[p] === n)! : null;
+    return n ? PARTS.find((p) => PART_INDEX[p] === n) ?? null : null;
   };
 
   // ------------------------------------------------------------ lines from the numbers to the parts
@@ -237,7 +277,11 @@ export function Overview() {
   useEffect(() => {
     if (wasOpen.current && !open) {
       const el = opener.current;
-      if (el?.isConnected && (el.offsetParent || getComputedStyle(el).position === 'fixed')) el.focus({ preventScroll: true });
+      if (el?.isConnected && (el.offsetParent || getComputedStyle(el).position === 'fixed')) {
+        el.focus({ preventScroll: true });
+      } else {
+        headingRef.current?.focus({ preventScroll: true });
+      }
     }
     wasOpen.current = !!open;
   }, [open]);
@@ -252,8 +296,7 @@ export function Overview() {
     const limit = layout.oy + (hasFine ? 780 : 975) * layout.s;
     if (el.getBoundingClientRect().bottom <= limit) return;
     if (hasFine) setNoFine(true); else setFit(Math.min(fit, verdict.findings.length) - 1);
-  });
-  useEffect(() => { if (scene.current) scene.current.onDraw = null; });
+  }, [layout.wide, layout.oy, layout.s, all, fit, noFine, findingsKey, verdict.findings.length, verdict.fine.length, verdict.unknown.length]);
 
   // ------------------------------------------------------------ what each control does
   const openRow = (id: Row) => { setOpen({ kind: 'part', id }); setHover(null); };
@@ -277,7 +320,7 @@ export function Overview() {
   const hidden = verdict.findings.length - listed.length;
   const verdictColumn = (
     <div ref={words} className="words" aria-hidden={panelOver && layout.wide ? true : undefined} inert={panelOver && layout.wide ? true : undefined}>
-      <h1>{verdict.mood === 'look' || verdict.mood === 'clear' || verdict.mood === 'act' ? verdict.title.replace(' is ', ' is\u00a0').replace('Your PC ', 'Your PC\n') : verdict.title}</h1>
+      <h1 ref={headingRef} tabIndex={-1}>{verdict.mood === 'look' || verdict.mood === 'clear' || verdict.mood === 'act' ? verdict.title.replace(' is ', ' is\u00a0').replace('Your PC ', 'Your PC\n') : verdict.title}</h1>
       <p className="lead">{verdict.text}</p>
       {offline && <button className="b go retry" onClick={retry}>Try again</button>}
       {verdict.findings.length > 0 && (
@@ -296,7 +339,7 @@ export function Overview() {
           {hidden > 0 && <li className="more"><button className="b" onClick={() => setAll(true)}>Show {hidden} more</button></li>}
         </ul>
       )}
-      {!offline && <SlowButton />}
+      {!offline && <SlowButton onShowResult={() => setOpen({ kind: 'slow' })} />}
     </div>
   );
   const fine = verdict.fine.length > 0 || verdict.unknown.length > 0 ? (
@@ -312,9 +355,15 @@ export function Overview() {
         if (laptop && r.id === 'driveD' && !r.drive && drives.length) return null;
         const reason = reasons[r.id as PartId];
         const active = (hover ?? hoverRow) === r.id || openPart === r.id || (open?.kind === 'part' && open.id === r.id);
+        const labelParts = [
+          `${r.name.replace(/:$/, '')}: ${r.value}`,
+          r.note,
+          reason,
+          r.look && !reason ? 'Needs a look' : '',
+        ].filter(Boolean);
         return (
           <div role="listitem" key={r.id} className={`part${r.look ? ' look' : ''}${r.id === 'network' ? ' net' : ''}${active ? ' on' : ''}${reason ? ' why' : ''}`} style={{ '--top': ROW_TOPS[i] } as CSSProperties}>
-            <button onClick={() => openRow(r.id)} onPointerEnter={() => setHoverRow(r.id)} onPointerLeave={() => setHoverRow(null)} onFocus={() => setHoverRow(r.id)} onBlur={() => setHoverRow(null)} aria-current={open?.kind === 'part' && open.id === r.id ? 'true' : undefined} aria-label={`${r.name.replace(/:$/, '')}: ${r.value}${r.note ? `, ${r.note}` : ''}`}>
+            <button onClick={() => openRow(r.id)} onPointerEnter={() => setHoverRow(r.id)} onPointerLeave={() => setHoverRow(null)} onFocus={() => setHoverRow(r.id)} onBlur={() => setHoverRow(null)} aria-current={open?.kind === 'part' && open.id === r.id ? 'true' : undefined} aria-label={labelParts.join(', ')}>
               <h3>{r.name}</h3>
               <strong>{r.value}</strong>
               <small>{r.note}</small>
@@ -322,12 +371,14 @@ export function Overview() {
               {laptop && r.drive && <span className="dbar" aria-hidden><i className={r.look ? 'look' : ''} style={{ width: `${r.drive.usedPct}%` }} /></span>}
               {r.history && <Spark values={r.history} color={r.id === 'network' ? '#7f93c9' : '#38e8d2'} />}
             </button>
-            <p className="spread" aria-live="off">{active && r.spread ? r.spread : ''}</p>
+            <p className="spread" aria-live="off" title={active && r.spread ? r.spread : undefined}>{active && r.spread ? r.spread : ''}</p>
           </div>
         );
       })}
     </div>
   );
+
+  const showFallback = broken || contextLost;
 
   if (!layout.wide) {
     return (
@@ -336,7 +387,8 @@ export function Overview() {
           {panel ? <section className="panelbox">{panel}</section> : verdictColumn}
           {!laptop && (
             <div className={openPart ? 'pcbox near' : 'pcbox'}>
-              {broken ? <img src={FALLBACK} alt="" className="fallback" /> : <canvas ref={canvas} className="pc" onPointerMove={(e) => setHover(pick(e))} onPointerLeave={() => setHover(null)} onClick={(e) => { const p = pick(e); if (p) openRow(p); }} style={{ cursor: hover ? 'pointer' : undefined }} aria-hidden />}
+              {!broken && <canvas ref={canvas} className="pc" onPointerMove={(e) => setHover(pick(e))} onPointerLeave={() => setHover(null)} onClick={(e) => { const p = pick(e); if (p) openRow(p); }} style={{ cursor: hover ? 'pointer' : undefined, visibility: contextLost ? 'hidden' : 'visible' }} aria-hidden />}
+              {showFallback && <img src={FALLBACK} alt="" className="fallback" />}
             </div>
           )}
           {numbers}
@@ -347,12 +399,16 @@ export function Overview() {
   }
   const shiftLeft = layout.roomy && partOpen ? layout.left - (layout.ox / s + 72) : 0;
   const shiftRight = layout.numbers - (layout.ox / s + 1352);
+  const roomyOpen = layout.roomy && partOpen;
   return (
-    <div className={`wide${laptop ? ' laptop' : ''}${open ? ' opened' : ''}`} style={stageStyle}>
-      {!laptop && (broken ? <img src={FALLBACK} alt="" className="pc fallback" style={{ left: layout.ox, top: layout.oy, width: 1600 * s, height: 1000 * s }} /> : (
-        <canvas ref={canvas} className="pc" aria-hidden onPointerMove={(e) => setHover(pick(e))} onPointerLeave={() => setHover(null)} onClick={(e) => { const p = pick(e); if (p) openRow(p); }} style={{ cursor: hover ? 'pointer' : undefined }} />
-      ))}
-      {!laptop && !broken && (
+    <div className={`wide${laptop ? ' laptop' : ''}${open ? ' opened' : ''}${roomyOpen ? ' roomy-open' : ''}`} style={stageStyle}>
+      {!laptop && (
+        <>
+          {!broken && <canvas ref={canvas} className="pc" aria-hidden onPointerMove={(e) => setHover(pick(e))} onPointerLeave={() => setHover(null)} onClick={(e) => { const p = pick(e); if (p) openRow(p); }} style={{ cursor: hover ? 'pointer' : undefined, visibility: contextLost ? 'hidden' : 'visible' }} />}
+          {showFallback && <img src={FALLBACK} alt="" className="pc fallback" style={{ left: layout.ox, top: layout.oy, width: 1600 * s, height: 1000 * s }} />}
+        </>
+      )}
+      {!laptop && !showFallback && (
         <svg ref={wires} className="wires" aria-hidden>
           {PARTS.map((id) => (
             <g key={id} data-part={id} className={`${look.parts[id].tint === ORANGE ? 'look' : ''}${(hover ?? hoverRow) === id || openPart === id ? ' on' : ''}`}>
@@ -366,7 +422,7 @@ export function Overview() {
       </div>
       {!laptop && <div className={`col fineCol${panelOver || all || noFine ? ' gone' : ''}`} style={{ left: `${(layout.ox / s + 72) / 10}rem`, transform: `translateX(${shiftLeft * s}px)` }}>{fine}</div>}
       {panel && <section className="col panelbox" style={{ left: `${layout.panel / 10}rem` }} key={open?.kind === 'part' ? 'part' : open?.kind}>{panel}</section>}
-      {!laptop && !broken && (
+      {!laptop && !showFallback && (
         <div ref={pins} className="pins">
           {PARTS.map((id) => (
             <button key={id} data-part={id} className="pin" aria-label={`${rows[ROWS.indexOf(id)].name.replace(/:$/, '')} in the PC`} onClick={() => openRow(id)} onPointerEnter={() => setHover(id)} onPointerLeave={() => setHover(null)} onFocus={() => setHover(id)} onBlur={() => setHover(null)} />
@@ -379,7 +435,7 @@ export function Overview() {
 }
 
 /** "Why is my PC slow?", and its countdown while it runs. */
-function SlowButton() {
+function SlowButton({ onShowResult }: { onShowResult(): void }) {
   const slow = useSlow();
   if (slow.running && !slow.result) {
     return (
@@ -390,10 +446,21 @@ function SlowButton() {
       </div>
     );
   }
+  if (slow.result) {
+    return (
+      <div className="ask">
+        <button className="slow" onClick={onShowResult}><Gauge size={23} strokeWidth={2} aria-hidden />See what we found</button>
+        <p>Your last slow check<br />answer is ready.</p>
+      </div>
+    );
+  }
   return (
-    <div className="ask">
-      <button className="slow" onClick={slow.start} disabled={Boolean(slow.result)}><Gauge size={23} strokeWidth={2} aria-hidden />Why is my PC slow?</button>
-      <p>Watches your PC for<br />30 seconds and tells you.</p>
+    <div className="askWrap">
+      <div className="ask">
+        <button className="slow" onClick={slow.start}><Gauge size={23} strokeWidth={2} aria-hidden />Why is my PC slow?</button>
+        <p>Watches your PC for<br />30 seconds and tells you.</p>
+      </div>
+      {slow.error && <p className="said err" role="alert">{slow.error}</p>}
     </div>
   );
 }

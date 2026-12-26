@@ -5,12 +5,28 @@ import { ORANGE, PARTS, PART_INDEX, led, type Look, type PartId, type PartLight 
 const WHITE: [number, number, number] = [1, 1, 1];
 const BLUE = led(1.6);
 
+function mentionsDrive(text: string, drive: string): boolean {
+  const letter = drive.replace(/:$/, '').replace(/[^A-Za-z]/g, '');
+  if (!letter) return false;
+  return new RegExp(`(?:^|[\\s(])${letter}:(?=$|[\\s),.])`, 'i').test(text);
+}
+function hasExplicitDrive(text: string): boolean {
+  return /(?:^|[\s(])[A-Za-z]:(?=$|[\s),.])/.test(text);
+}
+
 /** Which part a finding of the Overview belongs to, if any. */
 export function partOfFinding(f: PcFinding, drives: Drive[], models: string[] = []): PartId | null {
   // a failing drive is named by its model; the first two disks are C: and D: in the picture
   if (/^drive:\d+$/.test(f.id)) {
-    const i = models.findIndex((m) => m && f.detail.includes(m));
-    return i === 0 ? 'driveC' : i === 1 ? 'driveD' : null;
+    const matches = models
+      .map((m, i) => ({ m: m.trim(), i }))
+      .filter(({ m }) => m.length > 0 && f.detail.includes(m))
+      .sort((a, b) => b.m.length - a.m.length);
+    if (!matches.length) return null;
+    // Duplicate models cannot be unambiguously assigned to C: vs D:
+    const best = matches[0];
+    if (matches.some((x) => x.i !== best.i && x.m === best.m)) return null;
+    return best.i === 0 ? 'driveC' : best.i === 1 ? 'driveD' : null;
   }
   const drive = /^space:(.+)$/.exec(f.id)?.[1];
   if (!drive) return null;
@@ -37,9 +53,12 @@ function partOfSlow(f: SlowCheckFinding, drives: Drive[]): PartId | null {
   if (f.area === 'memory') return 'memory';
   if (f.area === 'graphics') return 'gpu';
   if (f.area === 'drives' || f.area === 'space' || f.area === 'health') {
+    const text = `${f.title} ${f.detail}`;
     const map = driveParts(drives);
-    const named = Object.keys(map).find((d) => `${f.title} ${f.detail}`.includes(d));
-    return named ? map[named] : 'driveC';
+    const named = Object.keys(map).find((d) => mentionsDrive(text, d));
+    if (named) return map[named];
+    // If an explicit drive letter was named (e.g. E:) that isn't C: or D:, don't wrongly blame C:
+    return hasExplicitDrive(text) ? null : 'driveC';
   }
   return null;
 }
@@ -58,7 +77,14 @@ export function reasonsFor(findings: PcFinding[], slow: SlowCheckFinding[] | nul
     if (!p || out[p] || f.area === 'space') continue;
     const busy = /busy (\d+%) of the time/.exec(f.detail)?.[1];
     const app = /^(.+?) is (?:using most of|keeping)/.exec(f.title)?.[1];
-    out[p] = f.area === 'health' ? 'May be failing' : busy ? `Busy ${busy} of the time` : app ? `Mostly ${app}` : f.area === 'memory' ? 'Almost full' : 'At its limit';
+    out[p] = f.area === 'health' ? 'May be failing'
+      : busy ? `Busy ${busy} of the time`
+      : app ? `Mostly ${app}`
+      : f.area === 'apps' ? (/not responding|stopped responding/i.test(f.title) ? 'Not responding' : 'Slowing your PC')
+      : /running slower/i.test(f.title) ? 'Running slow'
+      : /device or its driver/i.test(f.title) ? 'Driver overhead'
+      : f.area === 'memory' ? 'Almost full'
+      : 'At its limit';
   }
   return out;
 }
@@ -89,10 +115,10 @@ export function lightsFor({ signals, drives, findings, offline, checked, slow, h
   };
   // While the checks run, the parts come on one after another as answers come in
   const order: PartId[] = ['cpu', 'memory', 'gpu', 'driveC', 'driveD'];
-  const blamed = slow.result && slow.result.state === 'slowed' ? partsOfSlow(slow.result.findings, drives) : null;
+  const blamed = !offline && slow.result && slow.result.state === 'slowed' ? partsOfSlow(slow.result.findings, drives) : null;
   const parts = Object.fromEntries(PARTS.map((id) => {
     const v = values[id];
-    const known = v !== null && !offline && checked >= (order.indexOf(id) + 1) / (order.length + 1);
+    const known = typeof v === 'number' && Number.isFinite(v) && !offline && checked >= (order.indexOf(id) + 1) / (order.length + 1);
     const resting = blamed ? (blamed.includes(id) ? 1 : .12) : 1;
     const orange = look.has(id) || Boolean(blamed?.includes(id));
     const light: PartLight = {
@@ -103,13 +129,13 @@ export function lightsFor({ signals, drives, findings, offline, checked, slow, h
     };
     return [id, light];
   })) as Record<PartId, PartLight>;
-  const running = slow.running && !slow.result;
+  const running = !offline && slow.running && !slow.result;
   return {
     room: running ? .45 : 1,
     fans: offline ? 0 : blamed ? .15 : 1,
     parts,
-    hover: hover ? [PART_INDEX[hover]] : blamed ? blamed.map((p) => PART_INDEX[p]) : [],
-    dim: hover ? 1 : blamed ? .85 : 0,
+    hover: offline ? [] : hover ? [PART_INDEX[hover]] : blamed ? blamed.map((p) => PART_INDEX[p]) : [],
+    dim: offline ? 0 : hover ? 1 : blamed ? .85 : 0,
     reveal: running ? .1 + slow.progress * .75 : -1,
     low: running ? .1 : 1,
     unlit: offline ? 0 : 1,

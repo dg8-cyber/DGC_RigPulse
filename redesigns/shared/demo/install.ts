@@ -12,6 +12,15 @@ import { type DemoPc, createPc } from './pc';
 const API = /^(?:https?:\/\/[^/]+|file:\/\/(?:\/[a-z]:)?)?(\/api\/.*)$/i;
 const READ_ONLY = 'This preview only reads. Nothing on your PC was changed.';
 
+function isAllowedLiveWrite(rawUrl: string): boolean {
+  try {
+    const pathname = new URL(rawUrl, 'http://local').pathname;
+    return pathname === '/api/session' || pathname === '/api/session/exchange';
+  } catch {
+    return false;
+  }
+}
+
 export const demoPc: DemoPc | null = isLive ? null : createPc(scenario);
 
 const realFetch = window.fetch.bind(window);
@@ -28,7 +37,7 @@ window.fetch = async (input, init) => {
 
   if (!demoPc) {
     const isRead = method === 'GET' || method === 'HEAD';
-    return isRead || /^\/api\/session(?:[/?]|$)/.test(path) ? realFetch(input, init) : reply(403, { ok: false, error: READ_ONLY });
+    return isRead || isAllowedLiveWrite(path) ? realFetch(input, init) : reply(403, { ok: false, error: READ_ONLY });
   }
   if (demoPc.isOffline) {
     await new Promise((resolve) => setTimeout(resolve, 80));

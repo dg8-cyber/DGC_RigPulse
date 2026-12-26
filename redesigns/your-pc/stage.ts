@@ -92,6 +92,7 @@ export function partView(l: Layout, id: PartId): View {
 
 /** A view between two, keeping `focus` on a straight path while the scale changes evenly. */
 export function between(a: View, b: View, focus: [number, number], t: number): View {
+  if (!(a.s > 0) || !(b.s > 0)) return b;
   const s = Math.exp(Math.log(a.s) + (Math.log(b.s) - Math.log(a.s)) * t);
   const p0 = [a.s * focus[0] + a.tx, a.s * focus[1] + a.ty], p1 = [b.s * focus[0] + b.tx, b.s * focus[1] + b.ty];
   const px = p0[0] + (p1[0] - p0[0]) * t, py = p0[1] + (p1[1] - p0[1]) * t;

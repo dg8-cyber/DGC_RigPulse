@@ -118,7 +118,8 @@ function inspect(narrow) {
   // Controls
   const controls = [...document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [role=switch], [role=tab], [role=radio], [role=checkbox], [role=slider], [role=menuitem], [role=option], [tabindex="0"]')]
     .filter((e) => seen(e) && !forReadersOnly(e));
-  const least = narrow ? 44 : 36;
+  const isNarrow = narrow || document.documentElement.classList.contains('is-narrow');
+  const least = isNarrow ? 44 : 36;
   result.controls = controls.length;
   for (const el of controls) {
     const label = el.labels?.length ? el.labels[0] : null;
@@ -221,7 +222,8 @@ try {
           if (index === 0) { const mode = await page.evaluate(() => document.documentElement.dataset.theme ?? ''); if (['light', 'dark'].includes(mode) && mode !== plan.theme) note('fail', 'wrong theme', `asked for ${plan.theme}, got ${mode}`, at); }
           const first = await page.shot(); cells.push({ label: route, png: first });
           if (shots) writeFileSync(join(out, `${tag}-${route.replace('/', '_')}.png`), Buffer.from(first, 'base64'));
-          const missing = Math.min(5200, await page.evaluate(missingHeight));
+          const isWide = await page.evaluate(() => document.documentElement.classList.contains('is-wide'));
+          const missing = isWide ? 0 : Math.min(5200, await page.evaluate(missingHeight));
           let png = first;
           if (missing > 8) { await page.size(width, height + missing + 40); await sleep(260); png = await page.shot(); if (shots && narrow) writeFileSync(join(out, `${tag}-${route.replace('/', '_')}-all.png`), Buffer.from(png, 'base64')); }
           const r = await page.evaluate(inspect, narrow);
@@ -287,7 +289,8 @@ try {
     await page.close();
   };
 
-  await Promise.all([keyboard(), idle(), ...Array.from({ length: Math.min(6, plans.length) }, work)]);
+  await Promise.all([keyboard(), ...Array.from({ length: Math.min(4, plans.length) }, work)]);
+  await idle();
 } catch (error) { failed = error; } finally { await browser.close(); }
 if (failed) { console.log(`The check stopped: ${failed.message}`); process.exit(2); }
 

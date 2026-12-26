@@ -46,7 +46,7 @@ vec2 map(vec3 p) {
   float back = box(c - vec3(0, 0, -1.08), vec3(2.2, 2.15, .42), .05); vec3 s = c - vec3(2.2, 0, -1.08); if (abs(s.y) < 1.6) { float k = mod(s.y + .06, .12) - .06; back = max(back, -box(vec3(s.x, k, s.z), vec3(.05, .03, .27), .02)); } d = U(d, vec2(back, FRAME));
   d = U(d, vec2(box(c - vec3(-2.14, 0, .4), vec3(.06, 2.15, 1.08), .03), FRAME)); d = U(d, vec2(box(c - vec3(-2.12, 0, 1.42), vec3(.08, 2.15, .08), .03), FRAME));
   vec3 f = vec3(abs(p.x) - 1.75, p.y - .13, abs(p.z) - 1.15); d = U(d, vec2(box(f, vec3(.26, .13, .16), .06), DARK));
-  if (box(c, vec3(2.15, 2.1, 1.45), 0.) > .06) return d;
+  float inner = box(c, vec3(2.15, 2.1, 1.45), 0.); if (inner > .06) return U(d, vec2(inner, WHITE));
   // side fans, back fan, floor fans, radiator
   float k = clamp(round((p.y - 2.52) / 1.27), -1., 1.); d = U(d, fan(vec3(p.x - 1.42, p.y - 2.52 - 1.27 * k, p.z + .47), .56, gTime * .22 + k * 1.3));
   vec3 q = vec3(p.z - .42, p.y - 3.72, -(p.x + 1.9)); d = U(d, fan(q, .5, gTime * .22 + 2.));

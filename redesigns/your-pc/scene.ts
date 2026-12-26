@@ -51,6 +51,19 @@ export const ORANGE = lin(0xff7a10);
 
 const VERT = '#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}';
 const LUM = 'const vec3 LUM = vec3(.2126, .7152, .0722);';
+// One-time edge-preserving blur baked into the room layer (uL0) on load so composeSet stays cheap.
+const ROOM_BLUR = `#version 300 es
+precision highp float;
+uniform sampler2D uSrc; uniform vec2 uSize; uniform float uScale;
+out vec4 o; ${LUM}
+vec3 readL(vec2 uv) { vec3 v = texture(uSrc, clamp(uv, vec2(0), vec2(1))).rgb; v *= v; return v * v * uScale; }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uSize;
+  vec3 c = readL(uv); float l = dot(c, LUM), s = 1.; vec3 sum = c;
+  for (int i = 0; i < 16; i++) { float a = float(i) * 2.39996, r = 3. + float(i) * 1.1; vec3 n = readL(uv + vec2(cos(a), sin(a)) * r / uSize); float d = (dot(n, LUM) - l) / (l * .12 + .0004); float w = exp(-d * d); sum += n * w; s += w; }
+  vec3 avg = sum / s;
+  o = vec4(pow(clamp(avg / uScale, 0., 1.), vec3(.25)), 1);
+}`;
 const COMPOSE = `#version 300 es
 precision highp float;
 uniform sampler2D uL0, uL1, uL2, uL3, uL4, uL5, uL6, uL7, uId;
@@ -58,18 +71,11 @@ uniform vec4 uRect[8]; uniform float uW[8], uSpill[8], uValue[8]; uniform vec4 u
 uniform float uFocus[8]; uniform float uDim, uReveal, uLow, uScale; uniform vec2 uSize;
 out vec4 o; ${LUM}
 vec3 layer(sampler2D s, int g, vec2 uv) { vec4 r = uRect[g]; if (r.z <= 0.) return vec3(0); vec2 q = (uv - r.xy) / r.zw; if (any(lessThan(q, vec2(0))) || any(greaterThan(q, vec2(1)))) return vec3(0); vec3 v = texture(s, q).rgb; v *= v; return v * v * uScale; }
-// The backdrop is a smooth gradient: average the room's light with neighbours that are about as bright,
-// which takes out the blocks of the compressed picture and keeps the edges of the case
-vec3 roomAt(vec2 uv) {
-  vec3 c = layer(uL0, 0, uv); float l = dot(c, LUM), s = 1.; vec3 sum = c;
-  for (int i = 0; i < 16; i++) { float a = float(i) * 2.39996, r = 3. + float(i) * 1.1; vec3 n = layer(uL0, 0, uv + vec2(cos(a), sin(a)) * r / uSize); float d = (dot(n, LUM) - l) / (l * .12 + .0004); float w = exp(-d * d); sum += n * w; s += w; }
-  return sum / s;
-}
 vec3 paint(vec3 c, vec4 t) { return mix(c, dot(c, LUM) * t.rgb / max(dot(t.rgb, LUM), 1e-3), t.a); }
 void main() {
   vec2 uv = vec2(gl_FragCoord.x / uSize.x, 1. - gl_FragCoord.y / uSize.y);
   vec4 id = texture(uId, uv); float r = floor(id.r * 255. + .5); float part = floor(r / 32.), cov = mod(r, 32.) / 31., bar = id.g, along = id.b; int pg = int(part) + 1;
-  vec3 room = roomAt(uv) * uW[0], light = layer(uL1, 1, uv) * uW[1];
+  vec3 room = layer(uL0, 0, uv) * uW[0], light = layer(uL1, 1, uv) * uW[1];
 #define PART(S, G) { float b = pg == G ? bar : 0.; float lit = clamp((uValue[G] - along) * 300. + .5, 0., 1.); light += paint(layer(S, G, uv), uTint[G]) * uW[G] * mix(uSpill[G], lit, b); }
   PART(uL2, 2) PART(uL3, 3) PART(uL4, 4) PART(uL5, 5) PART(uL6, 6)
   { float b = 0., lit = 0.; vec4 t = vec4(1, 1, 1, 0); if (pg >= 2 && pg <= 6) { b = bar; lit = clamp((uValue[pg] - along) * 300. + .5, 0., 1.); t = uTint[pg]; } light += paint(layer(uL7, 7, uv), t) * uW[7] * mix(1., 1. - lit, b); }
@@ -119,6 +125,19 @@ interface LayerSet {
   used?: Look;
 }
 
+export function sameLook(a: Look, b: Look): boolean {
+  if (a === b) return true;
+  if (a.room !== b.room || a.fans !== b.fans || a.dim !== b.dim || a.reveal !== b.reveal || a.low !== b.low || a.unlit !== b.unlit) return false;
+  if (a.hover.length !== b.hover.length) return false;
+  for (let i = 0; i < a.hover.length; i++) if (a.hover[i] !== b.hover[i]) return false;
+  for (const id of PARTS) {
+    const p = a.parts[id], q = b.parts[id];
+    if (p.on !== q.on || p.value !== q.value || p.recolor !== q.recolor) return false;
+    if (p.tint[0] !== q.tint[0] || p.tint[1] !== q.tint[1] || p.tint[2] !== q.tint[2]) return false;
+  }
+  return true;
+}
+
 function loadImage(url: string): Promise<HTMLImageElement> {
   const img = new Image();
   img.decoding = 'async';
@@ -128,8 +147,12 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 
 export class Scene {
   private gl: WebGL2RenderingContext;
-  private compose: WebGLProgram;
-  private present: WebGLProgram;
+  private compose!: WebGLProgram;
+  private present!: WebGLProgram;
+  private roomBlur!: WebGLProgram;
+  private composeU = new Map<string, WebGLUniformLocation | null>();
+  private presentU = new Map<string, WebGLUniformLocation | null>();
+  private roomBlurU = new Map<string, WebGLUniformLocation | null>();
   private sets = new Map<string, LayerSet>();
   private loading = new Map<string, Promise<LayerSet | null>>();
   private look: Look | null = null;
@@ -139,35 +162,89 @@ export class Scene {
   private view: View = { s: 1, tx: 0, ty: 0 };
   private near: { name: string; mix: number } | null = null;
   private frame = 0;
+  private destroyed = false;
   private picks: { data: Uint8ClampedArray; w: number; h: number } | null = null;
+  private readonly handleLost: (e: Event) => void;
+  private readonly handleRestored: () => void;
   readonly ready: Promise<void>;
   onDraw: (() => void) | null = null;
+  onLost: (() => void) | null = null;
+  onRestored: (() => void) | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: 'high-performance' });
     if (!gl || !gl.getExtension('EXT_color_buffer_float')) throw new Error('This browser cannot draw the PC.');
     this.gl = gl;
+    this.initPrograms();
+    this.handleLost = (e: Event) => {
+      e.preventDefault();
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      this.sets.clear();
+      this.loading.clear();
+      this.onLost?.();
+    };
+    this.handleRestored = () => {
+      if (this.destroyed || this.gl.isContextLost()) return;
+      if (!this.gl.getExtension('EXT_color_buffer_float')) return;
+      try {
+        this.sets.clear();
+        this.loading.clear();
+        this.initPrograms();
+        this.resize();
+        void this.load('base').then((set) => {
+          if (!set || this.destroyed) return;
+          if (this.near) void this.load(this.near.name);
+          this.onRestored?.();
+          this.schedule();
+        });
+      } catch {
+        this.onLost?.();
+      }
+    };
+    canvas.addEventListener('webglcontextlost', this.handleLost);
+    canvas.addEventListener('webglcontextrestored', this.handleRestored);
+    this.ready = this.load('base').then((set) => {
+      if (!set && !this.destroyed) throw new Error('The picture of the PC is missing.');
+    });
+  }
+
+  private initPrograms(): void {
     this.compose = this.program(COMPOSE);
     this.present = this.program(PRESENT);
-    canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
-    this.ready = this.load('base').then((set) => {
-      if (!set) throw new Error('The picture of the PC is missing.');
-    });
+    this.roomBlur = this.program(ROOM_BLUR);
+    this.composeU.clear();
+    this.presentU.clear();
+    this.roomBlurU.clear();
+  }
+
+  private uniform(p: WebGLProgram, cache: Map<string, WebGLUniformLocation | null>, name: string): WebGLUniformLocation | null {
+    if (!cache.has(name)) cache.set(name, this.gl.getUniformLocation(p, name));
+    return cache.get(name) ?? null;
   }
 
   private program(fs: string): WebGLProgram {
     const { gl } = this;
     const p = gl.createProgram()!;
-    for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, fs]] as const) {
-      const s = gl.createShader(type)!;
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'shader');
-      gl.attachShader(p, s);
+    const shaders: WebGLShader[] = [];
+    try {
+      for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, fs]] as const) {
+        const s = gl.createShader(type)!;
+        shaders.push(s);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'shader');
+        gl.attachShader(p, s);
+      }
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
+      return p;
+    } catch (err) {
+      gl.deleteProgram(p);
+      throw err;
+    } finally {
+      for (const s of shaders) gl.deleteShader(s);
     }
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
-    return p;
   }
 
   private texture(img: TexImageSource, nearest = false): WebGLTexture {
@@ -185,28 +262,64 @@ export class Scene {
     return t;
   }
 
+  /** Pre-filters the invariant room layer once on load, deleting the raw texture so VRAM stays flat. */
+  private filterRoom(raw: WebGLTexture, w: number, h: number, scale: number): WebGLTexture {
+    const { gl } = this;
+    const out = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, out);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out, 0);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(this.roomBlur);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, raw);
+    gl.uniform1i(this.uniform(this.roomBlur, this.roomBlurU, 'uSrc'), 0);
+    gl.uniform2f(this.uniform(this.roomBlur, this.roomBlurU, 'uSize'), w, h);
+    gl.uniform1f(this.uniform(this.roomBlur, this.roomBlurU, 'uScale'), scale);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb);
+    gl.deleteTexture(raw);
+    return out;
+  }
+
   /** Loads a set of layers: 'base' or the close-up of a part. */
   load(name: string): Promise<LayerSet | null> {
+    if (this.destroyed || this.gl.isContextLost()) return Promise.resolve(null);
     const known = this.loading.get(name);
     if (known) return known;
     const m = manifestOf(name);
     const job = (async () => {
       if (!m) return null;
       const [idImg, ...imgs] = await Promise.all([loadImage(urlOf(m.id)), ...m.layers.map((l) => (l.file ? loadImage(urlOf(l.file)) : Promise.resolve(null)))]);
+      if (this.destroyed || this.gl.isContextLost()) return null;
       const { gl } = this;
       const rects = new Float32Array(32);
       m.layers.forEach((l, i) => { if (l.file) rects.set([l.x! / m.width, l.y! / m.height, l.w! / m.width, l.h! / m.height], i * 4); });
-      const layers = imgs.map((img) => (img ? this.texture(img) : null));
+      const layers = imgs.map((img, i) => {
+        if (!img) return null;
+        const tex = this.texture(img);
+        if (i === 0 && m.layers[0]?.w && m.layers[0]?.h) return this.filterRoom(tex, m.layers[0].w, m.layers[0].h, m.scale);
+        return tex;
+      });
       const id = this.texture(idImg, true);
       if (name === 'base') {
         // for pointing: which part is where
         const c = document.createElement('canvas');
         const w = Math.round(m.width / 2), h = Math.round(m.height / 2);
         c.width = w; c.height = h;
-        const g = c.getContext('2d', { willReadFrequently: true })!;
-        g.imageSmoothingEnabled = false;
-        g.drawImage(idImg, 0, 0, w, h);
-        this.picks = { data: g.getImageData(0, 0, w, h).data, w, h };
+        const g = c.getContext('2d', { willReadFrequently: true });
+        if (g) {
+          g.imageSmoothingEnabled = false;
+          g.drawImage(idImg, 0, 0, w, h);
+          this.picks = { data: g.getImageData(0, 0, w, h).data, w, h };
+        }
       }
       const levels = Math.floor(Math.log2(Math.max(m.width, m.height))) + 1;
       const comp = gl.createTexture()!;
@@ -220,13 +333,23 @@ export class Scene {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, comp, 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (this.destroyed || gl.isContextLost()) {
+        layers.forEach((t) => t && gl.deleteTexture(t));
+        gl.deleteTexture(id);
+        gl.deleteTexture(comp);
+        gl.deleteFramebuffer(fb);
+        return null;
+      }
       const [cx, cy] = m.center;
       const rect: LayerSet['rect'] = name === 'base' ? [0, 0, 1, 1] : [cx / 1.6 + .5 - .5 / m.k, .5 - cy - .5 / m.k, 1 / m.k, 1 / m.k];
       const set: LayerSet = { m, layers, rects, id, comp, fb, rect, dirty: true };
       this.sets.set(name, set);
       this.schedule();
       return set;
-    })().catch(() => null);
+    })().catch(() => {
+      if (this.loading.get(name) === job) this.loading.delete(name);
+      return null;
+    });
     this.loading.set(name, job);
     return job;
   }
@@ -234,13 +357,14 @@ export class Scene {
   /** Which part is at a point of the base picture (0 to 1, y down), as PART_INDEX, or 0. */
   partAt(x: number, y: number): number {
     const p = this.picks;
-    if (!p || x < 0 || y < 0 || x >= 1 || y >= 1) return 0;
+    if (!p || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= 1 || y >= 1) return 0;
     const r = p.data[(Math.floor(y * p.h) * p.w + Math.floor(x * p.w)) * 4];
     return Math.floor(r / 32);
   }
 
   /** The light moves to this over about a fifth of a second (at once with reduced motion). */
   setLook(look: Look): void {
+    if (this.target && sameLook(this.target, look)) return;
     this.target = look;
     if (!this.look || matchMedia('(prefers-reduced-motion: reduce)').matches) this.look = look;
     this.schedule();
@@ -250,9 +374,9 @@ export class Scene {
   private stepLook(now: number): boolean {
     const target = this.target, from = this.look;
     if (!target) return false;
-    const dt = Math.min(.1, (now - (this.lastStep || now)) / 1000);
+    if (!from || sameLook(from, target)) { this.look = target; this.lastStep = 0; return false; }
+    const dt = this.lastStep ? Math.min(.1, Math.max(0, (now - this.lastStep) / 1000)) : 1 / 60;
     this.lastStep = now;
-    if (!from || from === target) { this.look = target; return false; }
     const k = 1 - Math.exp(-dt / .07);
     let moving = false;
     const go = (a: number, b: number) => { if (Math.abs(b - a) < .012) return b; moving = true; return a + (b - a) * k; };
@@ -311,7 +435,7 @@ export class Scene {
   }
 
   private schedule(): void {
-    if (this.frame) return;
+    if (this.frame || this.destroyed) return;
     this.frame = requestAnimationFrame((now) => {
       this.frame = 0;
       this.draw(now);
@@ -324,7 +448,7 @@ export class Scene {
     gl.useProgram(p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, set.fb);
     gl.viewport(0, 0, set.m.width, set.m.height);
-    const u = (n: string) => gl.getUniformLocation(p, n);
+    const u = (n: string) => this.uniform(p, this.composeU, n);
     set.layers.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(u(`uL${i}`), i); });
     gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, set.id); gl.uniform1i(u('uId'), 8);
     const rects = new Float32Array(set.rects);
@@ -365,20 +489,29 @@ export class Scene {
   }
 
   private draw(now = performance.now()): void {
+    if (this.destroyed) return;
     const moving = this.stepLook(now);
     const { gl, look } = this;
     const base = this.sets.get('base');
     if (!base || !look || gl.isContextLost()) return;
+    if (this.canvas.clientWidth <= 0 || this.canvas.clientHeight <= 0) return;
+    const targetDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const needW = Math.round(this.canvas.clientWidth * targetDpr), needH = Math.round(this.canvas.clientHeight * targetDpr);
+    if (needW > 0 && needH > 0 && (this.canvas.width !== needW || this.canvas.height !== needH)) {
+      this.canvas.width = needW;
+      this.canvas.height = needH;
+    }
     if (moving) this.schedule(); else this.lastStep = 0;
     const near = this.near && this.sets.get(this.near.name);
-    for (const set of [base, near]) if (set && (set.dirty || set.used !== look)) { this.composeSet(set, look); set.used = look; }
+    for (const set of [base, near]) if (set && (set.dirty || !set.used || !sameLook(set.used, look))) { this.composeSet(set, look); set.used = look; }
     const p = this.present;
     gl.useProgram(p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    const u = (n: string) => gl.getUniformLocation(p, n);
+    const u = (n: string) => this.uniform(p, this.presentU, n);
     const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     const { s, tx, ty } = this.view;
+    if (!(s > 0)) return;
     // picture units of a device pixel
     gl.uniform4f(u('uMap'), 1 / (dpr * s * 1600), 1 / (dpr * s * 1000), -tx / (s * 1600), -ty / (s * 1000));
     gl.uniform2f(u('uCanvas'), this.canvas.width, this.canvas.height);
@@ -403,7 +536,33 @@ export class Scene {
   }
 
   destroy(): void {
+    this.destroyed = true;
     cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.canvas.removeEventListener('webglcontextlost', this.handleLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.handleRestored);
+    const { gl } = this;
+    if (!gl.isContextLost()) {
+      for (const set of this.sets.values()) {
+        for (const t of set.layers) if (t) gl.deleteTexture(t);
+        gl.deleteTexture(set.id);
+        gl.deleteTexture(set.comp);
+        gl.deleteFramebuffer(set.fb);
+      }
+      gl.deleteProgram(this.compose);
+      gl.deleteProgram(this.present);
+      gl.deleteProgram(this.roomBlur);
+    }
+    this.sets.clear();
+    this.loading.clear();
+    this.composeU.clear();
+    this.presentU.clear();
+    this.roomBlurU.clear();
+    this.picks = null;
     this.look = null;
+    this.target = null;
+    this.onDraw = null;
+    this.onLost = null;
+    this.onRestored = null;
   }
 }
