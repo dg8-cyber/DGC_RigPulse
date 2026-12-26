@@ -64,7 +64,8 @@ const LAPTOP = 1456;
 function frameOf(vw: number, vh: number, laptop: boolean): Frame {
   const s = Math.min(vw / 1600, vh / 1000);
   if (s < .85) return { narrow: true, shot: 'hw', u: 1, ox: 0, oy: 0, W: vw, H: vh, artX: 0, edge: 0, panelX: 0, panelY: 0, listY: 0 };
-  if (vw / vh > 2) {
+  // only a truly wide window gets the ultrawide picture: just past 2:1 the normal one lines the words up with the Overview
+  if (vw / vh > 2.4) {
     // the ultrawide picture: 1290 units high, as wide as the window
     // a laptop has no PC to show: the list and a wide panel stand side by side, as one group in the middle
     const u = vh / 1290, W = vw / u, edge = laptop ? (W - LAPTOP) / 2 : Math.max(72, (W - 2600) / 2);
@@ -160,7 +161,7 @@ function memoryPanel(hw: HardwareInventory, sig: Signal | undefined): PanelData 
         {mods.map((m, i) => (
           <li key={i}>
             <MemoryStick className="ci" aria-hidden />
-            <div><h3>{[m.slot, m.bank && sentence(m.bank)].filter(Boolean).join(' · ') || `Stick ${i + 1}`}</h3><p>{[m.manufacturer, m.partNumber].filter(Boolean).join(' ') || m.formFactorLabel}</p></div>
+            <div><h3>{[m.slot, m.bank && sentence(m.bank)].filter(Boolean).join(' · ') || `Stick ${i + 1}`}</h3><p>{m.manufacturer || m.partNumber ? <>{m.manufacturer}{m.partNumber && <span className="pn" title={m.partNumber}>{m.partNumber}</span>}</> : m.formFactorLabel}</p></div>
             <em>{formatBytes(m.capacityBytes, 0)}<small>{m.speedMhz ? `${m.speedMhz} MHz` : m.formFactorLabel}</small></em>
           </li>
         ))}
@@ -313,6 +314,15 @@ export function Hardware() {
   const open = rows.find((r) => r.id === chosen) ?? null;
   const index = open ? rows.indexOf(open) : -1;
   const canvas = useRef<HTMLCanvasElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  // A warning is never cut: where it does not fit after the model, it goes on a line of its own
+  useLayoutEffect(() => {
+    for (const li of listRef.current?.querySelectorAll<HTMLLIElement>('li.why') ?? []) {
+      li.classList.remove('two');
+      const md = li.querySelector<HTMLElement>('.md');
+      if (md && md.scrollWidth > md.clientWidth + 1) li.classList.add('two');
+    }
+  });
   const scene = useRef<HardwareScene | null>(null);
   const [broken, setBroken] = useState(false);
   // a new canvas each time the graphics card drops the old one's picture
@@ -453,14 +463,14 @@ export function Hardware() {
   );
 
   const list = rows.length > 0 && (
-    <ul className="index" aria-label="Parts" style={F.narrow ? undefined : { left: px(F.edge), top: py(F.listY) }}>
+    <ul ref={listRef} className="index" aria-label="Parts" style={F.narrow ? undefined : { left: px(F.edge), top: py(F.listY) }}>
       {rows.map((r) => {
         const Icon = ICONS[r.kind];
         return (
-          <li key={r.id} className={`${r.look ? 'look' : ''}${open?.id === r.id ? ' on' : ''}${hover === r.id ? ' hot' : ''}`}>
+          <li key={r.id} className={`${r.look ? 'look' : ''}${r.reason ? ' why' : ''}${open?.id === r.id ? ' on' : ''}${hover === r.id ? ' hot' : ''}`}>
             <button onClick={() => choose(r.id)} onPointerEnter={() => setHover(r.id)} onPointerLeave={() => setHover(null)} onFocus={() => setHover(r.id)} onBlur={() => setHover(null)} aria-current={open?.id === r.id ? 'true' : undefined} aria-expanded={open?.id === r.id} aria-controls="hw-panel">
               <Icon className="ki" aria-hidden />
-              <span className="nm"><b>{r.name}</b><span title={`${r.model}${r.reason ? `, ${r.reason}` : ''}`}>{r.model}{r.reason ? `, ${r.reason}` : ''}</span></span>
+              <span className="nm"><b>{r.name}</b><span className="md" title={r.model}>{r.model}</span>{r.reason && <span className="rs"><i>, </i>{r.reason}</span>}</span>
               {r.look ? <CircleAlert className="st" aria-label="Worth a look" /> : <CircleCheck className="st" aria-label="Fine" />}
             </button>
           </li>
@@ -532,7 +542,7 @@ export function Hardware() {
     );
   }
   return (
-    <main className={`hw wide-hw${laptop ? ' laptop' : ''}`} style={style}>
+    <main className={`hw wide-hw${laptop ? ' laptop' : ''}${F.shot === 'hw-wide' ? ' ultra' : ''}`} style={style}>
       {art}
       {wire && <svg className="wire" aria-hidden><path d={wire} /></svg>}
       {pins}

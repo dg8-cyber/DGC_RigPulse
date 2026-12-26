@@ -50,11 +50,11 @@ try {
     const clean = program(a.filter); const encode = program(`#version 300 es\nprecision highp float;uniform sampler2D t;out vec4 o;void main(){vec3 c=texelFetch(t,ivec2(gl_FragCoord.xy),0).rgb;float n=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));o=vec4(pow(clamp(c/${a.scale.toFixed(1)},0.,1.),vec3(.25))+(n-.5)/255.,1);}`);
     const swap = [0, 1].map(() => { const t = texture(gl.RGBA32F); return [t, target(t)]; }); const encTex = texture(gl.RGBA8), encFb = target(encTex);
     const bytes = new Uint8Array(a.w * a.h * 4); const files = [];
-    const save = async (data, x0, y0, cw, ch, type) => { // data is bottom-up
+    const save = async (data, x0, y0, cw, ch, type, quality = a.quality) => { // data is bottom-up
       const c2 = new OffscreenCanvas(cw, ch); const g2 = c2.getContext('2d'); const img = g2.createImageData(cw, ch);
       for (let y = 0; y < ch; y++) { const from = ((a.h - 1 - (y0 + y)) * a.w + x0) * 4; img.data.set(data.subarray(from, from + cw * 4), y * cw * 4); }
       for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255; g2.putImageData(img, 0, 0);
-      const b = new Uint8Array(await (await c2.convertToBlob({ type, quality: a.quality })).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s);
+      const b = new Uint8Array(await (await c2.convertToBlob({ type, quality })).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s);
     };
     for (let g = 0; g < NG; g++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, swap[0][1]); gl.useProgram(avg); gl.uniform1f(gl.getUniformLocation(avg, 'n'), a.spp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sums[g]); gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -71,11 +71,13 @@ try {
       for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) { const i = ((a.h - 1 - y) * a.w + x) * 4; if (bytes[i] > floor || bytes[i + 1] > floor || bytes[i + 2] > floor) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
       if (x1 < 0) { files.push({ group: a.groups[g], empty: true }); continue; }
       const m = 8; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(a.w - 1, x1 + m); y1 = Math.min(a.h - 1, y1 + m);
-      files.push({ group: a.groups[g], x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, data: await save(bytes, x0, y0, x1 - x0 + 1, y1 - y0 + 1, 'image/webp') });
+      files.push({ group: a.groups[g], x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, data: await save(bytes, x0, y0, x1 - x0 + 1, y1 - y0 + 1, 'image/webp', a.lossless.includes(a.groups[g]) ? 1 : a.quality) });
     }
     const id = await save(idPx, 0, 0, a.w, a.h, 'image/png');
     return { compiled: Math.round(compiled), took: Math.round(performance.now() - t0), files, id };
   }, { w, h, spp, per: Number(opt.per ?? 2), tile: Number(opt.tile ?? 256), clean: Number(opt.clean ?? 1.25), filter: readFileSync(join(here, 'clean.glsl'), 'utf8'), scale: SCALE, groups: GROUPS, floor: Number(opt.floor ?? 12), quality: Number(opt.quality ?? .92),
+    // the room and the fans light wide soft gradients (the floor, the walls): lossy WebP turns those into steps of colour, so they are kept exactly (Chrome writes lossless WebP at quality 1)
+    lossless: (opt.lossless ?? 'room,fans').split(','),
     fs: readFileSync(join(here, 'base.glsl'), 'utf8').replace('count[7]; for (int i = 0; i < 7;', 'count[8]; for (int i = 0; i < 8;').replace('for (int i = 1; i < 7;', 'for (int i = 1; i < 8;').replace('//SCENE', () => define.split(';').filter(Boolean).map((d) => `#define ${d.trim()}\n`).join('') + scene) });
   if (r.error) throw new Error(r.error);
   const manifest = { name, width: w, height: h, k, center, wide, scale: SCALE, layers: [] }; let bytes = 0;

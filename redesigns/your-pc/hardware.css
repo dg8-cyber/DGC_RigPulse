@@ -33,7 +33,20 @@
 .hw .index li.on .ki { color: var(--glow); }
 .hw .index .nm { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: calc(10 * var(--p)); }
 .hw .index b { font-size: max(13px, calc(15 * var(--p))); font-weight: 600; white-space: nowrap; }
-.hw .index .nm span { font-size: max(12px, calc(14 * var(--p))); color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hw .index .nm > span { font-size: max(12px, calc(14 * var(--p))); color: var(--soft); white-space: nowrap; }
+.hw .index .md { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.hw .index .rs { flex-shrink: 0; margin-left: calc(-10 * var(--p)); }
+.hw .index .rs i { font-style: normal; }
+/* a warning that does not fit after the model gets a line of its own, and may wrap there */
+.hw .index li.two button { height: auto; padding-block: calc(8 * var(--p)); }
+.hw .index li.two .nm { flex-wrap: wrap; row-gap: calc(2 * var(--p)); }
+.hw .index li.two .rs { flex-basis: 100%; margin-left: 0; white-space: normal; }
+.hw .index li.look.two .rs { color: var(--look); }
+.hw .index li.two .rs i { display: none; }
+/* where there is room, model names are not cut: an ultrawide window has room beside the list, a laptop below each name */
+.wide-hw.ultra:not(.laptop) .index { width: calc(460 * var(--p)); }
+.hw.laptop .index .md { white-space: normal; }
+.hw.laptop .index button { height: auto; min-height: calc(50 * var(--p)); padding-block: calc(8 * var(--p)); }
 .hw .index .st { width: calc(18 * var(--p)); height: calc(18 * var(--p)); color: var(--ok); }
 .hw .index li.look b, .hw .index li.look .st { color: var(--look); }
 
@@ -106,6 +119,8 @@
 .hw .cards em { font-style: normal; text-align: right; font-size: max(13px, calc(15 * var(--p))); font-weight: 600; line-height: 1.35; white-space: nowrap; }
 .hw .cards em.off { color: var(--soft); font-weight: 500; }
 .hw .cards em small { display: block; font-size: max(12px, calc(14 * var(--p))); font-weight: 400; color: var(--soft); }
+/* a part number is one word: it is never broken in two, and is cut only where there is no room at all */
+.hw .cards .pn { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hw .cards .mac { color: var(--faint); font-variant-numeric: tabular-nums; }
 .hw .macb { margin-top: calc(12 * var(--p)); }
 .hw .b.small { min-height: max(36px, calc(36 * var(--p))); padding: 0 calc(14 * var(--p)); font-size: max(13px, calc(14 * var(--p))); gap: calc(8 * var(--p)); }
