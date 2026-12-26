@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
 PackageIdentifier: DGC.RigPulse
-PackageVersion: 1.6.5
+PackageVersion: 1.6.6
 PackageLocale: en-US
 Publisher: DGC_RigPulse Contributors
 PublisherUrl: https://github.com/dg8-cyber/DGC_RigPulse
@@ -28,6 +28,6 @@ Tags:
   - drivers
   - diagnostics
   - utilities
-ReleaseNotesUrl: https://github.com/dg8-cyber/DGC_RigPulse/releases/tag/v1.6.5
+ReleaseNotesUrl: https://github.com/dg8-cyber/DGC_RigPulse/releases/tag/v1.6.6
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0
