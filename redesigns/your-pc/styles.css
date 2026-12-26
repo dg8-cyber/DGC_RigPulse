@@ -37,7 +37,7 @@ kbd { font: 500 1.3rem Inter, sans-serif; padding: .2rem .7rem; border-radius: .
 
 /* ------------------------------------------------------------ header */
 .top {
-  position: absolute; z-index: 5; left: var(--ox); top: var(--oy); width: 160rem; height: 8.4rem; padding: 0 4.4rem;
+  position: absolute; z-index: 5; left: var(--ox); top: 0; width: 160rem; height: 8.4rem; padding: 0 4.4rem;
   display: flex; align-items: center; gap: 4rem; font-size: 1.5rem; font-weight: 500;
 }
 .brand { display: flex; align-items: center; gap: 1.1rem; font-size: 1.8rem; font-weight: 700; letter-spacing: -.02em; min-height: 4.4rem; padding: 0 .8rem; margin-left: -.8rem; border-radius: .8rem; }
@@ -333,3 +333,17 @@ html.is-roomy .top { left: 0; width: 100vw; padding: 0 7.2rem; }
 .wide.laptop .numbers .dbar { position: absolute; right: 0; top: 50%; width: 44rem; height: .8rem; margin-top: -.4rem; border-radius: 1rem; background: var(--fill-2); overflow: hidden; }
 .wide.laptop .numbers .dbar i { display: block; height: 100%; border-radius: 1rem; background: #4a8bff; }
 .wide.laptop .numbers .dbar i.look { background: var(--look); }
+/* a close-up in the one-column page: it fades out slowly, with no edge to see */
+.narrow .pcbox.near { mask-image: radial-gradient(closest-side, #000 0%, rgba(0, 0, 0, .92) 20%, rgba(0, 0, 0, .72) 40%, rgba(0, 0, 0, .45) 60%, rgba(0, 0, 0, .2) 78%, rgba(0, 0, 0, .06) 91%, transparent 100%); }
+/* a window wide enough for all eight areas but too low for the picture: the areas stay in the header */
+html.is-navrow .top { flex-wrap: nowrap; }
+html.is-navrow .menu { display: none; }
+html.is-navrow .top nav { display: flex; order: 0; width: auto; flex-direction: row; margin: 0 auto 0 1.6rem; }
+html.is-navrow .top nav a { min-height: 0; display: block; }
+html.is-navrow .top nav b { position: absolute; margin-left: 0; }
+html.is-navrow .top nav a[aria-current]::after { display: block; }
+html.is-navrow .top nav a[aria-current] { background: none; }
+@media (max-width: 1439px) {
+  html.is-navrow .find span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  html.is-navrow .find { padding: 0 1.3rem; }
+}

@@ -82,7 +82,7 @@ void main() {
 const PRESENT = `#version 300 es
 precision highp float;
 uniform sampler2D uBase, uNear; uniform vec2 uBaseSize, uNearSize; uniform float uNearK, uNearMix; uniform vec4 uNearRect, uMap; uniform vec2 uCanvas;
-uniform float uExposure, uBloom, uSaturation, uShade; uniform vec4 uClear;
+uniform float uExposure, uBloom, uSaturation, uShade, uFloor; uniform vec4 uClear;
 out vec4 o; ${LUM}
 vec3 neutral(vec3 c) { const float s = .76, d = .15; float x = min(c.r, min(c.g, c.b)); float k = x < .08 ? x - 6.25 * x * x : .04; c -= k; float p = max(c.r, max(c.g, c.b)); if (p < s) return c; float dd = 1. - s, np = 1. - dd * dd / (p + dd - s); c *= np / p; float g = 1. - 1. / (d * (p - np) + 1.); return mix(c, vec3(np), g); }
 vec3 look(sampler2D t, vec2 uv, vec2 size, float k) {
@@ -98,7 +98,7 @@ void main() {
   // round and wide: the dark comes in long before the edge of the clear space and is full at it, where the text starts
   if (uShade > 0.) { vec2 a = abs(p - (uClear.xy + uClear.zw) * .5) / max((uClear.zw - uClear.xy) * .5, vec2(1)); float n = pow(pow(a.x, 3.) + pow(a.y, 3.), 1. / 3.); c *= 1. - uShade * .97 * smoothstep(.4, 1., n); }
   // the night around the PC never goes fully black: the navy of the chosen picture
-  c = max(c, vec3(.0006, .004, .013));
+  c = max(c, vec3(.0006, .004, .013) * uFloor);
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); o = vec4(c + (n - .5) / 255., 1);
 }`;
@@ -272,6 +272,14 @@ export class Scene {
     this.schedule();
   }
 
+  /** The navy night under the page: only where the PC fills the window; in a box on a black page it would show its edge. */
+  private floor = true;
+  setFloor(on: boolean): void {
+    if (on === this.floor) return;
+    this.floor = on;
+    this.schedule();
+  }
+
   /** Darkens all but a box (css px), so words next to a close-up stay readable. */
   setShade(rect: [number, number, number, number], amount: number): void {
     this.shade = { rect, amount };
@@ -385,6 +393,7 @@ export class Scene {
     gl.uniform1f(u('uSaturation'), 1.08);
     const [x0, y0, x1, y1] = this.shade.rect;
     gl.uniform1f(u('uShade'), this.shade.amount);
+    gl.uniform1f(u('uFloor'), this.floor ? 1 : 0);
     gl.uniform4f(u('uClear'), x0 * dpr, y0 * dpr, x1 * dpr, y1 * dpr);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.onDraw?.();

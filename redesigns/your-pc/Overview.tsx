@@ -114,6 +114,8 @@ export function Overview() {
     if (laptop || !canvas.current) return;
     try {
       scene.current = new Scene(canvas.current);
+      // the size observer may have fired before the scene was there: take the size now
+      scene.current.resize();
       scene.current.ready.catch(() => setBroken(true));
     } catch {
       setBroken(true);
@@ -125,7 +127,7 @@ export function Overview() {
   const openPart = open?.kind === 'part' && open.id !== 'network' ? open.id : null;
   const lit = hover ?? (hoverRow && hoverRow !== 'network' ? hoverRow : null) ?? null;
   const look = lightsFor({ signals: useSignals(), drives, findings: verdict.findings, offline, checked: verdict.progress.total ? verdict.progress.done / verdict.progress.total : 1, slow, hover: lit && lit !== openPart ? lit : null, models });
-  useEffect(() => { scene.current?.setLook(look); });
+  useEffect(() => { scene.current?.setLook(look); scene.current?.setFloor(L.wide); });
 
   // canvas size
   useLayoutEffect(() => {
@@ -333,7 +335,7 @@ export function Overview() {
         <div className="flow">
           {panel ? <section className="panelbox">{panel}</section> : verdictColumn}
           {!laptop && (
-            <div className="pcbox">
+            <div className={openPart ? 'pcbox near' : 'pcbox'}>
               {broken ? <img src={FALLBACK} alt="" className="fallback" /> : <canvas ref={canvas} className="pc" onPointerMove={(e) => setHover(pick(e))} onPointerLeave={() => setHover(null)} onClick={(e) => { const p = pick(e); if (p) openRow(p); }} style={{ cursor: hover ? 'pointer' : undefined }} aria-hidden />}
             </div>
           )}

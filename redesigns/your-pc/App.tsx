@@ -86,6 +86,8 @@ export function App() {
       const root = document.documentElement;
       root.classList.toggle('is-wide', wide);
       root.classList.toggle('is-narrow', !wide);
+      // the header keeps the eight areas whenever the width has room for them, however low the window
+      root.classList.toggle('is-navrow', !wide && innerWidth >= 1200);
       // an ultrawide window: the header spans the outer columns an open panel uses
       root.classList.toggle('is-roomy', wide && innerWidth / s - 1600 >= 520);
       root.style.fontSize = wide ? `${10 * s}px` : '';
