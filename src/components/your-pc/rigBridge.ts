@@ -46,6 +46,7 @@ import type {
 export { formatBitrate, formatBytes, formatTransferRate, useRunningApps };
 export type {
   CleanerTarget,
+  HardwareInventory,
   NavSection,
   PcFinding,
   RunningApp,
@@ -55,6 +56,7 @@ export type {
 };
 
 export interface YourPcContextValue {
+  section: NavSection;
   profile: SystemProfile | null;
   appConnectionError: string | null;
   onRetry: () => void;
@@ -62,6 +64,7 @@ export interface YourPcContextValue {
 }
 
 export const YourPcContext = createContext<YourPcContextValue>({
+  section: 'overview',
   profile: null,
   appConnectionError: null,
   onRetry: () => {},
@@ -149,8 +152,8 @@ export function useAdmin(): boolean {
 }
 
 export function useRoute() {
-  const { onNavigate } = useContext(YourPcContext);
-  return { section: 'overview' as NavSection, go: onNavigate };
+  const { section, onNavigate } = useContext(YourPcContext);
+  return { section, go: onNavigate };
 }
 
 export function useConnection(): { connected: boolean; error: string | null; retry(): void } {
@@ -382,7 +385,7 @@ const CHECK_META: Record<CheckKey, { section: NavSection; name: string; path: st
 };
 const STALE_MS = 60_000;
 
-interface LoadState { loading: boolean; error?: string }
+interface LoadState { loading: boolean; error?: string; errorAt?: number }
 const checkMetaState: Record<CheckKey, LoadState> = {
   security: { loading: false },
   junk: { loading: false },
@@ -412,25 +415,52 @@ async function runCheck(key: CheckKey, fresh = false): Promise<void> {
     notifyMeta();
   } catch (err) {
     if (mine !== checkAsked[key]) return;
-    checkMetaState[key] = { loading: false, error: err instanceof Error ? err.message : 'That did not work.' };
+    checkMetaState[key] = {
+      loading: false,
+      error: err instanceof Error ? err.message : 'That did not work.',
+      errorAt: Date.now(),
+    };
     notifyMeta();
   }
 }
 
 function useCheckResource<K extends CheckKey>(key: K): Resource<CheckAnswers[K]> {
-  const { answers, running } = usePcChecks();
-  const { loading, error } = useSyncExternalStore(subMeta, () => checkMetaState[key]);
+  const { answers, runs, running } = usePcChecks();
+  const { loading, error, errorAt } = useSyncExternalStore(subMeta, () => checkMetaState[key]);
+  const run = runs[CHECK_META[key].name];
   useEffect(() => {
     const snap = getPcChecksSnapshot();
-    const run = snap.runs[CHECK_META[key].name];
-    const isFresh = run?.ok && Date.now() - run.at < STALE_MS;
-    if (key === 'hardware' && snap.running) return;
-    if (run?.ok === false) return;
+    const curRun = snap.runs[CHECK_META[key].name];
+    const isFresh = curRun?.ok && Date.now() - curRun.at < STALE_MS;
+    if (snap.running) return;
+    if (curRun?.ok === false) return;
     if (!isFresh && !checkMetaState[key].loading) void runCheck(key);
   }, [key, running]);
   const reload = useCallback(() => void runCheck(key, true), [key]);
   const data = answers[key] as CheckAnswers[K] | undefined;
-  return { data, error, loading: loading || (data === undefined && error === undefined), reload };
+  const freshError =
+    error && !(run?.ok && errorAt !== undefined && run.at >= errorAt)
+      ? error
+      : undefined;
+  const hwPartialError =
+    key === 'hardware' &&
+    data !== undefined &&
+    typeof (data as HardwareInventory).error === 'string' &&
+    (data as HardwareInventory).error!.trim().length > 0
+      ? (data as HardwareInventory).error!.trim()
+      : undefined;
+  const effectiveError =
+    freshError ??
+    hwPartialError ??
+    (run?.ok === false && data === undefined && !loading
+      ? `RigPulse could not read ${CHECK_META[key].name}. Try again.`
+      : undefined);
+  return {
+    data,
+    error: effectiveError,
+    loading: loading || (data === undefined && effectiveError === undefined),
+    reload,
+  };
 }
 
 export const useHardware = () => useCheckResource('hardware');

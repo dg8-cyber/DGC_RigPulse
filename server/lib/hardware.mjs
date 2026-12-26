@@ -412,6 +412,30 @@ export async function getHardwareInventory(forceRefresh = false) {
       53285 = 'Threshold Exceeded'; 53286 = 'Abnormal Latency'
     }
 
+    $diskLettersByNumber = @{}
+    $partitionMapAvailable = $false
+    Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_Partition -ErrorAction SilentlyContinue | ForEach-Object {
+      $partitionMapAvailable = $true
+      $dl = $_.DriveLetter
+      if ($null -ne $dl) {
+        $ch = [string]$dl
+        if ($ch.Length -eq 1 -and $ch -match '^[A-Za-z]$') {
+          $dn = [string]$_.DiskNumber
+          if (-not $diskLettersByNumber.ContainsKey($dn)) { $diskLettersByNumber[$dn] = @() }
+          $letter = "$($ch.ToUpperInvariant()):"
+          if ($diskLettersByNumber[$dn] -notcontains $letter) { $diskLettersByNumber[$dn] += $letter }
+        }
+      }
+    }
+    $diskByNum = @{}
+    $diskNumByUniqueId = @{}
+    Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_Disk -ErrorAction SilentlyContinue | ForEach-Object {
+      $dn = [string]$_.Number
+      $uid = if ($_.UniqueId) { ([string]$_.UniqueId).Trim() } else { '' }
+      $diskByNum[$dn] = $uid
+      if ($uid) { $diskNumByUniqueId[$uid] = $dn }
+    }
+
     $disks = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
       $rc = $null
       $smartErr = $null
@@ -450,6 +474,21 @@ export async function getHardwareInventory(forceRefresh = false) {
         if ($diskOpMap.ContainsKey($ok)) { $diskOpMap[$ok] } else { 'Unknown' }
       })
       $modelVal = if ($_.FriendlyName) { [string]$_.FriendlyName } elseif ($_.Model) { [string]$_.Model } else { $null }
+      $pdUnique = if ($_.UniqueId) { ([string]$_.UniqueId).Trim() } else { '' }
+      $devIdStr = if ($null -ne $_.DeviceId) { [string]$_.DeviceId } else { '' }
+      $mappedDiskNum = $null
+      if ($pdUnique -and $diskNumByUniqueId.ContainsKey($pdUnique)) {
+        $mappedDiskNum = $diskNumByUniqueId[$pdUnique]
+      } elseif ($devIdStr -and $diskByNum.ContainsKey($devIdStr) -and $diskLettersByNumber.ContainsKey($devIdStr)) {
+        if (-not $diskByNum[$devIdStr] -or -not $pdUnique -or $diskByNum[$devIdStr] -eq $pdUnique) {
+          $mappedDiskNum = $devIdStr
+        }
+      }
+      $driveLetters = if ($partitionMapAvailable -and $diskByNum.Count -gt 0) {
+        if ($null -ne $mappedDiskNum -and $diskLettersByNumber.ContainsKey($mappedDiskNum)) {
+          @($diskLettersByNumber[$mappedDiskNum] | Sort-Object)
+        } else { @() }
+      } else { $null }
       [PSCustomObject]@{
         deviceId = [string]$_.DeviceId
         model = $modelVal
@@ -459,6 +498,7 @@ export async function getHardwareInventory(forceRefresh = false) {
         healthStatus = if ($diskHealthMap.ContainsKey($hsKey)) { $diskHealthMap[$hsKey] } else { 'Unknown' }
         operationalStatus = if ($ops.Count -gt 0) { $ops -join ' ' } else { 'Unknown' }
         firmwareVersion = if ($_.FirmwareVersion) { ($_.FirmwareVersion -as [string]).Trim() } else { $null }
+        driveLetters = $driveLetters
         smartRaw = $smartRaw
         smartError = $smartErr
       }
@@ -690,20 +730,31 @@ export async function getHardwareInventory(forceRefresh = false) {
     const storageRaw = (
       Array.isArray(data.storage) ? data.storage : data.storage ? [data.storage] : []
     ).filter(isPlainObject);
-    const storage = storageRaw.map((d) => ({
-      deviceId: d.deviceId ?? null,
-      model: d.model || 'Unknown Drive',
-      mediaType: d.mediaType || 'Unspecified',
-      busType: d.busType || 'Unknown',
-      sizeBytes: Number(d.sizeBytes) || 0,
-      healthStatus: d.healthStatus || 'Unknown',
-      operationalStatus: d.operationalStatus || 'Unknown',
-      firmwareVersion: cleanSmbiosValue(d.firmwareVersion),
-      smart: normalizeStorageSmart(d.smartRaw, {
-        isAdmin,
-        error: d.smartError ?? null,
-      }),
-    }));
+    const storage = storageRaw.map((d) => {
+      const rawLetters =
+        d.driveLetters === null || d.driveLetters === undefined
+          ? undefined
+          : (Array.isArray(d.driveLetters) ? d.driveLetters : [d.driveLetters])
+              .map((l) => String(l ?? '').trim().toUpperCase())
+              .map((l) => (/^[A-Z]$/.test(l) ? `${l}:` : l))
+              .filter((l) => /^[A-Z]:$/.test(l));
+      const driveLetters = rawLetters ? [...new Set(rawLetters)].sort() : undefined;
+      return {
+        deviceId: d.deviceId ?? null,
+        model: d.model || 'Unknown Drive',
+        mediaType: d.mediaType || 'Unspecified',
+        busType: d.busType || 'Unknown',
+        sizeBytes: Number(d.sizeBytes) || 0,
+        healthStatus: d.healthStatus || 'Unknown',
+        operationalStatus: d.operationalStatus || 'Unknown',
+        firmwareVersion: cleanSmbiosValue(d.firmwareVersion),
+        ...(driveLetters !== undefined ? { driveLetters } : {}),
+        smart: normalizeStorageSmart(d.smartRaw, {
+          isAdmin,
+          error: d.smartError ?? null,
+        }),
+      };
+    });
 
     const inventory = {
       scannedAt: new Date().toISOString(),

@@ -26,9 +26,6 @@ import { RunningJobs } from './components/RunningJobs';
 import { Sidebar } from './components/Sidebar';
 import { YourPcShell } from './components/your-pc/YourPcShell';
 
-const HardwareView = lazy(() =>
-  import('./components/HardwareView').then((m) => ({ default: m.HardwareView }))
-);
 const CleanerView = lazy(() =>
   import('./components/CleanerView').then((m) => ({ default: m.CleanerView }))
 );
@@ -283,10 +280,11 @@ export function App() {
   const isAdmin = Boolean(profile?.isAdmin);
   const hasBattery = Boolean(profile?.hasBattery);
 
-  if (section === 'overview') {
+  if (section === 'overview' || section === 'hardware') {
     return (
       <ViewErrorBoundary resetKey={section}>
         <YourPcShell
+          section={section}
           profile={profile}
           appConnectionError={connectionError}
           onRetry={handleRetryProfile}
@@ -374,7 +372,6 @@ export function App() {
           {/* The key reloads the screen when personal features turn on or off */}
           <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
             <Suspense fallback={<ViewLoadingFallback />}>
-              {section === 'hardware' && <HardwareView />}
               {section === 'cleaner' && (
                 <CleanerView isAdmin={isAdmin} initialTab={linkedTab === 'storage' ? linkedTab : undefined} />
               )}

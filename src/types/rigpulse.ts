@@ -827,6 +827,7 @@ export interface HardwareInventory {
     healthStatus: string;
     operationalStatus: string;
     firmwareVersion: string | null;
+    driveLetters?: string[];
     smart?: StorageSmartMetrics;
   }>;
   batteries?: BatteryHealthInfo[];

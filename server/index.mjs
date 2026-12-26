@@ -627,10 +627,12 @@ export function createRigPulseServer(options = {}) {
         return;
       }
       const buf = await fs.readFile(realFullPath);
+      const isImmutableAsset =
+        IMMUTABLE_ASSET_EXTS.has(ext) || (ext === '.png' && reqPath.startsWith('/assets/'));
       res.writeHead(200, {
         ...BASE_SECURITY_HEADERS,
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': IMMUTABLE_ASSET_EXTS.has(ext) ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'Cache-Control': isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
       });
       res.end(buf);
       return;

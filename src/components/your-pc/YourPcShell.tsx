@@ -11,9 +11,10 @@ import type {
   SystemProfile,
   UpdaterStatus,
 } from '../../types/rigpulse';
+import './your-pc.css';
+import { Hardware } from './Hardware';
 import { Overview } from './Overview';
 import { YourPcContext, useSectionFindings } from './rigBridge';
-import './your-pc.css';
 
 const NAV: Array<[NavSection, string]> = [
   ['overview', 'Overview'],
@@ -140,6 +141,7 @@ function OverviewRunningJobs() {
 }
 
 export interface YourPcShellProps {
+  section: 'overview' | 'hardware';
   profile: SystemProfile | null;
   appConnectionError: string | null;
   onRetry: () => void;
@@ -152,6 +154,7 @@ export interface YourPcShellProps {
 }
 
 export function YourPcShell({
+  section,
   profile,
   appConnectionError,
   onRetry,
@@ -203,8 +206,8 @@ export function YourPcShell({
   }, []);
 
   const ctx = useMemo(
-    () => ({ profile, appConnectionError, onRetry, onNavigate }),
-    [profile, appConnectionError, onRetry, onNavigate]
+    () => ({ section, profile, appConnectionError, onRetry, onNavigate }),
+    [section, profile, appConnectionError, onRetry, onNavigate]
   );
 
   const showAccountNotice = Boolean(account && !account.personalFeaturesAvailable);
@@ -213,9 +216,9 @@ export function YourPcShell({
 
   return (
     <YourPcContext.Provider value={ctx}>
-      <div className="ypc-shell">
+      <div className={`ypc-shell${section === 'hardware' ? ' ypc-hardware' : ''}`}>
         <header ref={headerRef} className="top">
-          <button type="button" className="brand" onClick={() => onNavigate('overview')}>
+          <button type="button" className="brand" onClick={() => { setMenu(false); onNavigate('overview'); }}>
             <Activity size={24} strokeWidth={2.4} aria-hidden />
             RigPulse
           </button>
@@ -228,7 +231,7 @@ export function YourPcShell({
                 key={id}
                 id={id}
                 name={name}
-                current={id === 'overview'}
+                current={id === section}
                 updateAvailable={id === 'safety' && Boolean(updater?.updateAvailable)}
                 onSelect={(next) => { setMenu(false); onNavigate(next); }}
               />
@@ -288,7 +291,7 @@ export function YourPcShell({
           </div>
         )}
 
-        <Overview />
+        {section === 'hardware' ? <Hardware /> : <Overview />}
         <OverviewRunningJobs />
       </div>
     </YourPcContext.Provider>

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Interactive 3D Hardware Page ("Inside your PC")** (`src/components/your-pc/Hardware.tsx`, `src/components/your-pc/hardware-scene.ts`, `src/components/your-pc/hardware-data.ts`, `src/components/your-pc/hardware.css`, `src/components/your-pc/hardware-img/`, `src/components/your-pc/YourPcShell.tsx`, `src/components/your-pc/rigBridge.ts`, `src/App.tsx`, `server/lib/hardware.mjs`):
+  - Replaced `HardwareView` with the full-screen 3D "Inside your PC" Hardware screen sharing the dark 3D shell, lossless `VP8L` floor/fan lighting layers (`hw` and `hw-wide` ultrawide twin), 7-part live pins (Processor, Mainboard, Memory, Graphics, Drives, Network), click-only details panel with live sparklines/usage bars, Copy PC specs, Rescan, and laptop-aware layout.
+  - Added exact non-admin Windows Storage CIM partition-to-physical-disk drive-letter mapping (`MSFT_Partition` + `MSFT_Disk` + `MSFT_PhysicalDisk` → `driveLetters`) in `server/lib/hardware.mjs`, with automatic size-matching fallback in `matchDisks`.
+
+### Fixed
+- **Hardware Audit & Pre-Release Hardening** (`src/components/your-pc/`, `server/index.mjs`, `server/test/your-pc.test.mjs`):
+  - Scoped `hardware.css` strictly under `.ypc-shell.ypc-hardware` and isolated Overview-only selectors in `your-pc.css` so typography, pins, banners, running jobs, and ultrawide header alignment render cleanly across standard, ultrawide (`3440×1440`, `3440×1392`), and narrow viewports with zero bleed into the other 6 views.
+  - Fixed unmatched/unmounted drives sorting ahead of `C:` (`localeCompare` `'~'` quirk), aligned 3D drive-slot orange/fill lights with matched physical drives and multi-volume disks, removed global `ArrowLeft`/`ArrowRight` shortcuts per click-only UX policy, fixed infinite loading in `rigBridge.ts` when boot `checkPc()` fails, and surfaced partial `hw.error` and clean disconnected NIC labels.
+  - Hardened `HardwareScene` with `sameLook` dedupe, one-time `RGBA16F` linear room pre-filtering (preserving lossless floor smoothness without per-frame 16-tap overhead), cached uniform locations, full WebGL2 resource cleanup on unmount, guarded Mainboard (`part=6`) hover from boosting `hw-off.webp`, and immutable cache headers for hashed `/assets/*.png` maps.
+
 ## [1.6.6] - 2026-12-26
 
 ### Added

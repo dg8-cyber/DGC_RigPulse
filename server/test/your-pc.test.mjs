@@ -34,12 +34,13 @@ async function importTs(relPath, stubs = {}) {
           build.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => ({
             contents: stubs[args.path],
             loader: 'js',
+            resolveDir: repoRoot,
           }));
-          build.onLoad({ filter: /your-pc[\\/]+scene\.ts$/ }, (args) => {
+          build.onLoad({ filter: /your-pc[\\/]+(scene|hardware-scene)\.ts$/ }, (args) => {
             const src = fs
               .readFileSync(args.path, 'utf8')
-              .replace(/const files = import\.meta\.glob[\s\S]*?;/, 'const files = {};')
-              .replace(/const manifests = import\.meta\.glob[\s\S]*?;/, 'const manifests = {};');
+              .replace(/const files = import\.meta\.glob[\s\S]*?;/, 'const files = globalThis.__hwTestFiles ?? {};')
+              .replace(/const manifests = import\.meta\.glob[\s\S]*?;/, 'const manifests = globalThis.__hwTestManifests ?? {};');
             return { contents: src, loader: 'ts' };
           });
         },
@@ -226,10 +227,387 @@ test('your-pc production img/*-id.png GPU light bar spans 0..255 and pins hit ex
   }
 });
 
-test('server/index.mjs serves .webp static assets with image/webp MIME and immutable cache', () => {
+test('server/index.mjs serves .webp static assets and hashed /assets/*.png with immutable cache', () => {
   const serverSrc = fs.readFileSync(path.join(repoRoot, 'server/index.mjs'), 'utf8');
   assert.match(serverSrc, /'\.webp':\s*'image\/webp'/);
   assert.match(serverSrc, /IMMUTABLE_ASSET_EXTS\s*=\s*new Set\([^)]*'\.webp'/);
+  assert.match(serverSrc, /ext === '\.png' && reqPath\.startsWith\('\/assets\/'\)/);
+});
+
+test('hardware-data.ts matchDisks, drive sorting, sizeOf, and shortDisk handle real & edge PC configs', async () => {
+  const { matchDisks, makerOf, rowsOf, shortDisk, sizeOf } = await importTs('src/components/your-pc/hardware-data.ts', {
+    './rigBridge': 'export { formatBytes } from "./src/lib/format.ts";',
+  });
+  // Real PC single-drive size fallback (no driveLetters) + OS-mapped identical 2TB drives
+  const realDisk = {
+    deviceId: '0',
+    model: 'CT2000P3SSD8',
+    mediaType: 'SSD',
+    busType: 'NVMe',
+    sizeBytes: 2000398934016,
+    healthStatus: 'Healthy',
+    operationalStatus: 'OK',
+    firmwareVersion: 'P9CR30D',
+  };
+  const realVol = {
+    drive: 'C:',
+    label: '',
+    totalBytes: 1999299932160,
+    freeBytes: 1092397248512,
+    usedPct: 45.36,
+    freePct: 54.64,
+    tone: 'ok',
+  };
+  const legacyMatch = matchDisks([realDisk], [realVol]);
+  assert.deepEqual(legacyMatch[0].volumes.map((v) => v.drive), ['C:']);
+
+  // Two identical 2TB drives matched via OS driveLetters (impossible by size alone)
+  const identDisks = [
+    { ...realDisk, deviceId: '0', model: 'Samsung 990 PRO 2TB', driveLetters: ['D:'] },
+    { ...realDisk, deviceId: '1', model: 'Samsung 990 PRO 2TB', driveLetters: ['C:'] },
+  ];
+  const identVols = [
+    realVol,
+    { ...realVol, drive: 'D:', usedPct: 80, freePct: 20 },
+  ];
+  const identMatch = matchDisks(identDisks, identVols);
+  assert.deepEqual(identMatch[0].volumes.map((v) => v.drive), ['D:']);
+  assert.deepEqual(identMatch[1].volumes.map((v) => v.drive), ['C:']);
+
+  // Multi-partition disk + unmounted disk: unmounted disk must NOT steal a volume or sort ahead of C:
+  const multiHw = {
+    scannedAt: new Date().toISOString(),
+    cpu: { name: 'AMD Ryzen 9 9950X3D 16-Core Processor', manufacturer: 'AMD', socket: 'AM5', cores: 16, threads: 32, maxClockMhz: 4300, l2CacheKb: 16384, l3CacheKb: 131072, virtualizationEnabled: true },
+    motherboard: { manufacturer: 'Micro-Star International Co., Ltd.', product: 'MAG B650 TOMAHAWK WIFI', secureBoot: true, tpmPresent: true, tpmReady: true },
+    os: { caption: 'Microsoft Windows 11 Pro', version: '10.0.26300', build: '26300', architecture: '64-bit', installDate: '2026-09-07' },
+    gpus: [{ name: 'AMD Radeon RX 7900 XTX', vendor: 'AMD', driverVersion: '32.0', driverDate: '2026-12-13', vramBytes: 25753026560, resolution: '3440x1440', refreshRateHz: 240, videoProcessor: 'RX 7900 XTX', status: 'OK' }],
+    memory: { totalInstalledBytes: 34359738368, usableBytes: 33395503104, modules: [] },
+    storage: [
+      { ...realDisk, deviceId: '0', model: 'CT2000P3PSSD8', driveLetters: [] },
+      { ...realDisk, deviceId: '1', model: 'CT2000P3SSD8', driveLetters: ['C:', 'D:'] },
+    ],
+    network: [{ name: 'Ethernet', description: 'Realtek Gaming 2.5GbE Family Controller', status: 'Up', linkSpeed: '1 Gbps', mac: '00-11-22-33-44-55' }],
+    batteries: [],
+  };
+  const rows = rowsOf(multiHw, identVols);
+  const driveRows = rows.filter((r) => r.kind === 'drive');
+  assert.equal(driveRows[0].name, 'Drive C: D:');
+  assert.equal(driveRows[0].part, 3);
+  assert.equal(driveRows[1].name, 'Second drive');
+  assert.equal(driveRows[1].part, 5);
+  assert.equal(driveRows[1].disk.volumes.length, 0);
+
+  // sizeOf matches Overview 1024**4 threshold, shortDisk preserves Crucial Plus, and makerOf shortens MSI/ASUS
+  assert.equal(sizeOf(1_000_204_886_016), '932 GB');
+  assert.equal(shortDisk('CT2000P3SSD8'), 'Crucial P3');
+  assert.equal(shortDisk('CT2000P3PSSD8'), 'Crucial P3 Plus');
+  assert.equal(makerOf('Micro-Star International Co., Ltd.'), 'MSI');
+  assert.equal(makerOf('ASUSTeK COMPUTER INC.'), 'ASUS');
+});
+
+test('hardware-img lossless VP8L floors, exact 7-part pin projection, and full light bars', async () => {
+  const { PIN_POINTS } = await importTs('src/components/your-pc/hardware-data.ts', {
+    './rigBridge': 'export { formatBytes } from "./src/lib/format.ts";',
+  });
+  const hwImgDir = path.join(ypcDir, 'hardware-img');
+
+  // Requirement #5: room and fans layers MUST remain lossless VP8L (never lossy VP8)
+  for (const name of ['hw-room.webp', 'hw-fans.webp', 'hw-wide-room.webp', 'hw-wide-fans.webp']) {
+    const buf = fs.readFileSync(path.join(hwImgDir, name));
+    assert.equal(buf.toString('ascii', 0, 4), 'RIFF', `${name} must be RIFF WebP`);
+    assert.equal(buf.toString('ascii', 8, 12), 'WEBP', `${name} must be WEBP`);
+    let pos = 12;
+    const chunks = [];
+    while (pos + 8 <= buf.length) {
+      const tag = buf.toString('ascii', pos, pos + 4);
+      const len = buf.readUInt32LE(pos + 4);
+      chunks.push(tag);
+      pos += 8 + len + (len & 1);
+    }
+    assert.ok(chunks.includes('VP8L') && !chunks.includes('VP8 '), `${name} must remain lossless VP8L (chunks: ${chunks.join(',')})`);
+  }
+
+  const cams = { hw: { zoom: 3.15, shift: [0.02, -0.085], frame: [1600, 1000] }, 'hw-wide': { zoom: 3.6, shift: [0, -0.06], frame: [3440, 1290] } };
+  const project = (shot, p) => {
+    const { zoom, shift, frame: [W, H] } = cams[shot];
+    const A = (11 * Math.PI) / 180, E = (15 * Math.PI) / 180, look = [0.05, 2.5, 0.1];
+    const dir = [Math.sin(A) * Math.cos(E), Math.sin(E), Math.cos(A) * Math.cos(E)];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const eye = look.map((x, i) => x + dir[i] * 26), f = dir.map((x) => -x);
+    const rr = [f[1] * 0 - f[2] * 1, f[2] * 0 - f[0] * 0, f[0] * 1 - f[1] * 0], n = Math.hypot(...rr), r = rr.map((x) => x / n);
+    const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+    const v = p.map((x, i) => x - eye[i]), z = dot(v, f);
+    return [W / 2 + ((dot(v, r) / z) * zoom + shift[0]) * H, H / 2 - ((dot(v, u) / z) * zoom + shift[1]) * H];
+  };
+
+  for (const shot of ['hw', 'hw-wide']) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(hwImgDir, `${shot}.json`), 'utf8'));
+    assert.ok(fs.existsSync(path.join(hwImgDir, manifest.id)));
+    for (const layer of manifest.layers) {
+      if (layer.file) assert.ok(fs.existsSync(path.join(hwImgDir, layer.file)));
+    }
+    const { w, h, data } = readPng(path.join(hwImgDir, `${shot}-id.png`));
+    const [fw, fh] = cams[shot].frame;
+    for (const [partStr, info] of Object.entries(PIN_POINTS)) {
+      const partNum = Number(partStr);
+      const [px, py] = project(shot, info.p);
+      const ix = Math.floor((px / fw) * w);
+      const iy = Math.floor((py / fh) * h);
+      assert.equal(Math.floor(data[(iy * w + ix) * 4] / 32), partNum, `${shot} pin ${partNum} must hit part ${partNum}`);
+    }
+    // Verify all 5 animated bars span near 0..255
+    for (const partNum of [1, 2, 3, 4, 5]) {
+      let minB = 255, maxB = 0, count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.floor(data[i] / 32) === partNum && data[i + 1] > 0) {
+          count++;
+          if (data[i + 2] < minB) minB = data[i + 2];
+          if (data[i + 2] > maxB) maxB = data[i + 2];
+        }
+      }
+      assert.ok(count > 100 && minB <= 10 && maxB >= 245, `${shot} part ${partNum} bar must span full range`);
+    }
+  }
+});
+
+test('hardware-scene.ts enforces sameLook dedupe, part 6 uL7 guard, and zero WebGL2 leaks on destroy', async () => {
+  const stats = { texCreated: 0, texDeleted: 0, fbCreated: 0, fbDeleted: 0, progCreated: 0, progDeleted: 0, shaderCreated: 0, shaderDeleted: 0, mipmaps: 0, lastUW: null };
+  let rafId = 0;
+  const rafQueue = new Map();
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevImg = globalThis.Image;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  const prevMM = globalThis.matchMedia;
+
+  globalThis.__hwTestFiles = { './hardware-img/hw-id.png': 'id.png', './hardware-img/hw-room.webp': 'room.webp' };
+  globalThis.__hwTestManifests = {
+    './hardware-img/hw.json': {
+      name: 'hw',
+      width: 64,
+      height: 64,
+      k: 1,
+      center: [0, 0],
+      scale: 16,
+      id: 'hw-id.png',
+      layers: [
+        { group: 'room', file: 'hw-room.webp', x: 0, y: 0, w: 64, h: 64 },
+        ...Array.from({ length: 7 }, (_, i) => ({ group: `g${i + 1}`, empty: true })),
+      ],
+    },
+  };
+
+  try {
+    globalThis.window = { devicePixelRatio: 1 };
+    globalThis.matchMedia = () => ({ matches: true });
+    globalThis.requestAnimationFrame = (cb) => { const id = ++rafId; rafQueue.set(id, cb); return id; };
+    globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+    globalThis.Image = class {
+      set src(v) { this._src = v; }
+      decode() { return Promise.resolve(); }
+    };
+    globalThis.document = {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          imageSmoothingEnabled: false,
+          drawImage: () => {},
+          getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        }),
+      }),
+    };
+
+    const gl = {
+      VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+      TEXTURE_2D: 5, UNPACK_COLORSPACE_CONVERSION_WEBGL: 6, NONE: 7, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 8,
+      RGBA8: 9, RGBA16F: 10, RGBA: 11, UNSIGNED_BYTE: 12, NEAREST: 13, LINEAR: 14,
+      LINEAR_MIPMAP_LINEAR: 15, TEXTURE_MIN_FILTER: 16, TEXTURE_MAG_FILTER: 17,
+      TEXTURE_WRAP_S: 18, TEXTURE_WRAP_T: 19, CLAMP_TO_EDGE: 20, FRAMEBUFFER: 21,
+      COLOR_ATTACHMENT0: 22, TEXTURE0: 100, TEXTURE8: 108, TRIANGLES: 23,
+      getExtension: () => ({}),
+      isContextLost: () => false,
+      createProgram: () => ({ id: ++stats.progCreated }),
+      deleteProgram: () => { stats.progDeleted++; },
+      createShader: () => ({ id: ++stats.shaderCreated }),
+      deleteShader: () => { stats.shaderDeleted++; },
+      shaderSource: () => {},
+      compileShader: () => {},
+      getShaderParameter: () => true,
+      attachShader: () => {},
+      linkProgram: () => {},
+      getProgramParameter: () => true,
+      createTexture: () => ({ id: ++stats.texCreated }),
+      deleteTexture: () => { stats.texDeleted++; },
+      bindTexture: () => {},
+      pixelStorei: () => {},
+      texImage2D: () => {},
+      texStorage2D: () => {},
+      texParameteri: () => {},
+      createFramebuffer: () => ({ id: ++stats.fbCreated }),
+      deleteFramebuffer: () => { stats.fbDeleted++; },
+      bindFramebuffer: () => {},
+      framebufferTexture2D: () => {},
+      viewport: () => {},
+      useProgram: () => {},
+      activeTexture: () => {},
+      getUniformLocation: (_p, name) => name,
+      uniform1i: () => {},
+      uniform1f: () => {},
+      uniform2f: () => {},
+      uniform4f: () => {},
+      uniform4fv: () => {},
+      uniform1fv: (loc, arr) => { if (loc === 'uW') stats.lastUW = Array.from(arr); },
+      drawArrays: () => {},
+      generateMipmap: () => { stats.mipmaps++; },
+    };
+    const canvas = {
+      width: 64,
+      height: 64,
+      clientWidth: 64,
+      clientHeight: 64,
+      getContext: () => gl,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    const { HardwareScene } = await importTs('src/components/your-pc/hardware-scene.ts');
+    const { PARTS } = await importTs('src/components/your-pc/scene.ts');
+    const makeLook = (hover = [], dim = 0) => ({
+      room: 1,
+      fans: 1,
+      parts: Object.fromEntries(PARTS.map((id) => [id, { on: 1, value: 0.5, tint: [1, 1, 1], recolor: 0 }])),
+      hover,
+      dim,
+      reveal: -1,
+      low: 1,
+      unlit: 1,
+    });
+
+    const flushRaf = () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(performance.now());
+    };
+
+    const sc = new HardwareScene(canvas);
+    assert.equal(await sc.use('hw'), true);
+    for (let i = 0; i < 10; i++) {
+      sc.setLook(makeLook());
+      flushRaf();
+    }
+    // Identical Look objects must compose only once
+    assert.equal(stats.mipmaps, 1);
+
+    // Hovering Mainboard (part 6) must NOT boost uW[7] (hw-off.webp)
+    sc.setLook(makeLook([6], 1));
+    flushRaf();
+    assert.ok(stats.lastUW[7] < 0.5, `Expected uW[7] dimmed (<0.5), got ${stats.lastUW[7]}`);
+
+    sc.destroy();
+    assert.equal(stats.texDeleted, stats.texCreated);
+    assert.equal(stats.fbDeleted, stats.fbCreated);
+    assert.equal(stats.progDeleted, stats.progCreated);
+    assert.equal(stats.shaderDeleted, stats.shaderCreated);
+  } finally {
+    delete globalThis.__hwTestFiles;
+    delete globalThis.__hwTestManifests;
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.Image = prevImg;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+    globalThis.matchMedia = prevMM;
+  }
+});
+
+test('Hardware production integration obeys CEO click-only & CSS isolation invariants', () => {
+  const hwTsx = fs.readFileSync(path.join(ypcDir, 'Hardware.tsx'), 'utf8');
+  const hwCss = fs.readFileSync(path.join(ypcDir, 'hardware.css'), 'utf8');
+  const shellTsx = fs.readFileSync(path.join(ypcDir, 'YourPcShell.tsx'), 'utf8');
+
+  // No ArrowLeft / ArrowRight keyboard shortcuts or kbd badges
+  assert.doesNotMatch(hwTsx, /['"]Arrow(?:Left|Right)['"]/);
+  assert.doesNotMatch(hwCss, /\bkbd\b/);
+
+  // your-pc.css imported before Hardware (hardware.css) in YourPcShell.tsx
+  assert.ok(shellTsx.indexOf("import './your-pc.css';") < shellTsx.indexOf("import { Hardware } from './Hardware';"));
+
+  // Every non-comment, non-@ rule in hardware.css is strictly scoped under .ypc-shell.ypc-hardware
+  const stripped = hwCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const selectors = stripped
+    .split('{')
+    .slice(0, -1)
+    .map((chunk) => chunk.split('}').pop().trim())
+    .filter((s) => s && !s.startsWith('@') && s !== 'to' && s !== 'from');
+  for (const sel of selectors) {
+    for (const part of sel.split(',')) {
+      assert.match(part.trim(), /^\.ypc-shell\.ypc-hardware\b/, `Unscoped selector in hardware.css: ${part.trim()}`);
+    }
+  }
+});
+
+test('rigBridge.ts useHardware exits loading with retryable error when boot checkPc fails', async () => {
+  const prevWin = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  const effects = [];
+  globalThis.__rbApiShouldFail = true;
+  try {
+    const mod = await importTs('src/components/your-pc/rigBridge.ts', {
+      react: `
+        export const createContext = (d) => ({ _d: d });
+        export const useContext = (c) => c._d;
+        export const useCallback = (fn) => fn;
+        export const useMemo = (fn) => fn();
+        export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}];
+        export const useEffect = (fn) => { globalThis.__rbEffects.push(fn); };
+        export const useSyncExternalStore = (_s, get) => get();
+      `,
+      '../../lib/api': `
+        export async function apiGet(p) {
+          if (p.startsWith('/api/hardware')) {
+            if (globalThis.__rbApiShouldFail) throw new Error('hardware offline');
+            return { hardware: { scannedAt: new Date().toISOString(), cpu: { name: 'CPU', manufacturer: '', socket: 'AM5', cores: 8, threads: 16, maxClockMhz: 4000, l2CacheKb: null, l3CacheKb: null, virtualizationEnabled: true }, motherboard: {}, os: { caption: 'Win11', version: '10', build: '26300', architecture: '64-bit', installDate: null }, gpus: [], memory: { totalInstalledBytes: 0, usableBytes: 0, modules: [] }, storage: [], network: [] } };
+          }
+          return { checks: [], targets: [], totalCount: 0, problems: [], summary: { bsodPowerCount: 0 }, unreadable: [] };
+        }
+        export async function apiPost() { return {}; }
+      `,
+      '../../lib/useSlowCheck': 'export const SLOW_CHECK_SECONDS = 30; export const closeSlowCheck = () => {}; export const startSlowCheck = () => {}; export const useSlowCheck = () => ({ startedAt: null, result: null, error: null });',
+      '../../lib/useTelemetry': 'export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null });',
+    });
+    const pcChecks = await importTs('src/lib/pcChecks.ts', {
+      react: 'export const useSyncExternalStore = (_s, get) => get();',
+      './api': `
+        export async function apiGet(p) {
+          if (p.startsWith('/api/hardware') && globalThis.__rbApiShouldFail) throw new Error('hardware offline');
+          return { hardware: { scannedAt: '', cpu: {}, motherboard: {}, os: {}, gpus: [], memory: { modules: [] }, storage: [], network: [] }, checks: [], targets: [], problems: [], summary: { bsodPowerCount: 0 }, unreadable: [] };
+        }
+      `,
+    });
+    // Use rigBridge's own verdict.checkAgain() so both modules share the bundled pcChecks store
+    globalThis.__rbEffects = effects;
+    mod.useVerdict().checkAgain();
+    await new Promise((r) => setTimeout(r, 40));
+    const failedRes = mod.useHardware();
+    assert.equal(failedRes.loading, false, 'Must not spin forever when boot checkPc failed');
+    assert.ok(failedRes.error && /try again/i.test(failedRes.error), `Expected retryable error, got: ${failedRes.error}`);
+
+    // Now verify recovery clears error when reload succeeds
+    globalThis.__rbApiShouldFail = false;
+    failedRes.reload();
+    await new Promise((r) => setTimeout(r, 40));
+    const recovered = mod.useHardware();
+    assert.equal(recovered.loading, false);
+    assert.equal(recovered.error, undefined);
+    assert.ok(recovered.data);
+    void pcChecks;
+  } finally {
+    delete globalThis.__rbApiShouldFail;
+    delete globalThis.__rbEffects;
+    globalThis.window = prevWin;
+  }
 });
 
 test('pcChecks.ts runs queued force:true re-checks even while a non-forced run is active', async () => {
