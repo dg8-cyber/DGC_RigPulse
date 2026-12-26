@@ -93,6 +93,9 @@ vec3 look(sampler2D t, vec2 uv, vec2 size, float k) {
 void main() {
   vec2 p = vec2(gl_FragCoord.x, uCanvas.y - gl_FragCoord.y); vec2 uv = p * uMap.xy + uMap.zw;
   vec3 c = look(uBase, vec2(uv.x, 1. - uv.y), uBaseSize, 1.);
+  // in a tall window the picture ends above the lower edge: it runs into a wide blur first, or its last row is drawn out into streaks
+  float below = smoothstep(.93, 1., uv.y);
+  if (below > 0.) { vec3 s = vec3(0); for (int j = -4; j <= 4; j++) s += textureLod(uBase, vec2(uv.x + float(j) * .03, 1. - min(uv.y, .97)), 6.5).rgb; c = mix(c, s / 9., below); }
   if (uNearMix > 0.) { vec2 q = (uv - uNearRect.xy) / uNearRect.zw; vec2 e = abs(q - .5) * 2.; float m = uNearMix * (1. - smoothstep(.72, 1., pow(pow(e.x, 4.) + pow(e.y, 4.), .25))); if (m > 0.) c = mix(c, look(uNear, vec2(q.x, 1. - q.y), uNearSize, uNearK), m); }
   c *= uExposure; c = neutral(c); float g = dot(c, LUM); c = clamp(mix(vec3(g), c, uSaturation), 0., 1.);
   // round and wide: the dark comes in long before the edge of the clear space and is full at it, where the text starts

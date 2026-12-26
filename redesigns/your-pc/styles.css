@@ -33,7 +33,7 @@ button:disabled { cursor: default; opacity: .55; }
 ul { list-style: none; padding: 0; }
 a { color: inherit; text-decoration: none; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: .6rem; }
-kbd { font: 500 1.3rem Inter, sans-serif; padding: .2rem .7rem; border-radius: .6rem; background: rgba(160, 190, 255, .12); color: var(--soft); }
+kbd { font: 500 max(1.3rem, 12px) Inter, sans-serif; padding: .2rem .7rem; border-radius: .6rem; background: rgba(160, 190, 255, .12); color: var(--soft); }
 
 /* ------------------------------------------------------------ header */
 .top {
