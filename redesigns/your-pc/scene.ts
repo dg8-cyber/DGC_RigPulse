@@ -36,6 +36,8 @@ export interface Look {
   reveal: number;
   /** How much light is left above `reveal`. */
   low: number;
+  /** The glow of the bars where they are not lit: 0 when the PC is offline and everything is out. */
+  unlit: number;
 }
 /** Where the base picture is on the canvas: a point of it at (x, y) in picture units (1600 x 1000) is at s * (x, y) + (tx, ty) css px. */
 export interface View { s: number; tx: number; ty: number }
@@ -73,14 +75,14 @@ void main() {
   { float b = 0., lit = 0.; vec4 t = vec4(1, 1, 1, 0); if (pg >= 2 && pg <= 6) { b = bar; lit = clamp((uValue[pg] - along) * 300. + .5, 0., 1.); t = uTint[pg]; } light += paint(layer(uL7, 7, uv), t) * uW[7] * mix(1., 1. - lit, b); }
   if (uReveal >= 0.) light *= mix(1., uLow, smoothstep(uReveal - .02, uReveal + .02, 1. - uv.y));
   // the part pointed at keeps its own surface lit by the room, while the room around it goes down
-  vec3 c = room * mix(1., 1. / max(1. - .8 * uDim, .05), uFocus[int(part)] * cov) + light;
+  vec3 c = room * mix(1., 1. / max(1. - .85 * uDim, .05), uFocus[int(part)] * cov) + light;
   o = vec4(c, 1);
 }`;
 // The end of home/art/post.glsl, with the bloom of the render, for the base picture and a close-up over it
 const PRESENT = `#version 300 es
 precision highp float;
 uniform sampler2D uBase, uNear; uniform vec2 uBaseSize, uNearSize; uniform float uNearK, uNearMix; uniform vec4 uNearRect, uMap; uniform vec2 uCanvas;
-uniform float uExposure, uBloom, uSaturation, uShade; uniform vec4 uClear; uniform float uSoft;
+uniform float uExposure, uBloom, uSaturation, uShade; uniform vec4 uClear;
 out vec4 o; ${LUM}
 vec3 neutral(vec3 c) { const float s = .76, d = .15; float x = min(c.r, min(c.g, c.b)); float k = x < .08 ? x - 6.25 * x * x : .04; c -= k; float p = max(c.r, max(c.g, c.b)); if (p < s) return c; float dd = 1. - s, np = 1. - dd * dd / (p + dd - s); c *= np / p; float g = 1. - 1. / (d * (p - np) + 1.); return mix(c, vec3(np), g); }
 vec3 look(sampler2D t, vec2 uv, vec2 size, float k) {
@@ -91,9 +93,10 @@ vec3 look(sampler2D t, vec2 uv, vec2 size, float k) {
 void main() {
   vec2 p = vec2(gl_FragCoord.x, uCanvas.y - gl_FragCoord.y); vec2 uv = p * uMap.xy + uMap.zw;
   vec3 c = look(uBase, vec2(uv.x, 1. - uv.y), uBaseSize, 1.);
-  if (uNearMix > 0.) { vec2 q = (uv - uNearRect.xy) / uNearRect.zw; vec2 e = min(q, 1. - q); float m = uNearMix * smoothstep(0., .06, min(e.x, e.y)); if (m > 0.) c = mix(c, look(uNear, vec2(q.x, 1. - q.y), uNearSize, uNearK), m); }
+  if (uNearMix > 0.) { vec2 q = (uv - uNearRect.xy) / uNearRect.zw; vec2 e = abs(q - .5) * 2.; float m = uNearMix * (1. - smoothstep(.72, 1., pow(pow(e.x, 4.) + pow(e.y, 4.), .25))); if (m > 0.) c = mix(c, look(uNear, vec2(q.x, 1. - q.y), uNearSize, uNearK), m); }
   c *= uExposure; c = neutral(c); float g = dot(c, LUM); c = clamp(mix(vec3(g), c, uSaturation), 0., 1.);
-  if (uShade > 0.) { float dx = max(uClear.x - p.x, p.x - uClear.z), dy = max(uClear.y - p.y, p.y - uClear.w); c *= 1. - uShade * .97 * smoothstep(-uSoft, 0., max(dx, dy)); }
+  // round and wide: the dark comes in long before the edge of the clear space and is full at it, where the text starts
+  if (uShade > 0.) { vec2 a = abs(p - (uClear.xy + uClear.zw) * .5) / max((uClear.zw - uClear.xy) * .5, vec2(1)); float n = pow(pow(a.x, 3.) + pow(a.y, 3.), 1. / 3.); c *= 1. - uShade * .97 * smoothstep(.4, 1., n); }
   // the night around the PC never goes fully black: the navy of the chosen picture
   c = max(c, vec3(.0006, .004, .013));
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
@@ -259,7 +262,7 @@ export class Scene {
     // keep the last part lit while the rest comes back
     const hover = target.hover.length ? target.hover : dim > 0 ? from.hover : [];
     // the slow check's line moves with its own clock
-    this.look = { room: go(from.room, target.room), fans: go(from.fans, target.fans), parts, hover, dim, reveal: target.reveal, low: go(from.low, target.low) };
+    this.look = { room: go(from.room, target.room), fans: go(from.fans, target.fans), parts, hover, dim, reveal: target.reveal, low: go(from.low, target.low), unlit: go(from.unlit, target.unlit) };
     if (!moving) this.look = target;
     return moving;
   }
@@ -317,7 +320,7 @@ export class Scene {
     set.layers.forEach((t, i) => { if (!t) rects[i * 4 + 2] = 0; });
     gl.uniform4fv(u('uRect'), rects);
     const w = new Float32Array(8), spill = new Float32Array(8), value = new Float32Array(8), tint = new Float32Array(32);
-    w[0] = look.room; w[1] = look.fans; w[7] = look.room > 0 ? 1 : 0;
+    w[0] = look.room; w[1] = look.fans; w[7] = look.room > 0 ? look.unlit : 0;
     for (let g = 0; g < 8; g++) tint.set([1, 1, 1, 0], g * 4);
     for (const id of PARTS) {
       const g = PART_INDEX[id] + 1, l = look.parts[id];
@@ -330,7 +333,7 @@ export class Scene {
     // pointing: the part's light grows, everything else (fans and room too) goes down to about a third
     if (look.dim > 0) {
       const lit = new Set(look.hover.map((n) => n + 1));
-      for (let g = 0; g < 8; g++) w[g] *= lit.has(g) ? 1 + 1.2 * look.dim : 1 - .8 * look.dim;
+      for (let g = 0; g < 8; g++) w[g] *= lit.has(g) ? 1 + 1.2 * look.dim : 1 - .85 * look.dim;
     }
     gl.uniform1fv(u('uW'), w);
     gl.uniform1fv(u('uSpill'), spill);
@@ -383,7 +386,6 @@ export class Scene {
     const [x0, y0, x1, y1] = this.shade.rect;
     gl.uniform1f(u('uShade'), this.shade.amount);
     gl.uniform4f(u('uClear'), x0 * dpr, y0 * dpr, x1 * dpr, y1 * dpr);
-    gl.uniform1f(u('uSoft'), 90 * dpr);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.onDraw?.();
   }

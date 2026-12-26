@@ -144,7 +144,7 @@ footer.fine .unknown svg { color: var(--faint); }
 /* ------------------------------------------------------------ panels */
 .col.panelbox {
   top: calc(var(--oy) + 10.4rem); bottom: calc(var(--oy) + 3.2rem); width: 52rem; overflow: auto; overscroll-behavior: contain;
-  padding: .6rem 2rem 2rem .6rem; margin: -.6rem 0 0 -.6rem; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent;
+  padding: .6rem 2rem 2rem .6rem; margin: -.6rem 0 0 -.6rem; mask-image: linear-gradient(to bottom, #000 calc(100% - 3.2rem), transparent);
   animation: arrive .3s ease both;
 }
 @keyframes arrive { from { opacity: 0; transform: translateX(-1.2rem); } }
@@ -304,13 +304,13 @@ html.is-narrow .top nav a[aria-current] { background: var(--fill-2); }
   html.is-narrow .find span, html.is-narrow .find kbd { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   html.is-narrow .find { padding: 0 1.3rem; }
 }
-.col.left.all { bottom: calc(var(--oy) + 3.2rem); overflow: auto; overscroll-behavior: contain; padding-right: 1.2rem; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .25) transparent; }
+.col.left.all { bottom: calc(var(--oy) + 3.2rem); overflow: auto; overscroll-behavior: contain; padding-right: 1.2rem; mask-image: linear-gradient(to bottom, #000 calc(100% - 3.2rem), transparent); padding-bottom: 3.2rem; }
 ul.look li.more { border-bottom: 0; padding-left: 3.9rem; }
 /* "Free up" stays in sight while the list scrolls under it */
-.cleaner .act { position: sticky; bottom: 0; z-index: 2; padding: .4rem 0 1.6rem; background: rgb(2, 13, 30); border-top: 1px solid var(--line); }
-.narrow .cleaner .act { bottom: 0; }
+.cleaner .act { position: sticky; bottom: 0; z-index: 2; padding: .4rem 0 3.6rem; background: rgb(2, 13, 30); border-top: 1px solid var(--line); }
+.narrow .cleaner .act { bottom: 0; padding-bottom: 1.6rem; }
 .phead .reason { margin-top: .4rem; font-size: 1.6rem; font-weight: 600; color: var(--look); }
-html.is-roomy .top { left: 0; width: 100vw; padding: 0 9.6rem 0 4.4rem; }
+html.is-roomy .top { left: 0; width: 100vw; padding: 0 7.2rem; }
 /* one column: the PC comes right under the headline */
 @media (max-width: 899px) {
   .narrow .flow { row-gap: 0; }
@@ -321,8 +321,15 @@ html.is-roomy .top { left: 0; width: 100vw; padding: 0 9.6rem 0 4.4rem; }
   .narrow .flow > .numbers, .narrow .flow > footer.fine, .narrow .flow > .panelbox { order: 3; margin-top: 3.2rem; }
   .narrow .flow > .panelbox { order: 0; margin-top: 0; }
 }
-.col.panelbox, .col.left.all { scrollbar-color: transparent transparent; transition: scrollbar-color .2s; }
-.col.panelbox:hover, .col.panelbox.scrolling, .col.left.all:hover, .col.left.all.scrolling { scrollbar-color: rgba(160, 190, 255, .3) transparent; }
+/* a thin, faint scrollbar that shows only while the pointer is over the column or it scrolls */
+.col.panelbox::-webkit-scrollbar, .col.left.all::-webkit-scrollbar { width: 4px; background: transparent; }
+.col.panelbox::-webkit-scrollbar-button, .col.left.all::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.col.panelbox::-webkit-scrollbar-thumb, .col.left.all::-webkit-scrollbar-thumb { background: transparent; border-radius: 2px; }
+.col.panelbox:hover::-webkit-scrollbar-thumb, .col.panelbox.scrolling::-webkit-scrollbar-thumb, .col.left.all:hover::-webkit-scrollbar-thumb, .col.left.all.scrolling::-webkit-scrollbar-thumb { background: rgba(160, 190, 255, .22); }
+@supports not selector(::-webkit-scrollbar) {
+  .col.panelbox, .col.left.all { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  .col.panelbox:hover, .col.panelbox.scrolling, .col.left.all:hover, .col.left.all.scrolling { scrollbar-color: rgba(160, 190, 255, .22) transparent; }
+}
 .wide.laptop .numbers .dbar { position: absolute; right: 0; top: 50%; width: 44rem; height: .8rem; margin-top: -.4rem; border-radius: 1rem; background: var(--fill-2); overflow: hidden; }
 .wide.laptop .numbers .dbar i { display: block; height: 100%; border-radius: 1rem; background: #4a8bff; }
 .wide.laptop .numbers .dbar i.look { background: var(--look); }

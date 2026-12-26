@@ -112,5 +112,6 @@ export function lightsFor({ signals, drives, findings, offline, checked, slow, h
     dim: hover ? 1 : blamed ? .85 : 0,
     reveal: running ? .1 + slow.progress * .75 : -1,
     low: running ? .1 : 1,
+    unlit: offline ? 0 : 1,
   };
 }

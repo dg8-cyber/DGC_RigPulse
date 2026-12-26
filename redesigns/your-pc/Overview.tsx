@@ -33,7 +33,7 @@ function Spark({ values, color }: { values: number[]; color: string }) {
   const hi = Math.max(...v) * 1.15 || 1, lo = Math.min(...v) * .6;
   const sm = v.map((_, i) => { const a = v.slice(Math.max(0, i - 1), i + 2); return a.reduce((x, y) => x + y, 0) / a.length; });
   const d = sm.map((y, i) => `${i ? 'L' : 'M'}${(i / (sm.length - 1) * 72).toFixed(1)} ${(1 + 28 - ((y - lo) / Math.max(1e-6, hi - lo)) * 28).toFixed(1)}`).join('');
-  return <svg className="spark" width="72" height="30" viewBox="0 0 72 30" fill="none" aria-hidden><path d={d} stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+  return <svg className="spark" width="72" height="30" viewBox="0 0 72 30" preserveAspectRatio="none" fill="none" aria-hidden><path d={d} stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
 export interface RowData { id: Row; name: string; value: string; note: string; look: boolean; reason?: string; history: number[] | null; spread: string | null; signal?: Signal; drive?: Drive }

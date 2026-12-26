@@ -124,7 +124,7 @@ function Processor() {
         ))}
       </div>
       <Facts items={[
-        ['Top speed', profile?.cpuMaxMhz ? `${(profile.cpuMaxMhz / 1000).toFixed(1)} GHz` : null],
+        ['Speed', profile?.cpuMaxMhz ? `${(profile.cpuMaxMhz / 1000).toFixed(1)} GHz` : null],
         ['Cores and threads', profile ? `${profile.cpuCores} cores, ${profile.cpuThreads} threads` : null],
         ['Temperature', 'Windows does not report it for this processor'],
       ]} />
@@ -188,7 +188,7 @@ function DrivePart({ row, findings, storage, disk }: { row: RowData; findings: P
         <section className="block">
           <Facts items={[
             ['Free', `${formatBytes(d.freeBytes)} (${pct(d.freePct)})`],
-            ['Used', `${formatBytes(d.totalBytes - d.freeBytes)} of ${formatBytes(d.totalBytes, 0)}`],
+            ['Used', `${formatBytes(d.totalBytes - d.freeBytes)} of ${formatBytes(d.totalBytes, d.totalBytes >= 1e12 ? 1 : 0)}`],
             ['Temperature', smart?.temperatureC != null ? `${smart.temperatureC} °C` : null],
             ['Life left', smart?.healthRemainingPct != null ? pct(smart.healthRemainingPct) : null],
             ['Health', storage?.healthStatus ?? null],
@@ -208,7 +208,7 @@ function Cleaner({ drive, finding }: { drive: string; finding: PcFinding | null 
   const isAdmin = useAdmin();
   const [picked, setPicked] = useState<Set<string> | null>(null);
   const [step, setStep] = useState<'pick' | 'ask' | 'busy'>('pick');
-  const [done, setDone] = useState<{ freed: number; skipped: Array<{ name: string; why: string }> } | null>(null);
+  const [done, setDone] = useState<{ freed: number; files: number; failed: Array<{ name: string; why: string }> } | null>(null);
   const [fail, setFail] = useState<string | null>(null);
   const here = (data?.targets ?? []).filter((t) => t.exists !== false && t.bytes > 0 && t.paths.every((p) => p.toUpperCase().startsWith(drive.toUpperCase())));
   const lockedWhy = (t: CleanerTarget) => t.blockedReason ?? (t.requiresAdmin && !isAdmin ? 'Needs an administrator.' : null);
@@ -220,18 +220,18 @@ function Cleaner({ drive, finding }: { drive: string; finding: PcFinding | null 
     setStep('busy'); setFail(null);
     try {
       const r = await act.clean([...chosen]);
-      setDone({ freed: r.totalBytesFreed, skipped: r.outcomes.filter((o) => !o.ok || o.skipped > 0).map((o) => ({ name: o.name, why: o.error ?? (o.skipped ? `${o.skipped} ${o.skipped === 1 ? 'file was' : 'files were'} in use` : 'It could not be cleaned') })) });
+      setDone({ freed: r.totalBytesFreed, files: r.outcomes.reduce((a, o) => a + (o.skipped || 0), 0), failed: r.outcomes.filter((o) => !o.ok).map((o) => ({ name: o.name, why: o.error ?? 'It could not be cleaned.' })) });
       setPicked(null);
     } catch (e) { setFail(e instanceof Error ? e.message : String(e)); }
     setStep('pick');
   };
   return (
     <section className="block cleaner">
-      <h3>What can go</h3>
+      <h3>{done ? 'Cleaned' : 'What can go'}</h3>
       {done && (
         <div className="result" role="status">
-          <p><strong>{formatBytes(done.freed)} freed.</strong>{done.skipped.length === 0 ? ' Nothing was skipped.' : ''}</p>
-          {done.skipped.length > 0 && <ul className="skipped">{done.skipped.map((s) => <li key={s.name}><b>{s.name}</b> was skipped. {s.why}</li>)}</ul>}
+          <p><strong>{formatBytes(done.freed)} freed.</strong> {done.files === 0 ? 'Nothing was skipped.' : `${done.files.toLocaleString()} recent or in-use ${done.files === 1 ? 'file was' : 'files were'} skipped.`}</p>
+          {done.failed.length > 0 && <ul className="skipped">{done.failed.map((s) => <li key={s.name}><b>{s.name}</b> could not be cleaned. {s.why}</li>)}</ul>}
         </div>
       )}
       {fail && <p className="said" role="alert">{fail}</p>}
