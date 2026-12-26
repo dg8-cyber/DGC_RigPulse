@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>RigPulse Hardware, C: one part at a time</title><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="hw.css">
+<style>
+.part{position:absolute;left:72px;top:124px;width:600px;z-index:2}
+.part .eyebrow{display:flex;align-items:center;gap:9px;color:#fff}.part .eyebrow svg{color:var(--glow)}.part .eyebrow span{color:var(--soft)}
+h1{margin-top:14px;font-size:60px;line-height:1;font-weight:600;letter-spacing:-.045em}h1+p{margin-top:12px;font-size:18px;color:var(--soft);letter-spacing:-.01em}
+.big{display:grid;grid-template-columns:repeat(3,auto);justify-content:start;gap:0 40px;margin-top:38px}.big strong{display:block;font-size:54px;line-height:1;font-weight:600;letter-spacing:-.045em}.big span{display:block;margin-top:8px;font-size:15px;line-height:1.35;color:var(--soft)}.big .look strong{color:var(--look)}
+.part dl.facts{margin-top:30px;padding-top:20px;border-top:1px solid var(--line);max-width:440px}
+.find{position:relative}.todo{display:flex;align-items:center;gap:16px;margin-top:26px;padding:16px 18px;border-radius:18px;background:rgba(255,162,74,.08);border:1px solid rgba(255,162,74,.22);max-width:520px}.todo svg{color:var(--look);flex:none}.todo div{flex:1}.todo h2{font-size:16px;font-weight:600}.todo p{margin-top:3px;font-size:15px;color:var(--soft)}
+.rail{position:absolute;z-index:2;display:flex;gap:10px;align-items:stretch}
+.chip{display:flex;align-items:center;gap:12px;padding:8px 16px 8px 8px;border-radius:18px;background:rgba(8,13,26,.82);border:1px solid var(--line);text-align:left;backdrop-filter:blur(8px)}.chip img{width:84px;height:56px;border-radius:12px;object-fit:cover;flex:none}
+.chip h3{font-size:14px;font-weight:500;color:var(--soft);white-space:nowrap}.chip strong{display:block;margin-top:2px;font-size:17px;font-weight:600;letter-spacing:-.015em;white-space:nowrap}.chip.look strong{color:var(--look)}
+.chip.on{background:#0c1a26;border-color:rgba(56,232,210,.6);box-shadow:0 0 0 4px rgba(56,232,210,.12)}.chip.on h3{color:var(--glow)}
+.nav{position:absolute;z-index:2;display:flex;align-items:center;gap:10px;font-size:14px;color:var(--faint)}.nav .r{width:40px;height:40px;border-radius:20px;display:grid;place-items:center;background:rgba(160,190,255,.12);color:#fff}
+.tools{position:absolute;z-index:2;top:124px;display:flex;gap:10px;align-items:center}
+</style>
+<div class="art" id="art"></div>
+<div id="head"></div>
+<section class="part" id="part"></section>
+<div class="tools" id="tools"></div>
+<div class="nav" id="nav"></div>
+<div class="rail" id="rail"></div>
+<script src="kit.js"></script><script src="hw.js"></script><script>
+const W = innerWidth, H = innerHeight, wide = W / H > 2, E = wide ? Math.max(72, (W - 2600) / 2) : 72;
+document.querySelector('#part').style.left = E + 'px';
+document.querySelector('#art').style.backgroundImage = `url(img/c${wide ? '-wide' : ''}.webp)`;
+document.querySelector('#head').outerHTML = header();
+const c = HW.driveC;
+document.querySelector('#part').innerHTML = `<div class="eyebrow">${icon('hard-drive', 19)}Drive C: <span>· ${c.label}</span></div>
+<h1>${c.short}</h1><p>${c.kind}, the drive Windows is on</p>
+<div class="big"><div><strong>${c.health}%</strong><span>health left</span></div><div><strong>${c.temp} °C</strong><span>safe up to ${c.tempMax} °C</span></div><div class="look"><strong>${c.free}</strong><span>free of ${c.size}</span></div></div>
+<dl class="facts"><dt>Switched on for</dt><dd>${c.hours} hours</dd><dt>Read and write errors</dt><dd>None</dd><dt>Firmware</dt><dd>${c.firmware}</dd></dl>
+<div class="todo">${icon('hard-drive', 22, 1.8)}<div><h2>Drive C: is getting full</h2><p>6.4 GB of junk files can go.</p></div><button class="b go">Free up space</button></div>`;
+const tools = document.querySelector('#tools'); tools.innerHTML = `<small style="font-size:14px;color:var(--faint);margin-right:6px">Scanned 2 minutes ago</small><button class="b ghost">${icon('refresh-cw', 17)}Scan again</button><button class="b">${icon('copy', 17)}Copy PC specs</button>`; tools.style.right = E + 'px';
+const chips = [['t-cpu', 'Processor', `${HW.cpu.load}%`], ['t-board', 'Mainboard', 'B550'], ['t-memory', 'Memory', `${HW.memory.used}%`], ['t-gpu', 'Graphics', `${HW.gpu.temp} °C`], ['t-driveC', 'Drive C:', `${c.free} free`, 'on look'], ['t-driveD', 'Drive D:', `${HW.driveD.free} free`], ['t-net', 'Network', HW.net.link]];
+const rail = document.querySelector('#rail'); rail.innerHTML = chips.map(([img, name, value, st]) => `<button class="chip ${st ?? ''}"><img src="img/${img}.webp" alt=""><div><h3>${name}</h3><strong>${value}</strong></div></button>`).join('');
+rail.style.cssText = `left:50%;transform:translateX(-50%);bottom:${wide ? 52 : 36}px`;
+const nav = document.querySelector('#nav'); nav.innerHTML = `<button class="r" aria-label="Previous part">${icon('arrow-left', 18)}</button><button class="r" aria-label="Next part">${icon('arrow-right', 18)}</button><span style="margin-left:4px">or the arrow keys</span>`;
+const rr = rail.getBoundingClientRect(); nav.style.cssText = `left:${rr.right - 210}px;top:${rr.top - 58}px`;
+</script></html>

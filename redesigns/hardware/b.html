@@ -1,0 +1,59 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>RigPulse Hardware, B: every part on the table</title><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="hw.css">
+<style>
+.intro{position:absolute;left:72px;top:124px;right:560px;display:flex;align-items:flex-end;gap:40px;z-index:2}
+h1{font-size:52px;line-height:1;font-weight:600;letter-spacing:-.045em}.intro p{margin-top:12px;font-size:18px;line-height:1.4;color:var(--soft);letter-spacing:-.01em}
+.acts{position:absolute;z-index:2;display:flex;align-items:center;gap:10px}
+.tag{position:absolute;z-index:2;transform:translate(-50%,0);text-align:center;white-space:nowrap}.tag.up{transform:translate(-50%,-100%)}
+.tag h3{font-size:15px;font-weight:500;color:var(--soft)}.tag strong{display:block;margin-top:2px;font-size:22px;line-height:1.15;font-weight:600;letter-spacing:-.025em}.tag.look strong{color:var(--look)}
+.tag.on h3{color:var(--glow)}.tag.on strong{font-size:22px}
+.tag small{display:block;margin-top:1px;font-size:13px;color:var(--faint)}
+.dot{position:absolute;z-index:2;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid #fff;background:rgba(4,8,18,.6)}
+#wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}#wires path{fill:none;stroke:rgba(225,235,255,.45);stroke-width:1.25}
+.panel{position:absolute;z-index:3;padding:28px 30px 26px;border-radius:24px;background:rgba(8,13,26,.9);border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.45);backdrop-filter:blur(14px)}
+.panel .top{display:flex;justify-content:space-between;align-items:center}.panel .top .eyebrow{display:flex;align-items:center;gap:9px;color:#fff}.panel .top .eyebrow svg{color:var(--glow)}
+.panel .x{width:34px;height:34px;border-radius:17px;display:grid;place-items:center;background:rgba(160,190,255,.1);color:var(--soft)}
+.panel h2{margin-top:16px;font-size:34px;line-height:1.08;font-weight:600;letter-spacing:-.035em}.panel h2+p{margin-top:8px;font-size:15px;color:var(--soft)}
+.nums{display:grid;grid-template-columns:1fr 1fr;margin-top:22px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.nums div{padding:16px 0}.nums div+div{padding-left:22px;border-left:1px solid var(--line)}
+.nums strong{display:block;font-size:40px;line-height:1;font-weight:600;letter-spacing:-.04em}.nums span{display:block;margin-top:6px;font-size:14px;color:var(--soft)}.nums svg{display:block;margin-top:10px}
+.panel dl{margin-top:20px}.panel .state{display:flex;align-items:center;gap:8px;margin-top:20px;padding:12px 14px;border-radius:14px;background:rgba(94,230,168,.08);font-size:15px;color:#d9fbe9}.panel .state svg{color:var(--ok)}
+.keys{display:flex;align-items:center;gap:8px;margin-top:18px;font-size:14px;color:var(--faint)}.keys kbd+kbd,.keys kbd:nth-of-type(2){margin-left:10px}.hint{position:absolute;z-index:2;display:flex;align-items:center;gap:8px;font-size:14px;color:var(--faint)}
+</style>
+<div class="art" id="art"></div>
+<div id="head"></div>
+<section class="intro"><div><h1>Your parts</h1><p>All seven are working. Click one to bring it forward.</p></div></section>
+<div class="acts" id="acts"><button class="b go">${'copy'}</button></div>
+<svg id="wires"></svg><div id="tags"></div>
+<aside class="panel" id="panel"></aside>
+<script src="kit.js"></script><script src="hw.js"></script><script>
+const W = innerWidth, H = innerHeight, wide = W / H > 2, E = wide ? Math.max(72, (W - 2600) / 2) : 72;
+document.querySelector('.intro').style.left = E + 'px';
+const cam = wide ? { az: 0, el: 48, look: [-.1, 0, -.3], zoom: 4.6, shift: [-.14, -.12] } : { az: 0, el: 48, look: [-.1, 0, -.3], zoom: 3.9, shift: [-.215, -.175] };
+document.querySelector('#art').style.backgroundImage = `url(img/b${wide ? '-wide' : ''}.webp)`;
+document.querySelector('#head').outerHTML = header();
+const at = projector(cam, W, H);
+// [name, value, small note, where the tag goes (a point on the floor), above?, state]
+const tags = [
+  ['Mainboard', 'Secure Boot on', 'ASUS TUF B550-PLUS', [-1.78, .45, -2.55], 1],
+  ['Graphics', `${HW.gpu.load}% · ${HW.gpu.temp} °C`, HW.gpu.short, [1.66, 1.2, -1.9], 1, 'on'],
+  ['Processor', `${HW.cpu.load}%`, 'Ryzen 5 5600X', [-2.72, 0, 1.24]],
+  ['Memory', `${HW.memory.used}% in use`, '2 × 8 GB DDR4', [-1.36, 0, 1.24]],
+  ['Drive C:', `${HW.driveC.free} free`, 'Samsung 980 PRO', [.12, 0, 1.24], 0, 'look'],
+  ['Drive D:', `${HW.driveD.free} free`, 'Crucial MX500', [1.62, 0, 1.24]],
+];
+let html = ''; for (const [name, value, note, p, up, state] of tags) { const [x, y] = at(p); html += `<div class="tag ${up ? 'up' : ''} ${state ?? ''}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><h3>${name}</h3><strong>${value}</strong><small>${note}</small></div>`; }
+// the network adapter is a chip on the mainboard: a dot on it, its tag above the board's left edge
+const [nx, ny] = at([-2.86, .05, -.9]), lx = wide ? Math.max(E, at([-3.3, 0, -1.2])[0] - 10) : E, ly = at([-1.78, .45, -2.55])[1];
+html += `<i class="dot" style="left:${nx}px;top:${ny}px"></i><div class="tag up" style="left:${lx}px;top:${ly}px;transform:translate(0,-100%);text-align:left"><h3>Network</h3><strong>${HW.net.link}</strong><small>a chip on the mainboard</small></div>`;
+document.querySelector('#tags').innerHTML = html;
+document.querySelector('#wires').innerHTML = `<path d="M${nx - 9} ${ny}H${lx + 2}V${ly + 14}"/>`;
+const pw = 404, px = W - E - pw, py = wide ? 150 : 128;
+const panel = document.querySelector('#panel'); panel.style.cssText = `left:${px}px;top:${py}px;width:${pw}px`;
+const g = HW.gpu;
+panel.innerHTML = `<div class="top"><span class="eyebrow">${icon('monitor', 19)}Graphics</span><button class="x" aria-label="Put it back">${icon('x', 17)}</button></div>
+<h2>${g.short}</h2><p>NVIDIA · ${g.vram} of its own memory</p>
+<div class="nums"><div><strong>${g.load}%</strong><span>busy now</span>${spark(PC.gpu, 140, 26)}</div><div><strong>${g.temp} °C</strong><span>temperature</span></div></div>
+<dl class="facts"><dt>Screen</dt><dd>${g.screen} at ${g.hz}</dd><dt>Driver</dt><dd>${g.driver}</dd><dt>Driver date</dt><dd>${g.driverDate}</dd></dl>
+<div class="state">${icon('circle-check', 18)}Windows says it is working</div><div class="keys"><kbd class="k">Tab</kbd> next part <kbd class="k">Esc</kbd> put it back</div>`;
+const acts = document.querySelector('#acts'); acts.innerHTML = `<button class="b go">${icon('copy', 17)}Copy PC specs</button><button class="b ghost">${icon('refresh-cw', 17)}Scan again</button><small style="font-size:14px;color:var(--faint);margin-left:6px">Scanned 2 minutes ago</small>`;
+acts.style.cssText = `left:${E + 518}px;top:${wide ? 196 : 180}px`;
+</script></html>

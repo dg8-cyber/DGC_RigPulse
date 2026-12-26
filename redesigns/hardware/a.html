@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>RigPulse Hardware, A: walk through your PC</title><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="hw.css">
+<style>
+.intro{position:absolute;left:72px;top:128px;width:420px;z-index:2}
+h1{font-size:60px;line-height:1;font-weight:600;letter-spacing:-.045em}.intro p{margin-top:16px;font-size:19px;line-height:1.4;color:var(--soft);letter-spacing:-.01em}
+.acts{display:flex;align-items:center;gap:10px;margin-top:24px}.acts small{margin-left:8px;font-size:14px;color:var(--faint)}
+#wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}#wires path{fill:none;stroke:var(--glow);stroke-width:1.5}
+.pin{position:absolute;z-index:2;display:flex;align-items:center;gap:10px;transform:translate(-11px,-50%)}.pin.left{flex-direction:row-reverse;transform:translate(calc(-100% + 11px),-50%)}
+.pin i{flex:none;width:22px;height:22px;border-radius:50%;border:2px solid #fff;display:grid;place-items:center;background:rgba(4,8,18,.55);box-shadow:0 0 0 4px rgba(4,8,18,.35)}.pin i::after{content:"";width:6px;height:6px;border-radius:50%;background:#fff}
+.pin span{display:flex;align-items:baseline;gap:8px;height:34px;align-items:center;padding:0 13px;border-radius:17px;background:rgba(7,11,22,.86);border:1px solid var(--line);font-size:14px;font-weight:500;color:var(--soft);white-space:nowrap;backdrop-filter:blur(6px)}.pin span b{color:#fff;font-weight:600}
+.pin.look i{border-color:var(--look)}.pin.look i::after{background:var(--look)}.pin.look span b{color:var(--look)}
+.pin.on i{width:30px;height:30px;border-color:var(--glow);box-shadow:0 0 0 6px rgba(56,232,210,.18),0 0 26px rgba(56,232,210,.55)}.pin.on i::after{background:var(--glow);width:8px;height:8px}.pin.on{transform:translate(-15px,-50%)}.pin.on.left{transform:translate(calc(-100% + 15px),-50%)}
+.pin.on span{background:#0c1a26;border-color:rgba(56,232,210,.55);color:#fff}
+.panel{position:absolute;z-index:3;padding:28px 30px 24px;border-radius:24px;background:rgba(8,13,26,.9);border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.45);backdrop-filter:blur(14px)}
+.panel .top{display:flex;justify-content:space-between;align-items:center}.panel .top .eyebrow{display:flex;align-items:center;gap:9px;color:#fff}.panel .top .eyebrow svg{color:var(--glow)}.panel .top small{font-size:14px;color:var(--faint)}
+.panel h2{margin-top:16px;font-size:40px;line-height:1.05;font-weight:600;letter-spacing:-.035em}.panel h2+p{margin-top:8px;font-size:15px;line-height:1.45;color:var(--soft)}
+.live{display:flex;align-items:flex-end;gap:16px;margin-top:22px;padding:18px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.live strong{font-size:44px;line-height:.9;font-weight:600;letter-spacing:-.04em}.live div{flex:1;font-size:15px;color:var(--soft);line-height:1.35}.live svg{margin-bottom:4px}
+.sticks{margin-top:18px;display:grid;gap:10px}.stick{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:16px;background:rgba(160,190,255,.06);border:1px solid rgba(190,210,255,.1)}.stick svg{color:var(--glow);flex:none}.stick div{flex:1;min-width:0}.stick h3{font-size:15px;font-weight:600}.stick p{margin-top:3px;font-size:14px;color:var(--soft)}.stick em{font-style:normal;text-align:right;font-size:15px;font-weight:600;line-height:1.35}.stick em small{display:block;font-size:14px;font-weight:400;color:var(--soft)}
+.step{display:flex;align-items:center;justify-content:space-between;margin-top:20px}.step .b{height:40px;padding:0 16px}.step .hint{font-size:14px;color:var(--faint);display:flex;align-items:center;gap:6px}
+.index{position:absolute;left:72px;width:356px;z-index:2;border-top:1px solid var(--line)}.index li{display:flex;align-items:center;gap:14px;height:50px;padding:0 12px;margin:0 -12px;border-radius:12px;border-bottom:1px solid rgba(190,210,255,.08)}
+.index li>svg:first-child{color:var(--faint);flex:none}.index li div{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px}.index b{font-size:15px;font-weight:600;white-space:nowrap}.index span{font-size:14px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.index li>svg:last-child{color:var(--ok);flex:none}.index li.look>svg:last-child{color:var(--look)}.index li.on{background:rgba(56,232,210,.1);border-bottom-color:transparent}.index li.on>svg:first-child{color:var(--glow)}
+</style>
+<div class="art" id="art"></div>
+<div id="head"></div>
+<section class="intro"><h1>Inside your PC</h1><p>Seven parts, all working. Drive C: is the one to watch: it is getting full.</p>
+<div class="acts"><button class="b go" id="copy"></button><button class="b ghost" id="scan"></button></div><div class="acts" style="margin-top:12px"><small style="margin:0">Scanned 2 minutes ago</small></div></section>
+<ul class="index" id="index"></ul>
+<svg id="wires"></svg><div id="pins"></div>
+<aside class="panel" id="panel"></aside>
+<script src="kit.js"></script><script src="hw.js"></script><script>
+const W = innerWidth, H = innerHeight, wide = W / H > 2, E = wide ? Math.max(72, (W - 2600) / 2) : 72;
+document.querySelector('.intro').style.left = E + 'px';
+const cam = wide ? { az: 11, el: 15, look: [.05, 2.5, .1], zoom: 3.6, shift: [0, -.06] } : { az: 11, el: 15, look: [.05, 2.5, .1], zoom: 3.15, shift: [.02, -.085] };
+document.querySelector('#art').style.backgroundImage = `url(img/a${wide ? '-wide' : ''}.webp)`;
+document.querySelector('#head').outerHTML = header();
+document.querySelector('#copy').innerHTML = icon('copy', 17) + 'Copy PC specs'; document.querySelector('#scan').innerHTML = icon('refresh-cw', 17) + 'Scan again';
+const at = projector(cam, W, H);
+const list = [['cpu', 'Processor', 'AMD Ryzen 5 5600X'], ['circuit-board', 'Mainboard', 'ASUS TUF GAMING B550-PLUS'], ['memory-stick', 'Memory', '2 × 8 GB DDR4', 'on'], ['monitor', 'Graphics', 'NVIDIA GeForce RTX 3060'], ['hard-drive', 'Drive C:', 'Samsung 980 PRO, getting full', 'look'], ['hard-drive', 'Drive D:', 'Crucial MX500'], ['network', 'Network', 'Realtek 2.5GbE']];
+const index = document.querySelector('#index'); index.innerHTML = list.map(([i, n, m, st]) => `<li class="${st ?? ''}">${icon(i, 18)}<div><b>${n}</b><span>${m}</span></div>${st === 'look' ? icon('circle-alert', 18) : icon('circle-check', 18)}</li>`).join('');
+index.style.top = (wide ? 420 : 392) + 'px'; index.style.left = E + 'px';
+const parts = [
+  ['Processor', `${HW.cpu.load}%`, [-.9, 3.2, -.2], 'left'],
+  ['Mainboard', 'Secure Boot on', [.22, 2.43, -.53], ''],
+  ['Memory', `${HW.memory.used}%`, [-.12, 3.02, -.12], '', 'on'],
+  ['Graphics', `${HW.gpu.temp} °C`, [-1.48, 1.5, .86], 'left'],
+  ['Drive C:', `${HW.driveC.free} free`, [-.5, 2.2, -.44], 'left', 'look'],
+  ['Drive D:', `${HW.driveD.free} free`, [1.15, 1.08, 1.03], ''],
+  ['Network', HW.net.link, [-1.64, 2.62, -.47], 'left'],
+];
+let pins = ''; let on;
+for (const [name, value, p, side, state] of parts) { const [x, y] = at(p); if (state === 'on') on = [x, y]; pins += `<div class="pin ${side} ${state ?? ''}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><i></i><span>${name}<b>${value}</b></span></div>`; }
+document.querySelector('#pins').innerHTML = pins;
+const pw = 392, px = W - (wide ? E : 64) - pw, py = wide ? 170 : 150;
+const panel = document.querySelector('#panel'); panel.style.cssText = `left:${px}px;top:${py}px;width:${pw}px`;
+const m = HW.memory;
+panel.innerHTML = `<div class="top"><span class="eyebrow">${icon('memory-stick', 19)}Memory</span><small>3 of 7</small></div>
+<h2>${m.total} ${m.type}</h2><p>Two Corsair sticks at 3200 MHz. Windows can use ${m.usable} of it.</p>
+<div class="live"><strong>${m.used}%</strong><div>in use now<br>${m.free} free</div>${spark(PC.memory, 96, 30)}</div>
+<div class="sticks">${m.sticks.map((s) => `<div class="stick">${icon('memory-stick', 22, 1.8)}<div><h3>${s.slot} · ${s.bank}</h3><p>${s.maker} ${s.part}</p></div><em>${s.size}<small>${s.speed}</small></em></div>`).join('')}</div>
+<div class="step"><button class="b">${icon('arrow-left', 17)}Mainboard</button><span class="hint"><kbd class="k">←</kbd><kbd class="k">→</kbd></span><button class="b">Graphics${icon('arrow-right', 17)}</button></div>`;
+const r = panel.getBoundingClientRect(), ty = r.top + 92; document.querySelector('#wires').innerHTML = `<path d="M${on[0] + 15} ${on[1]}C${(on[0] + r.left) / 2} ${on[1]} ${(on[0] + r.left) / 2} ${ty} ${r.left} ${ty}"/>`;
+</script></html>
