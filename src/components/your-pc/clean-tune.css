@@ -1,0 +1,300 @@
+/* Clean & Tune, design A — strictly scoped to .ypc-shell.ypc-clean-tune so Overview, Hardware, and the 4 Tailwind views stay untouched.
+   In the wide layout everything is measured in units of the chosen picture: --p is one of them in px
+   (1600 x 1000 units, or 1290 high in an ultrawide window). */
+.ypc-shell.ypc-clean-tune .ct { --p: calc(var(--u) * 1px); --ok: #5ee6a8; --line2: rgba(190, 210, 255, .09); --t14: max(14px, calc(14 * var(--p))); --t15: max(14px, calc(15 * var(--p))); }
+.ypc-shell.ypc-clean-tune .ct svg { flex: none; }
+.ypc-shell.ypc-clean-tune .wide-ct .art { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+.ypc-shell.ypc-clean-tune .wide-ct .art.fallback { position: fixed; inset: auto; width: auto; height: auto; }
+.ypc-shell.ypc-clean-tune .ct .ctwire { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 1; }
+.ypc-shell.ypc-clean-tune .ct .ctwire path { fill: none; stroke: var(--wire); stroke-width: 1.5; }
+.ypc-shell.ypc-clean-tune .ct .ctwire path.look { stroke: var(--look); }
+
+/* ------------------------------------------------------------ the words on the left */
+.ypc-shell.ypc-clean-tune .wide-ct .introbox { position: absolute; z-index: 2; width: calc(500 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct h1 { font-size: calc(64 * var(--p)); line-height: 1; font-weight: 600; letter-spacing: -.045em; white-space: normal; }
+.ypc-shell.ypc-clean-tune .ct h1:focus-visible { outline-offset: 6px; }
+.ypc-shell.ypc-clean-tune .ct .lead { margin-top: calc(16 * var(--p)); font-size: max(15px, calc(19 * var(--p))); line-height: 1.42; color: var(--soft); letter-spacing: -.01em; }
+.ypc-shell.ypc-clean-tune .ct .acts { display: flex; align-items: center; flex-wrap: wrap; gap: calc(10 * var(--p)) calc(18 * var(--p)); margin-top: calc(26 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .b { min-height: max(36px, calc(40 * var(--p))); padding: 0 calc(18 * var(--p)); border-radius: calc(20 * var(--p)); gap: calc(8 * var(--p)); font-size: var(--t15); }
+.ypc-shell.ypc-clean-tune .ct .b svg { width: calc(17 * var(--p)); height: calc(17 * var(--p)); min-width: 15px; min-height: 15px; }
+.ypc-shell.ypc-clean-tune .ct .b.big { min-height: max(44px, calc(52 * var(--p))); padding: 0 calc(26 * var(--p)); border-radius: calc(26 * var(--p)); font-size: max(15px, calc(17 * var(--p))); }
+.ypc-shell.ypc-clean-tune .ct .b.big svg { width: calc(19 * var(--p)); height: calc(19 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .b.sm { min-height: 36px; height: auto; padding: calc(4 * var(--p)) calc(14 * var(--p)); font-size: var(--t14); }
+.ypc-shell.ypc-clean-tune .ct .b.ghost { background: none; border: 1px solid var(--line); }
+.ypc-shell.ypc-clean-tune .ct .b.ghost:hover:not(:disabled) { background: var(--fill-2); }
+.ypc-shell.ypc-clean-tune .ct .b.warn { background: var(--look); color: #1a0d00; }
+.ypc-shell.ypc-clean-tune .ct .b.warn:hover:not(:disabled) { background: #ffb56e; }
+.ypc-shell.ypc-clean-tune .ct .b.icon { padding: 0; width: 36px; min-width: 36px; }
+
+/* the two kinds of change, named before the click */
+.ypc-shell.ypc-clean-tune .ct .kind { display: inline-flex; align-items: center; gap: calc(6 * var(--p)); font-size: var(--t14); font-weight: 500; letter-spacing: 0; }
+.ypc-shell.ypc-clean-tune .ct .kind svg { width: calc(15 * var(--p)); height: calc(15 * var(--p)); min-width: 14px; min-height: 14px; }
+.ypc-shell.ypc-clean-tune .ct .kind.gone { color: var(--look); }
+.ypc-shell.ypc-clean-tune .ct .kind.undo { color: var(--ok); }
+.ypc-shell.ypc-clean-tune .ct .kind.show { color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .acts > .kind { font-size: var(--t15); }
+
+.ypc-shell.ypc-clean-tune .ct .rows { margin-top: calc(34 * var(--p)); border-top: 1px solid var(--line); }
+.ypc-shell.ypc-clean-tune .ct .rows li { display: flex; align-items: center; gap: calc(16 * var(--p)); padding: calc(15 * var(--p)) 0; border-bottom: 1px solid var(--line); }
+.ypc-shell.ypc-clean-tune .ct .rows .ri { width: calc(20 * var(--p)); height: calc(20 * var(--p)); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .rows li > div { flex: 1; min-width: 0; }
+.ypc-shell.ypc-clean-tune .ct .rows h2 { display: flex; flex-wrap: wrap; align-items: center; gap: calc(4 * var(--p)) calc(12 * var(--p)); font-size: max(15px, calc(16 * var(--p))); font-weight: 600; letter-spacing: -.01em; }
+.ypc-shell.ypc-clean-tune .ct .rows p { margin-top: calc(3 * var(--p)); font-size: var(--t14); line-height: 1.4; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .rows li.on { background: linear-gradient(90deg, rgba(56, 232, 210, .09), rgba(56, 232, 210, 0)); margin: 0 calc(-14 * var(--p)); padding-left: calc(14 * var(--p)); padding-right: calc(14 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .rows li.on .ri { color: var(--glow); }
+.ypc-shell.ypc-clean-tune .ct .rows .b svg { width: calc(16 * var(--p)); height: calc(16 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .foot { margin-top: calc(16 * var(--p)); font-size: var(--t15); line-height: 1.45; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .foot a { color: var(--ink); text-decoration: underline; text-decoration-color: rgba(214, 226, 255, .4); text-underline-offset: 3px; }
+
+/* ------------------------------------------------------------ drive C: beside the PC */
+.ypc-shell.ypc-clean-tune .ct .side { position: absolute; z-index: 2; width: calc(196 * var(--p)); min-width: 180px; }
+.ypc-shell.ypc-clean-tune .ct .eyebrow { font-size: var(--t15); font-weight: 500; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .side strong { display: block; margin-top: calc(2 * var(--p)); font-size: calc(34 * var(--p)); font-weight: 600; letter-spacing: -.03em; line-height: 1.1; }
+.ypc-shell.ypc-clean-tune .ct .side strong.look { color: var(--look); }
+.ypc-shell.ypc-clean-tune .ct .side small { display: block; margin-top: calc(2 * var(--p)); font-size: var(--t15); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .side .drive { margin-top: calc(14 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .legend { display: flex; align-items: center; gap: calc(6 * var(--p)); margin-top: calc(9 * var(--p)); font-size: var(--t14); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .legend i { width: calc(10 * var(--p)); height: calc(10 * var(--p)); min-width: 9px; min-height: 9px; border-radius: 3px; background: var(--glow); }
+/* the bar of a drive: used, what is ticked to go, free */
+.ypc-shell.ypc-clean-tune .ct .drive { display: flex; height: calc(10 * var(--p)); border-radius: calc(5 * var(--p)); overflow: hidden; background: rgba(160, 190, 255, .14); }
+.ypc-shell.ypc-clean-tune .ct .drive i { display: block; height: 100%; transition: width .3s; }
+.ypc-shell.ypc-clean-tune .ct .drive .u { background: #cfd9f2; }
+.ypc-shell.ypc-clean-tune .ct .drive .j { min-width: 5px; background: repeating-linear-gradient(-45deg, var(--glow) 0 3px, rgba(56, 232, 210, .55) 3px 6px); }
+.ypc-shell.ypc-clean-tune .ct .drive.look .u { background: var(--look); }
+.ypc-shell.ypc-clean-tune .ct .side .drive .u { background: #4a8bff; }
+.ypc-shell.ypc-clean-tune .ct .side .drive.look .u { background: var(--look); }
+
+.ypc-shell.ypc-clean-tune .ct .dot { position: absolute; z-index: 2; width: calc(22 * var(--p)); height: calc(22 * var(--p)); translate: -50% -50%; border-radius: 50%; border: 2px solid #fff; display: grid; place-items: center; background: rgba(4, 8, 18, .55); box-shadow: 0 0 0 calc(4 * var(--p)) rgba(4, 8, 18, .35); pointer-events: none; }
+.ypc-shell.ypc-clean-tune .ct .dot::after { content: ''; width: calc(6 * var(--p)); height: calc(6 * var(--p)); border-radius: 50%; background: #fff; }
+.ypc-shell.ypc-clean-tune .ct .dot.look { border-color: var(--look); }
+.ypc-shell.ypc-clean-tune .ct .dot.look::after { background: var(--look); }
+.ypc-shell.ypc-clean-tune .ct .dot.keep { border-color: var(--glow); }
+.ypc-shell.ypc-clean-tune .ct .dot.keep::after { background: var(--glow); }
+.ypc-shell.ypc-clean-tune .ct .tag {
+  position: absolute; z-index: 2; display: flex; align-items: center; gap: calc(8 * var(--p)); min-height: calc(34 * var(--p)); padding: calc(4 * var(--p)) calc(13 * var(--p));
+  border-radius: calc(17 * var(--p)); background: rgba(7, 11, 22, .9); border: 1px solid var(--line); font-size: var(--t14); font-weight: 500; color: var(--soft);
+  white-space: nowrap; transform: translate(calc(-100% - 20 * var(--p)), -50%);
+}
+.ypc-shell.ypc-clean-tune .ct .tag b { color: #fff; font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .tag.keep { border-color: rgba(56, 232, 210, .55); background: #0c1a26; }
+.ypc-shell.ypc-clean-tune .ct .tag.keep b { color: var(--glow); }
+.ypc-shell.ypc-clean-tune .ct .tag.look { border-color: rgba(255, 162, 74, .55); }
+.ypc-shell.ypc-clean-tune .ct .tag.look b { color: var(--look); }
+
+/* ------------------------------------------------------------ the panel */
+.ypc-shell.ypc-clean-tune .ct .panel {
+  z-index: 3; padding: calc(22 * var(--p)) calc(30 * var(--p)) calc(24 * var(--p)); border-radius: calc(24 * var(--p));
+  background: rgba(8, 13, 26, .94); border: 1px solid var(--line); box-shadow: 0 calc(30 * var(--p)) calc(80 * var(--p)) rgba(0, 0, 0, .45);
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(160, 190, 255, .22) transparent;
+  transition: opacity .25s, translate .25s;
+}
+.ypc-shell.ypc-clean-tune .wide-ct .panel { position: absolute; }
+@starting-style { .ypc-shell.ypc-clean-tune .ct .panel { opacity: 0; translate: calc(16 * var(--p)) 0; } }
+.ypc-shell.ypc-clean-tune .ct .ptop { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ypc-shell.ypc-clean-tune .ct .back { font-size: var(--t15); margin-left: -.8rem; }
+.ypc-shell.ypc-clean-tune .ct .back svg { color: var(--glow); width: calc(18 * var(--p)); height: calc(18 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .panel .ph { margin-top: calc(10 * var(--p)); font-size: calc(40 * var(--p)); line-height: 1.05; font-weight: 600; letter-spacing: -.035em; }
+.ypc-shell.ypc-clean-tune .ct .panel .ph:focus-visible { outline-offset: 4px; }
+.ypc-shell.ypc-clean-tune .ct .say { margin-top: calc(8 * var(--p)); font-size: var(--t15); line-height: 1.45; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .panel > .drive { margin-top: calc(16 * var(--p)); height: calc(12 * var(--p)); border-radius: calc(6 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .scale { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; margin-top: calc(8 * var(--p)); font-size: var(--t14); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .soft { color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .small { font-size: var(--t14); line-height: 1.45; margin-top: calc(8 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .wait { margin-top: calc(14 * var(--p)); font-size: var(--t15); }
+.ypc-shell.ypc-clean-tune .ct .said { display: flex; align-items: center; flex-wrap: wrap; gap: calc(8 * var(--p)) calc(12 * var(--p)); margin: calc(10 * var(--p)) 0 0; padding: calc(10 * var(--p)) calc(14 * var(--p)); border-radius: calc(12 * var(--p)); background: var(--fill-2); font-size: var(--t14); line-height: 1.45; }
+.ypc-shell.ypc-clean-tune .ct .said svg { width: 16px; height: 16px; }
+.ypc-shell.ypc-clean-tune .ct .said.ok { background: rgba(94, 230, 168, .1); }
+.ypc-shell.ypc-clean-tune .ct .said.ok > svg { color: var(--ok); }
+.ypc-shell.ypc-clean-tune .ct .said.ok .b { margin-left: auto; }
+.ypc-shell.ypc-clean-tune .ct .said.err, .ypc-shell.ypc-clean-tune .ct .warnbox { background: rgba(255, 162, 74, .12); border: 1px solid rgba(255, 162, 74, .38); }
+.ypc-shell.ypc-clean-tune .ct .warnbox { display: block; }
+.ypc-shell.ypc-clean-tune .ct .warnbox ul { margin: 6px 0 0 18px; list-style: disc; }
+.ypc-shell.ypc-clean-tune .ct .warnbox .acts { margin-top: 10px; }
+.ypc-shell.ypc-clean-tune .ct .said.result { display: block; margin-top: calc(16 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .said.result .b { margin: 10px 0 0; }
+.ypc-shell.ypc-clean-tune .ct .skipped { margin-top: 6px; }
+.ypc-shell.ypc-clean-tune .ct .skipped li { margin-top: 4px; }
+
+/* a box to tick */
+.ypc-shell.ypc-clean-tune .ct .tick {
+  flex: none; display: grid; place-items: center; width: 36px; height: 36px; margin: -8px; border-radius: 8px; position: relative; color: #06101c;
+}
+.ypc-shell.ypc-clean-tune .ct .tick::before { content: ''; position: absolute; inset: 8px; border-radius: 6px; border: 1.5px solid rgba(214, 226, 255, .62); }
+.ypc-shell.ypc-clean-tune .ct .tick.on::before, .ypc-shell.ypc-clean-tune .ct .tick.part::before { background: var(--glow); border-color: var(--glow); }
+.ypc-shell.ypc-clean-tune .ct .tick svg { position: relative; width: 14px; height: 14px; }
+.ypc-shell.ypc-clean-tune .ct .tick:disabled { opacity: .45; }
+
+/* junk files */
+.ypc-shell.ypc-clean-tune .ct .groups { display: grid; grid-template-columns: 1fr 1fr; gap: 0 calc(34 * var(--p)); margin-top: calc(20 * var(--p)); padding-top: calc(6 * var(--p)); border-top: 1px solid var(--line); }
+.ypc-shell.ypc-clean-tune .ct .group { padding-top: calc(8 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .group h3 { display: flex; align-items: center; gap: calc(12 * var(--p)); min-height: 36px; font-size: var(--t15); font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .group h3 .n { flex: 1; }
+.ypc-shell.ypc-clean-tune .ct .group h3 em { font-style: normal; font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .kinds li { display: flex; align-items: center; gap: calc(12 * var(--p)); min-height: 42px; padding: calc(5 * var(--p)) 0 calc(5 * var(--p)) calc(32 * var(--p)); border-bottom: 1px solid var(--line2); font-size: var(--t14); }
+.ypc-shell.ypc-clean-tune .ct .kinds li > div { flex: 1; min-width: 0; }
+.ypc-shell.ypc-clean-tune .ct .kinds b { display: block; font-weight: 500; font-size: var(--t15); color: #fff; }
+.ypc-shell.ypc-clean-tune .ct .kinds small { display: block; margin-top: 1px; font-size: var(--t14); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .about { display: grid; margin-top: calc(14 * var(--p)); font-size: var(--t14); line-height: 1.45; color: var(--soft); }
+/* every line sits in the same cell, so the box is as tall as the longest one and never changes height */
+.ypc-shell.ypc-clean-tune .ct .about > p { grid-area: 1 / 1; visibility: hidden; }
+.ypc-shell.ypc-clean-tune .ct .about > p.on { visibility: visible; }
+.ypc-shell.ypc-clean-tune .ct .about b { color: #fff; font-weight: 500; }
+.ypc-shell.ypc-clean-tune .ct .kinds em { font-style: normal; font-weight: 500; white-space: nowrap; text-align: right; }
+.ypc-shell.ypc-clean-tune .ct .kinds li.off b, .ypc-shell.ypc-clean-tune .ct .kinds li.off em { color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .flag { display: inline-flex !important; align-items: center; gap: 4px; }
+.ypc-shell.ypc-clean-tune .ct .flag svg, .ypc-shell.ypc-clean-tune .ct .flags svg { width: 13px; height: 13px; }
+.ypc-shell.ypc-clean-tune .ct .lookfirst { color: var(--look) !important; }
+.ypc-shell.ypc-clean-tune .ct .absent { padding: calc(8 * var(--p)) 0 0 calc(32 * var(--p)); font-size: var(--t14); line-height: 1.45; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .confirm, .ypc-shell.ypc-clean-tune .ct .go1 { display: flex; align-items: center; flex-wrap: wrap; gap: calc(12 * var(--p)) calc(16 * var(--p)); margin-top: calc(20 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .confirm { padding: calc(16 * var(--p)) calc(18 * var(--p)); border-radius: calc(16 * var(--p)); background: rgba(255, 162, 74, .1); border: 1px solid rgba(255, 162, 74, .38); width: auto; }
+.ypc-shell.ypc-clean-tune .ct .confirm .ci { color: var(--look); width: calc(22 * var(--p)); height: calc(22 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .confirm > div { flex: 1 1 calc(300 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .confirm b { display: block; font-size: max(15px, calc(16 * var(--p))); }
+.ypc-shell.ypc-clean-tune .ct .confirm p { margin-top: calc(3 * var(--p)); font-size: var(--t14); color: var(--soft); line-height: 1.4; }
+.ypc-shell.ypc-clean-tune .ct .go1 .soft { font-size: var(--t14); }
+
+/* big folders */
+.ypc-shell.ypc-clean-tune .ct .block { margin-top: calc(22 * var(--p)); padding-top: calc(16 * var(--p)); border-top: 1px solid var(--line); }
+.ypc-shell.ypc-clean-tune .ct .block h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: max(15px, calc(17 * var(--p))); font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .block h3 .count { font-size: var(--t14); font-weight: 500; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .block h4, .ypc-shell.ypc-clean-tune .ct .pdetail h4 { margin-top: calc(16 * var(--p)); font-size: var(--t15); font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .block > h3 + * { margin-top: calc(8 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .drives { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: calc(16 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .drives button { width: 100%; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); text-align: left; }
+.ypc-shell.ypc-clean-tune .ct .drives button:hover { background: var(--fill-2); }
+.ypc-shell.ypc-clean-tune .ct .drives button.on { border-color: rgba(56, 232, 210, .55); background: rgba(56, 232, 210, .07); }
+.ypc-shell.ypc-clean-tune .ct .drives svg { width: 18px; height: 18px; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .drives b { display: block; font-size: var(--t15); font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .drives small { display: block; font-size: var(--t14); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .dbar { grid-column: 1 / -1; display: block; height: 6px; border-radius: 3px; background: rgba(160, 190, 255, .14); overflow: hidden; }
+.ypc-shell.ypc-clean-tune .ct .dbar i { display: block; height: 100%; background: #4a8bff; }
+.ypc-shell.ypc-clean-tune .ct .dbar i.look { background: var(--look); }
+.ypc-shell.ypc-clean-tune .ct .shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ypc-shell.ypc-clean-tune .ct .where { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+.ypc-shell.ypc-clean-tune .ct .crumbs { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; font-size: var(--t15); }
+.ypc-shell.ypc-clean-tune .ct .crumbs span { display: inline-flex; align-items: center; }
+.ypc-shell.ypc-clean-tune .ct .crumbs i { font-style: normal; color: var(--soft); padding: 0 2px; }
+.ypc-shell.ypc-clean-tune .ct .crumbs button { min-height: 36px; min-width: 36px; padding: 0 4px; border-radius: 6px; color: var(--soft); overflow-wrap: anywhere; text-align: left; }
+.ypc-shell.ypc-clean-tune .ct .crumbs button:hover, .ypc-shell.ypc-clean-tune .ct .crumbs button[aria-current] { color: var(--ink); }
+.ypc-shell.ypc-clean-tune .ct .crumbs button[aria-current] { font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .folders { margin-top: calc(8 * var(--p)); border-top: 1px solid var(--line2); }
+.ypc-shell.ypc-clean-tune .ct .folders li { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 4px 0; border-bottom: 1px solid var(--line2); font-size: var(--t14); }
+.ypc-shell.ypc-clean-tune .ct .folders .nm { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 40px; padding-left: 0; padding-right: 0; text-align: left; border-radius: 8px; }
+.ypc-shell.ypc-clean-tune .ct .folders button.nm:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.ypc-shell.ypc-clean-tune .ct .folders .nm > svg { width: 17px; height: 17px; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .folders .nm .go { margin-left: auto; color: var(--soft); width: 16px; height: 16px; }
+.ypc-shell.ypc-clean-tune .ct .folders .nm > span { min-width: 0; }
+.ypc-shell.ypc-clean-tune .ct .folders b { display: block; font-weight: 500; font-size: var(--t15); overflow-wrap: break-word; }
+.ypc-shell.ypc-clean-tune .ct .folders small { display: block; color: var(--soft); font-size: var(--t14); overflow-wrap: break-word; }
+.ypc-shell.ypc-clean-tune .ct .folders .sz { width: calc(150 * var(--p)); min-width: 110px; display: grid; gap: 4px; text-align: right; }
+.ypc-shell.ypc-clean-tune .ct .folders .sz em { font-style: normal; font-weight: 500; }
+.ypc-shell.ypc-clean-tune .ct .folders .bar { display: block; height: 4px; border-radius: 2px; background: rgba(160, 190, 255, .1); overflow: hidden; }
+.ypc-shell.ypc-clean-tune .ct .folders .bar i { display: block; height: 100%; margin-left: auto; background: var(--glow); }
+
+/* Windows settings */
+.ypc-shell.ypc-clean-tune .ct .plans { display: flex; flex-wrap: wrap; gap: 8px; }
+.ypc-shell.ypc-clean-tune .ct .plan { min-height: 40px; padding: 0 16px; border-radius: 20px; border: 1px solid var(--line); font-size: var(--t15); font-weight: 500; color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .plan:hover:not(:disabled) { background: var(--fill-2); color: var(--ink); }
+.ypc-shell.ypc-clean-tune .ct .plan.on { background: #fff; color: #070c18; border-color: #fff; font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .plan.on:disabled { opacity: 1; }
+.ypc-shell.ypc-clean-tune .ct .unlock { margin-top: 10px; }
+.ypc-shell.ypc-clean-tune .ct .presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin-top: 10px; }
+.ypc-shell.ypc-clean-tune .ct .preset { display: grid; gap: 2px; padding: 10px 14px; min-height: 56px; border-radius: 14px; border: 1px solid var(--line); text-align: left; }
+.ypc-shell.ypc-clean-tune .ct .preset:hover { background: var(--fill-2); }
+.ypc-shell.ypc-clean-tune .ct .preset.on { border-color: rgba(56, 232, 210, .6); background: rgba(56, 232, 210, .08); }
+.ypc-shell.ypc-clean-tune .ct .preset b { font-size: var(--t15); font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .preset small { font-size: var(--t14); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .pdetail { margin-top: 12px; padding: 14px 16px; border-radius: 14px; background: rgba(160, 190, 255, .06); border: 1px solid var(--line2); font-size: var(--t14); line-height: 1.45; }
+.ypc-shell.ypc-clean-tune .ct .pdetail > h4:first-of-type { margin-top: 12px; }
+.ypc-shell.ypc-clean-tune .ct .changes { margin-top: 6px; }
+.ypc-shell.ypc-clean-tune .ct .changes li { display: grid; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line2); }
+.ypc-shell.ypc-clean-tune .ct .changes b { font-weight: 600; }
+.ypc-shell.ypc-clean-tune .ct .changes span { color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .pdetail .acts, .ypc-shell.ypc-clean-tune .ct .block .acts { margin-top: 12px; }
+.ypc-shell.ypc-clean-tune .ct .really { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ypc-shell.ypc-clean-tune .ct .saveform { display: grid; gap: 10px; margin-top: 12px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); }
+.ypc-shell.ypc-clean-tune .ct .saveform label { display: grid; gap: 4px; font-size: var(--t14); color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .saveform input { min-height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: rgba(4, 7, 15, .6); color: var(--ink); font-size: var(--t15); }
+.ypc-shell.ypc-clean-tune .ct .saveform .b { justify-self: start; }
+
+/* one row with a switch */
+.ypc-shell.ypc-clean-tune .ct .items { margin-top: calc(6 * var(--p)); }
+.ypc-shell.ypc-clean-tune .ct .items > li { padding: 12px 0; border-bottom: 1px solid var(--line2); font-size: var(--t14); line-height: 1.45; }
+.ypc-shell.ypc-clean-tune .ct .items .row { display: flex; align-items: flex-start; gap: 16px; }
+.ypc-shell.ypc-clean-tune .ct .items .row > div { flex: 1; min-width: 0; }
+.ypc-shell.ypc-clean-tune .ct .items b { font-size: var(--t15); font-weight: 600; overflow-wrap: break-word; }
+.ypc-shell.ypc-clean-tune .ct .items p { color: var(--soft); overflow-wrap: break-word; }
+.ypc-shell.ypc-clean-tune .ct .items b.impact { font-size: var(--t14); font-weight: 600; color: var(--ink); }
+.ypc-shell.ypc-clean-tune .ct .items li.off > .row b { color: var(--soft); }
+.ypc-shell.ypc-clean-tune .ct .flags { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.ypc-shell.ypc-clean-tune .ct .flags:empty { display: none; }
+.ypc-shell.ypc-clean-tune .ct .flags span { display: inline-flex; align-items: center; gap: 5px; }
+.ypc-shell.ypc-clean-tune .ct .sw { flex: none; position: relative; width: 44px; height: 36px; border-radius: 12px; }
+.ypc-shell.ypc-clean-tune .ct .sw::before { content: ''; position: absolute; left: 2px; top: 6px; width: 40px; height: 24px; border-radius: 12px; background: rgba(160, 190, 255, .24); }
+.ypc-shell.ypc-clean-tune .ct .sw::after { content: ''; position: absolute; top: 9px; left: 5px; width: 18px; height: 18px; border-radius: 50%; background: #dfe7ff; transition: left .15s; }
+.ypc-shell.ypc-clean-tune .ct .sw.on::before { background: var(--glow); }
+.ypc-shell.ypc-clean-tune .ct .sw.on::after { left: 21px; background: #06101c; }
+.ypc-shell.ypc-clean-tune .ct .mode select { min-height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: #0b1222; color: var(--ink); font: inherit; font-size: var(--t14); }
+
+/* ------------------------------------------------------------ an ultrawide window: the words stay, the panel is on the right */
+.ypc-shell.ypc-clean-tune .wide-ct.ultra .introbox { width: calc(500 * var(--p)); }
+
+/* ------------------------------------------------------------ narrow windows: one column that scrolls */
+.ypc-shell.ypc-clean-tune .narrow-ct { display: grid; gap: 24px; max-width: 900px; margin: 0 auto; padding: 16px 20px 48px; }
+.ypc-shell.ypc-clean-tune .narrow-ct h1 { font-size: clamp(40px, 9vw, 60px); }
+.ypc-shell.ypc-clean-tune .narrow-ct .panel { padding: 16px 18px 20px; border-radius: 18px; overflow: visible; }
+.ypc-shell.ypc-clean-tune .narrow-ct .panel .ph { font-size: clamp(30px, 7vw, 40px); }
+.ypc-shell.ypc-clean-tune .narrow-ct .groups { grid-template-columns: 1fr; }
+.ypc-shell.ypc-clean-tune .narrow-ct .artbox { position: relative; aspect-ratio: 1 / 1; max-height: 70vh; width: 100%; overflow: hidden; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 62%, transparent 100%); }
+.ypc-shell.ypc-clean-tune .narrow-ct .artbox .art, .ypc-shell.ypc-clean-tune .narrow-ct .artbox .fallback { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
+.ypc-shell.ypc-clean-tune .narrow-ct .tag.static { position: absolute; left: 50%; bottom: 14%; transform: translateX(-50%); }
+.ypc-shell.ypc-clean-tune .narrow-ct .side { position: static; width: auto; }
+.ypc-shell.ypc-clean-tune .narrow-ct .b, .ypc-shell.ypc-clean-tune .narrow-ct .back, .ypc-shell.ypc-clean-tune .narrow-ct .tick, .ypc-shell.ypc-clean-tune .narrow-ct .sw { min-height: 44px; }
+.ypc-shell.ypc-clean-tune .narrow-ct .tick { width: 44px; height: 44px; margin: -12px; }
+.ypc-shell.ypc-clean-tune .narrow-ct .tick::before { inset: 12px; }
+@media (max-width: 560px) {
+  .ypc-shell.ypc-clean-tune .narrow-ct .rows li { display: grid; grid-template-columns: auto 1fr; align-items: start; }
+  .ypc-shell.ypc-clean-tune .narrow-ct .rows li .b { grid-column: 2; justify-self: start; }
+  .ypc-shell.ypc-clean-tune .narrow-ct .folders .sz { width: 76px; min-width: 76px; }
+  .ypc-shell.ypc-clean-tune .narrow-ct .folders .nm .go { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ypc-shell.ypc-clean-tune .ct .panel { transition: none; }
+}
+.ypc-shell.ypc-clean-tune .ct .block > h3:not(:first-child) { margin-top: calc(22 * var(--p)); }
+/* the one-column page: every control 44px high */
+.ypc-shell.ypc-clean-tune .narrow-ct .b.sm, .ypc-shell.ypc-clean-tune .narrow-ct .plan, .ypc-shell.ypc-clean-tune .narrow-ct .mode select, .ypc-shell.ypc-clean-tune .narrow-ct .crumbs button, .ypc-shell.ypc-clean-tune .narrow-ct .saveform input { min-height: 44px; }
+.ypc-shell.ypc-clean-tune .narrow-ct .b.icon { width: 44px; min-width: 44px; }
+/* a heading takes the focus only so the keyboard starts there: it is not a control */
+.ypc-shell.ypc-clean-tune .ct h1[tabindex='-1']:focus, .ypc-shell.ypc-clean-tune .ct .ph:focus { outline: none; }
+
+/* Runs by itself: jump to each list */
+.ypc-shell.ypc-clean-tune .ct .jumps {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  position: sticky; top: calc(-22 * var(--p)); z-index: 2;
+  margin: calc(14 * var(--p)) calc(-30 * var(--p)) 0; padding: calc(12 * var(--p)) calc(30 * var(--p));
+  background: rgb(8, 13, 26); border-bottom: 1px solid var(--line);
+}
+.ypc-shell.ypc-clean-tune .ct .jumps .b[aria-current='true'] { border-color: var(--glow); color: #fff; }
+.ypc-shell.ypc-clean-tune .ct .items .row > .b { flex: none; }
+
+/* junk files: what a kind holds and Delete stay at the foot of the panel, on the panel's own colour, while the list scrolls */
+.ypc-shell.ypc-clean-tune .ct .junkfoot {
+  position: sticky; bottom: calc(-24 * var(--p)); z-index: 2;
+  margin: calc(16 * var(--p)) calc(-30 * var(--p)) calc(-24 * var(--p)); padding: calc(12 * var(--p)) calc(30 * var(--p)) calc(24 * var(--p));
+  background: rgb(8, 13, 26); border-top: 1px solid var(--line); border-radius: 0 0 calc(24 * var(--p) - 1px) calc(24 * var(--p) - 1px);
+}
+.ypc-shell.ypc-clean-tune .ct .junkfoot .about { margin-top: 0; }
+.ypc-shell.ypc-clean-tune .ct .junkfoot .go1, .ypc-shell.ypc-clean-tune .ct .junkfoot .confirm { margin-top: calc(12 * var(--p)); }
+/* a narrow window scrolls the page, so the foot keeps to the bottom of the window */
+.ypc-shell.ypc-clean-tune .narrow-ct .junkfoot { bottom: 0; margin: 16px -18px -20px; padding: 12px 18px 16px; border-radius: 0 0 17px 17px; }
+.ypc-shell.ypc-clean-tune .narrow-ct .jumps { top: 0; margin: 14px -18px 0; padding: 10px 18px; }
+/* the last list can scroll up under the jumps too, even when it is short */
+.ypc-shell.ypc-clean-tune .wide-ct .ct-runs > .block:last-of-type { min-height: calc(var(--ph) - 80px); }
+.ypc-shell.ypc-clean-tune .narrow-ct .ct-runs > .block:last-of-type { min-height: calc(100vh - 76px); }
+
+/* moving with Tab: what gets the focus never lands behind the foot or the jumps */
+.ypc-shell.ypc-clean-tune .wide-ct .panel:has(.junkfoot) { scroll-padding-bottom: calc(206 * var(--p)); }
+.ypc-shell.ypc-clean-tune .wide-ct .panel:has(.jumps) { scroll-padding-top: calc(82 * var(--p)); }
+html.ypc-active:has(.ypc-shell.ypc-clean-tune .narrow-ct .junkfoot) { scroll-padding-bottom: 200px; }
+html.ypc-active:has(.ypc-shell.ypc-clean-tune .narrow-ct .jumps) { scroll-padding-top: 76px; }

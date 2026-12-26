@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Unified 3D Clean & Tune Page** (`src/components/your-pc/CleanTune.tsx`, `src/components/your-pc/clean-tune.css`, `src/components/your-pc/rigBridge.ts`, `src/components/your-pc/YourPcShell.tsx`, `src/components/Sidebar.tsx`, `src/App.tsx`, `src/types/rigpulse.ts`):
+  - Replaced the separate `Cleaner` and `Optimizer` screens with a single **Clean & Tune** page sharing the dark 3D PC shell, live Drive C: preview lighting/bar as junk kinds are ticked, and four side panels: **Junk files** (two-step permanent delete with sticky confirmation bar and fixed-height description row), **Big folders** (read-only drive/folder drill-down, shortcuts, largest files, and Windows system hogs), **Windows settings** (Power plans, Ultimate Performance unlocker, built-in & custom export/import profiles, and one-by-one reversible tweaks), and **Runs by itself** (Startup apps with **Open Windows Settings** for Microsoft Store entries, Scheduled tasks, and Third-party services with safety confirmations and sticky jump buttons).
+  - Merged navigation into one **Clean & Tune** menu entry (combining Cleaner and Optimizer findings badges) in both `YourPcShell` and `Sidebar`, preserved all legacy `#/cleaner/*` and `#/optimizer/*` hash routes, linked Overview's **Free up space** finding to Clean & Tune while keeping Overview's Drive C: small cleaner intact, and extended `rigBridge.ts` with shared `useResource` caching, all Cleaner/Optimizer hooks/actions, and in-place `Undo`.
+
+### Fixed
+- **Clean & Tune Live QA & Forensic Audit Hardening** (`src/components/your-pc/CleanTune.tsx`, `src/components/your-pc/clean-tune.css`, `src/components/your-pc/rigBridge.ts`, `src/components/your-pc/your-pc.css`, `src/App.tsx`, `server/test/your-pc.test.mjs`):
+  - Scoped `clean-tune.css` strictly under `.ypc-shell.ypc-clean-tune` and isolated Overview-only rules in `your-pc.css` so no styling bleeds across Overview, Hardware, or the 4 Tailwind views.
+  - Fixed **Runs by itself** jump-button scroll-spy across live wide-to-narrow (`900×900`) window resizes and immediate section alignment + `aria-current` highlighting on direct `#/optimizer/services` and `#/optimizer/tasks` deep-links.
+  - Prevented background 60s junk rescans from resetting user ticks inside an open `"Delete … for good?"` confirmation (pruning only vanished/locked targets and snapshotting confirmed `askIds`), mapped `Shell:RecycleBin` onto Drive C: preview, stabilized `useChanges` auto-reveal refs against 1.5s SSE telemetry ticks, guarded `undoable()` against transient `/api/safety/audit` pre-read failures so older audit entries are never swept into `undoIds`, tracked partial multi-entry `act.undo()` progress to avoid `400 already reverted` deadlocks on `409 needsConfirm` retries, and cleared stale conflict dialogs on subsequent row mutations.
+
 ## [1.6.7] - 2026-12-26
 
 ### Added

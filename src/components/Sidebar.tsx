@@ -12,7 +12,6 @@ import {
   SlidersHorizontal,
   Stethoscope,
   Sun,
-  Trash2,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { findWhatNeedsALook, usePcChecks } from '../lib/pcChecks';
@@ -39,8 +38,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'hardware', label: 'Hardware', icon: CircuitBoard },
-  { id: 'cleaner', label: 'Deep Cleaner', icon: Trash2 },
-  { id: 'optimizer', label: 'Optimizer', icon: SlidersHorizontal },
+  { id: 'cleaner', label: 'Clean & Tune', icon: SlidersHorizontal },
   { id: 'security', label: 'Security', icon: Shield },
   { id: 'diagnostics', label: 'Diagnostics', icon: Stethoscope },
   { id: 'drivers', label: 'Drivers & Apps', icon: Cpu },
@@ -80,8 +78,10 @@ export const Sidebar = memo(function Sidebar({
       <nav aria-label="Main navigation" className="flex flex-1 flex-col gap-1">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isSelected = active === item.id;
-          const itsFindings = findings.filter(({ section }) => section === item.id);
+          const isSelected = active === item.id || (item.id === 'cleaner' && active === 'optimizer');
+          const itsFindings = findings.filter(
+            ({ section }) => section === item.id || (item.id === 'cleaner' && section === 'optimizer')
+          );
           const count = itsFindings.reduce((total, finding) => total + finding.count, 0);
           return (
             <button

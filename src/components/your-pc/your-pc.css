@@ -66,10 +66,11 @@ html.ypc-active.is-narrow { font-size: 10px; }
   position: fixed; z-index: 20; top: 8.6rem; left: 50%; transform: translateX(-50%);
   width: min(68rem, calc(100vw - 4rem)); display: flex; flex-direction: column; gap: .8rem; pointer-events: none;
 }
-html.ypc-active.is-wide .ypc-shell:not(.ypc-hardware) .ypc-banners {
+html.ypc-active.is-wide .ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) .ypc-banners {
   left: auto; right: calc(var(--ox) + 27rem); transform: none; width: min(64rem, calc(100vw - 32rem));
 }
-html.ypc-active.is-wide .ypc-shell.ypc-hardware .ypc-banners {
+html.ypc-active.is-wide .ypc-shell.ypc-hardware .ypc-banners,
+html.ypc-active.is-wide .ypc-shell.ypc-clean-tune .ypc-banners {
   left: 50%; right: auto; transform: translateX(-50%); width: min(56rem, calc(100vw - 4rem));
 }
 .ypc-banner {
@@ -93,9 +94,10 @@ html.ypc-active.is-wide .ypc-shell.ypc-hardware .ypc-banners {
   padding: 1.6rem; border-radius: 1.6rem; background: rgba(8, 15, 30, .96); border: 1px solid var(--line);
   box-shadow: 0 1.6rem 4.8rem rgba(0, 0, 0, .65); display: flex; flex-direction: column; gap: 1.2rem;
 }
-html.ypc-active.is-wide .ypc-shell:not(.ypc-hardware) .ypc-jobs { right: calc(var(--ox) + 27rem); }
+html.ypc-active.is-wide .ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) .ypc-jobs { right: calc(var(--ox) + 27rem); }
 html.ypc-active.is-wide .ypc-shell.ypc-hardware .ypc-jobs { left: 50%; right: auto; transform: translateX(-50%); }
-html.ypc-active.is-wide .ypc-shell.ypc-hardware:has(.laptop) .ypc-jobs { left: 2.4rem; right: auto; transform: none; }
+html.ypc-active.is-wide .ypc-shell.ypc-hardware:has(.laptop) .ypc-jobs,
+html.ypc-active.is-wide .ypc-shell.ypc-clean-tune .ypc-jobs { left: 2.4rem; right: auto; transform: none; }
 .ypc-job-row { display: flex; align-items: center; gap: 1.2rem; }
 .ypc-job-row svg:first-child { color: var(--glow); flex: none; }
 .ypc-job-text { flex: 1; min-width: 0; }
@@ -134,8 +136,8 @@ html.ypc-active.is-wide .ypc-shell.ypc-hardware:has(.laptop) .ypc-jobs { left: 2
 .ypc-shell .col.fineCol { top: calc(var(--oy) + 80rem); width: 50rem; transition: opacity .25s; }
 .ypc-shell .col.right { top: var(--oy); width: 22.8rem; height: 100rem; }
 
-.ypc-shell:not(.ypc-hardware) h1 { font-size: 8.8rem; line-height: .96; font-weight: 600; letter-spacing: -.045em; white-space: pre-line; text-wrap: balance; }
-.ypc-shell:not(.ypc-hardware) .lead { margin-top: 1.8rem; font-size: 2.3rem; letter-spacing: -.015em; color: var(--soft); }
+.ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) h1 { font-size: 8.8rem; line-height: .96; font-weight: 600; letter-spacing: -.045em; white-space: pre-line; text-wrap: balance; }
+.ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) .lead { margin-top: 1.8rem; font-size: 2.3rem; letter-spacing: -.015em; color: var(--soft); }
 .ypc-shell .retry { margin-top: 2.4rem; }
 .ypc-shell ul.look { margin-top: 4.2rem; border-top: 1px solid var(--line); }
 .ypc-shell ul.look li { display: flex; align-items: center; gap: 1.6rem; padding: 1.9rem 0; border-bottom: 1px solid var(--line); }
@@ -208,12 +210,12 @@ html.ypc-active.is-wide .ypc-shell.ypc-hardware:has(.laptop) .ypc-jobs { left: 2
 .ypc-shell .now strong { font-size: 4rem; font-weight: 600; letter-spacing: -.035em; }
 .ypc-shell .now span { color: var(--soft); }
 .ypc-shell .now.look strong { color: var(--look); }
-.ypc-shell .block { margin-top: 2.6rem; }
-.ypc-shell .block h3, .ypc-shell .chart figcaption { font-size: 1.6rem; font-weight: 600; margin-bottom: 1.2rem; }
+.ypc-shell:not(.ypc-clean-tune) .block { margin-top: 2.6rem; }
+.ypc-shell:not(.ypc-clean-tune) .block h3, .ypc-shell .chart figcaption { font-size: 1.6rem; font-weight: 600; margin-bottom: 1.2rem; }
 .ypc-shell .soft { color: var(--soft); }
-.ypc-shell:not(.ypc-hardware) .small { font-size: 1.5rem; margin-top: 1.2rem; }
-.ypc-shell .said { margin: 1rem 0; padding: 1rem 1.4rem; border-radius: 1rem; background: var(--fill-2); }
-.ypc-shell .said.err { background: rgba(255, 162, 74, .14); color: var(--ink); border: 1px solid rgba(255, 162, 74, .35); }
+.ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) .small { font-size: 1.5rem; margin-top: 1.2rem; }
+.ypc-shell:not(.ypc-clean-tune) .said, .ypc-shell .ypc-jobs .said { margin: 1rem 0; padding: 1rem 1.4rem; border-radius: 1rem; background: var(--fill-2); }
+.ypc-shell:not(.ypc-clean-tune) .said.err, .ypc-shell .ypc-jobs .said.err { background: rgba(255, 162, 74, .14); color: var(--ink); border: 1px solid rgba(255, 162, 74, .35); }
 .ypc-shell .askWrap .said.err { margin-top: 1.2rem; }
 
 .ypc-shell .chart { margin-top: 1.4rem; }
@@ -240,10 +242,10 @@ html.ypc-active.is-wide .ypc-shell.ypc-hardware:has(.laptop) .ypc-jobs { left: 2
 .ypc-shell .app { flex: 1; min-width: 20rem; display: grid; grid-template-columns: 1fr auto; gap: .5rem 1.2rem; }
 .ypc-shell .app .name small { color: var(--soft); font-size: 1.5rem; }
 .ypc-shell .app .mem { color: var(--soft); }
-.ypc-shell:not(.ypc-hardware) .bar { grid-column: 1 / -1; display: block; height: .4rem; border-radius: .2rem; background: rgba(160, 190, 255, .1); overflow: hidden; }
-.ypc-shell:not(.ypc-hardware) .bar i { display: block; height: 100%; background: var(--glow); }
-.ypc-shell .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; width: 100%; padding: 1.2rem 1.4rem; border-radius: 1.2rem; background: var(--fill-2); margin-top: .8rem; }
-.ypc-shell .confirm span { flex: 1 1 100%; }
+.ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) .bar { grid-column: 1 / -1; display: block; height: .4rem; border-radius: .2rem; background: rgba(160, 190, 255, .1); overflow: hidden; }
+.ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) .bar i { display: block; height: 100%; background: var(--glow); }
+.ypc-shell:not(.ypc-clean-tune) .confirm, .ypc-shell .ypc-jobs .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; width: 100%; padding: 1.2rem 1.4rem; border-radius: 1.2rem; background: var(--fill-2); margin-top: .8rem; }
+.ypc-shell:not(.ypc-clean-tune) .confirm span, .ypc-shell .ypc-jobs .confirm span { flex: 1 1 100%; }
 
 .ypc-shell .space { height: 1.2rem; border-radius: .6rem; background: rgba(160, 190, 255, .1); overflow: hidden; }
 .ypc-shell .space .used { display: block; height: 100%; background: #3b8bff; transition: width .45s; }
@@ -256,23 +258,23 @@ html.ypc-active.is-wide .ypc-shell.ypc-hardware:has(.laptop) .ypc-jobs { left: 2
 .ypc-shell .cleaner input { width: 1.8rem; height: 1.8rem; accent-color: var(--glow); }
 .ypc-shell .cleaner em { font-style: normal; color: var(--soft); font-size: 1.5rem; }
 .ypc-shell .cleaner .size { color: var(--soft); }
-.ypc-shell .result { padding: 1.4rem; border-radius: 1.2rem; background: rgba(56, 232, 210, .1); margin-bottom: 1rem; }
-.ypc-shell .result strong { color: var(--glow); }
-.ypc-shell .result.warn { background: rgba(255, 162, 74, .14); border: 1px solid rgba(255, 162, 74, .35); }
-.ypc-shell .result.warn strong { color: var(--look); }
-.ypc-shell .skipped { margin-top: .8rem; }
-.ypc-shell .skipped li { margin-top: .4rem; color: var(--soft); }
+.ypc-shell:not(.ypc-clean-tune) .result { padding: 1.4rem; border-radius: 1.2rem; background: rgba(56, 232, 210, .1); margin-bottom: 1rem; }
+.ypc-shell:not(.ypc-clean-tune) .result strong { color: var(--glow); }
+.ypc-shell:not(.ypc-clean-tune) .result.warn { background: rgba(255, 162, 74, .14); border: 1px solid rgba(255, 162, 74, .35); }
+.ypc-shell:not(.ypc-clean-tune) .result.warn strong { color: var(--look); }
+.ypc-shell:not(.ypc-clean-tune) .skipped { margin-top: .8rem; }
+.ypc-shell:not(.ypc-clean-tune) .skipped li { margin-top: .4rem; color: var(--soft); }
 
-.ypc-shell .items > li { padding: 1.8rem 0; border-bottom: 1px solid var(--line); }
-.ypc-shell .items h3 { font-size: 1.8rem; font-weight: 600; letter-spacing: -.01em; }
-.ypc-shell .items p { margin-top: .6rem; color: var(--soft); line-height: 1.45; }
-.ypc-shell .items .why b { color: var(--ink); font-weight: 600; }
-.ypc-shell .items .b { margin-top: 1.2rem; }
-.ypc-shell .items .lvl-low h3 { color: var(--soft); }
+.ypc-shell:not(.ypc-clean-tune) .items > li { padding: 1.8rem 0; border-bottom: 1px solid var(--line); }
+.ypc-shell:not(.ypc-clean-tune) .items h3 { font-size: 1.8rem; font-weight: 600; letter-spacing: -.01em; }
+.ypc-shell:not(.ypc-clean-tune) .items p { margin-top: .6rem; color: var(--soft); line-height: 1.45; }
+.ypc-shell:not(.ypc-clean-tune) .items .why b { color: var(--ink); font-weight: 600; }
+.ypc-shell:not(.ypc-clean-tune) .items .b { margin-top: 1.2rem; }
+.ypc-shell:not(.ypc-clean-tune) .items .lvl-low h3 { color: var(--soft); }
 .ypc-shell .lead2 { font-size: 1.8rem; line-height: 1.4; color: var(--soft); }
 .ypc-shell .behind { margin-top: 1rem; }
 .ypc-shell .behind li { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; padding: .6rem 0; }
-.ypc-shell:not(.ypc-hardware) .acts { display: flex; flex-wrap: wrap; gap: 1rem; }
+.ypc-shell:not(.ypc-hardware):not(.ypc-clean-tune) .acts { display: flex; flex-wrap: wrap; gap: 1rem; }
 .ypc-shell .looked { margin: 2rem 0; }
 .ypc-shell .looked summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: .8rem; min-height: max(4rem, 36px); padding: 0 1.6rem; border-radius: 2rem; background: var(--fill-2); border: 1px solid var(--line); font-weight: 600; }
 .ypc-shell .looked summary::-webkit-details-marker { display: none; }

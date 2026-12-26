@@ -565,6 +565,9 @@ test('rigBridge.ts useHardware exits loading with retryable error when boot chec
         export const useSyncExternalStore = (_s, get) => get();
       `,
       '../../lib/api': `
+        export class ApiRequestError extends Error {
+          constructor(m, s, o, p) { super(m); this.status = s; this.output = o; this.payload = p; }
+        }
         export async function apiGet(p) {
           if (p.startsWith('/api/hardware')) {
             if (globalThis.__rbApiShouldFail) throw new Error('hardware offline');
@@ -639,4 +642,307 @@ test('pcChecks.ts runs queued force:true re-checks even while a non-forced run i
   delete globalThis.__pcCheckCalls;
   delete globalThis.__driversPending;
   assert.deepEqual(calls, ['/api/drivers/inventory', '/api/security/checkup']);
+});
+
+test('CleanTune.tsx helpers: drawerOf, onDrive (incl. Shell:RecycleBin), and serviceQuestion', async () => {
+  const { drawerOf, onDrive, serviceQuestion } = await importTs('src/components/your-pc/CleanTune.tsx', {
+    react:
+      'export const useCallback=(f)=>f,useEffect=()=>{},useLayoutEffect=()=>{},useRef=(x)=>({current:x}),useState=(x)=>[typeof x==="function"?x():x,()=>{}];',
+    'lucide-react':
+      'export const ArrowUp=null,Check=null,File=null,ChevronLeft=null,ChevronRight=null,CircleAlert=null,Download=null,ExternalLink=null,Eye=null,Folder=null,FolderOpen=null,HardDrive=null,Minus=null,Power=null,Settings2=null,Shield=null,Trash2=null,TriangleAlert=null,Undo2=null,Upload=null,X=null;',
+    './rigBridge':
+      'export const act={},countInWords=(n)=>String(n),formatBytes=(b)=>String(b),needsConfirm=()=>null,useAdmin=()=>true,useConnection=()=>({}),useDrives=()=>[],useFolder=()=>({}),useHardware=()=>({}),useJunk=()=>({}),usePowerPlans=()=>({}),usePresets=()=>({}),useProfile=()=>null,useRoute=()=>({}),useServices=()=>({}),useSignals=()=>[],useSlow=()=>({}),useStartup=()=>({}),useStorage=()=>({}),useTasks=()=>({}),useTweaks=()=>({}),useVerdict=()=>({});',
+    './lights': 'export const driveOf=()=>undefined,lightsFor=()=>({});',
+    './scene': 'export const FALLBACK="",Scene=class{};',
+    './stage': 'export const PLACES={},between=()=>({}),ease=(x)=>x;',
+    './clean-tune.css': '',
+  });
+
+  // Route -> drawer mapping for every legacy and Clean & Tune address
+  assert.equal(drawerOf('cleaner', undefined), null);
+  assert.equal(drawerOf('cleaner', 'caches'), 'junk');
+  assert.equal(drawerOf('cleaner', 'storage'), 'folders');
+  assert.equal(drawerOf('optimizer', undefined), 'settings');
+  assert.equal(drawerOf('optimizer', 'tweaks'), 'settings');
+  assert.equal(drawerOf('optimizer', 'startup'), 'runs');
+  assert.equal(drawerOf('optimizer', 'tasks'), 'runs');
+  assert.equal(drawerOf('optimizer', 'services'), 'runs');
+
+  // Drive matching includes Recycle Bin (Shell:RecycleBin) on C: and excludes it from D:
+  assert.equal(onDrive({ id: 'recycle-bin', paths: ['Shell:RecycleBin'] }, 'C:'), true);
+  assert.equal(onDrive({ id: 'recycle-bin', paths: ['Shell:RecycleBin'] }, 'D:'), false);
+  assert.equal(onDrive({ id: 'user-temp', paths: ['C:\\Users\\x\\Temp'] }, 'C:'), true);
+  assert.equal(onDrive({ id: 'user-temp', paths: ['C:\\Users\\x\\Temp'] }, 'D:'), false);
+  assert.equal(onDrive({ id: 'empty', paths: [] }, 'C:'), false);
+
+  // Service safety questions
+  const secSvc = { name: 'AV', displayName: 'AV Guard', state: 'Running', startType: 'Automatic', kind: 'security' };
+  const gameSvc = { name: 'AC', displayName: 'AntiCheat', state: 'Stopped', startType: 'Manual', kind: 'anti-cheat' };
+  const appSvc = { name: 'Upd', displayName: 'Updater', state: 'Running', startType: 'Automatic', kind: null };
+  assert.equal(serviceQuestion(secSvc, 'Automatic'), null);
+  assert.match(serviceQuestion(secSvc, 'Manual').title, /Set AV Guard to Manual/);
+  assert.match(serviceQuestion(secSvc, 'Disabled').title, /Disable AV Guard/);
+  assert.match(serviceQuestion(gameSvc, 'Disabled').effects[0], /anti-cheat/i);
+  assert.equal(serviceQuestion(appSvc, 'Manual'), null);
+  assert.match(serviceQuestion(appSvc, 'Disabled').title, /Disable Updater/);
+});
+
+test('Clean & Tune integration obeys CSS scoping, single-menu, hash route, and Overview invariants', async () => {
+  const ctCss = fs.readFileSync(path.join(ypcDir, 'clean-tune.css'), 'utf8');
+  const shellTsx = fs.readFileSync(path.join(ypcDir, 'YourPcShell.tsx'), 'utf8');
+  const sidebarTsx = fs.readFileSync(path.join(repoRoot, 'src/components/Sidebar.tsx'), 'utf8');
+  const overviewTsx = fs.readFileSync(path.join(ypcDir, 'Overview.tsx'), 'utf8');
+
+  // your-pc.css imported before CleanTune in YourPcShell.tsx
+  assert.ok(shellTsx.indexOf("import './your-pc.css';") < shellTsx.indexOf("import { CleanTune } from './CleanTune';"));
+
+  // Single menu entry "Clean & Tune" in both YourPcShell and Sidebar (no separate Optimizer nav item)
+  assert.match(shellTsx, /\['cleaner',\s*'Clean & Tune'\]/);
+  assert.doesNotMatch(shellTsx, /\['optimizer',\s*'Optimizer'\]/);
+  assert.match(sidebarTsx, /id:\s*'cleaner',\s*label:\s*'Clean & Tune'/);
+  assert.doesNotMatch(sidebarTsx, /id:\s*'optimizer'/);
+
+  // Overview "Free up space" links to Clean & Tune while Drive C: panel keeps its own cleaner
+  assert.match(overviewTsx, /if \(f\.section === 'cleaner'\) \{ go\('cleaner', f\.tab\); return; \}/);
+
+  // Every selector in clean-tune.css is strictly scoped under .ypc-shell.ypc-clean-tune or html.ypc-active:has(.ypc-shell.ypc-clean-tune ...)
+  const stripped = ctCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const selectors = stripped
+    .split('{')
+    .slice(0, -1)
+    .map((chunk) => chunk.split('}').pop().trim())
+    .filter((s) => s && !s.startsWith('@') && s !== 'to' && s !== 'from');
+  for (const sel of selectors) {
+    for (const part of sel.split(',')) {
+      const trimmed = part.trim();
+      assert.match(
+        trimmed,
+        /^(?:\.ypc-shell\.ypc-clean-tune\b|html\.ypc-active:has\(\.ypc-shell\.ypc-clean-tune\b)/,
+        `Unscoped selector in clean-tune.css: ${trimmed}`
+      );
+    }
+  }
+
+  // App.tsx parseHashRoute honors all legacy #/cleaner/* and #/optimizer/* addresses
+  const appMod = await importTs('src/App.tsx', {
+    react:
+      'export class Component {}; export const Suspense=()=>null,lazy=()=>()=>null,useCallback=(f)=>f,useEffect=()=>{},useRef=(x)=>({current:x}),useState=(x)=>[x,()=>{}];',
+    'lucide-react': 'export const RefreshCw=null,X=null;',
+    './lib/account': 'export const setAccount=()=>{},usePersonalOffReason=()=>null;',
+    './lib/api': 'export class ApiRequestError extends Error {}; export const apiGet=async()=>({});',
+    './lib/cn': 'export const cn=(...a)=>a.filter(Boolean).join(" ");',
+    './lib/pcChecks': 'export const checkPc=async()=>{};',
+    './lib/useTelemetry': 'export const startTelemetryStream=()=>()=>{},useUpdatingToVersion=()=>null;',
+    './components/RunningJobs': 'export const RunningJobs=()=>null;',
+    './components/Sidebar': 'export const Sidebar=()=>null;',
+    './components/SecurityView': 'export const SecurityView=()=>null;',
+    './components/DiagnosticsView': 'export const DiagnosticsView=()=>null;',
+    './components/DriversView': 'export const DriversView=()=>null;',
+    './components/SafetyView': 'export const SafetyView=()=>null;',
+    './components/your-pc/YourPcShell': 'export const YourPcShell=()=>null;',
+    './components/your-pc/rigBridge': 'export const markResourcesStale=()=>{};',
+  });
+  assert.deepEqual(appMod.parseHashRoute('#/cleaner'), { section: 'cleaner', tab: undefined });
+  assert.deepEqual(appMod.parseHashRoute('#/cleaner/caches'), { section: 'cleaner', tab: 'caches' });
+  assert.deepEqual(appMod.parseHashRoute('#/cleaner/storage/'), { section: 'cleaner', tab: 'storage' });
+  assert.deepEqual(appMod.parseHashRoute('#/optimizer'), { section: 'optimizer', tab: undefined });
+  assert.deepEqual(appMod.parseHashRoute('#/optimizer/tweaks'), { section: 'optimizer', tab: 'tweaks' });
+  assert.deepEqual(appMod.parseHashRoute('#/optimizer/startup'), { section: 'optimizer', tab: 'startup' });
+  assert.deepEqual(appMod.parseHashRoute('#/optimizer/tasks'), { section: 'optimizer', tab: 'tasks' });
+  assert.deepEqual(appMod.parseHashRoute('#/optimizer/services'), { section: 'optimizer', tab: 'services' });
+  assert.deepEqual(appMod.parseHashRoute('#/safety'), { section: 'safety', tab: undefined });
+  assert.equal(appMod.parseHashRoute('#rigpulse_nonce=deadbeef'), null);
+  assert.equal(appMod.parseHashRoute('#/not-a-section'), null);
+});
+
+test('rigBridge.ts Clean & Tune bridge: needsConfirm, syncBridgeProfile hasBattery, undoable, and alsoRevertedIds', async () => {
+  const prevWin = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  const posts = [];
+  let auditEntries = [
+    { id: 'old-1', category: 'tweak', target: 'game-mode', reversible: true, status: 'applied' },
+  ];
+  globalThis.__ctPosts = posts;
+  globalThis.__ctGetAudit = () => ({ ok: true, entries: auditEntries, dataDir: '', undoAllProgress: null });
+  globalThis.__ctSetAudit = (next) => { auditEntries = next; };
+
+  try {
+    const mod = await importTs('src/components/your-pc/rigBridge.ts', {
+      react: `
+        export const createContext = (d) => ({ _d: d });
+        export const useContext = (c) => c._d;
+        export const useCallback = (fn) => fn;
+        export const useMemo = (fn) => fn();
+        export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}];
+        export const useEffect = () => {};
+        export const useSyncExternalStore = (_s, get) => get();
+      `,
+      '../../lib/api': `
+        export class ApiRequestError extends Error {
+          constructor(message, status, output, payload) {
+            super(message);
+            this.status = status;
+            this.output = output;
+            this.payload = payload;
+          }
+        }
+        globalThis.__ctApiRequestError = ApiRequestError;
+        export async function apiGet(p) {
+          if (p === '/api/safety/audit') return globalThis.__ctGetAudit();
+          return { ok: true };
+        }
+        export async function apiPost(p, body) {
+          globalThis.__ctPosts.push({ p, body });
+          if (p === '/api/optimizer/presets/apply') {
+            globalThis.__ctSetAudit([
+              { id: 'new-2', category: 'power', action: 'set-power-plan', target: 'Balanced', reversible: true, status: 'applied' },
+              { id: 'new-1', category: 'tweak', action: 'apply-tweak', target: 'game-mode', reversible: true, status: 'applied' },
+              { id: 'old-1', category: 'tweak', target: 'game-mode', reversible: true, status: 'applied' },
+            ]);
+            return { ok: true, presetId: body.presetId, presetTitle: 'Test', applied: [], alreadyOptimized: [], skipped: [], failed: [], powerPlanSwitched: 'Balanced', rebootRequired: false };
+          }
+          if (p === '/api/safety/revert') {
+            if (body.id === 'new-2') return { ok: true, revertedId: 'new-2', alsoRevertedIds: ['new-1'] };
+            return { ok: true, revertedId: body.id, alsoRevertedIds: [] };
+          }
+          return { ok: true };
+        }
+      `,
+      '../../lib/useSlowCheck': 'export const SLOW_CHECK_SECONDS = 30; export const closeSlowCheck = () => {}; export const startSlowCheck = () => {}; export const useSlowCheck = () => ({ startedAt: null, result: null, error: null });',
+      '../../lib/useTelemetry': 'export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null });',
+    });
+
+    // needsConfirm identifies 409 needsConfirm ApiRequestError and ignores plain errors
+    assert.equal(mod.needsConfirm(new Error('plain')), null);
+    const conflictErr = new globalThis.__ctApiRequestError('Changed since', 409, undefined, {
+      needsConfirm: true,
+      newerCount: 2,
+    });
+    assert.deepEqual(mod.needsConfirm(conflictErr), { message: 'Changed since', newerCount: 2 });
+    mod.syncBridgeProfile({ hasBattery: true });
+    const applied = await mod.act.applyPreset('laptop-battery');
+    assert.equal(posts.find((x) => x.p === '/api/optimizer/presets/apply')?.body.hasBattery, true);
+    // Only the newly created entries (newest-first) are returned as undoIds; old-1 is excluded
+    assert.deepEqual(applied.undoIds, ['new-2', 'new-1']);
+    assert.equal(applied.undoId, null);
+
+    // act.undo skips 'new-1' because reverting 'new-2' already reported it in alsoRevertedIds
+    await mod.act.undo(applied.undoIds, true);
+    const revertCalls = posts.filter((x) => x.p === '/api/safety/revert');
+    assert.deepEqual(revertCalls.map((x) => x.body), [{ id: 'new-2', force: true }]);
+  } finally {
+    delete globalThis.__ctApiRequestError;
+    delete globalThis.__ctPosts;
+    delete globalThis.__ctGetAudit;
+    delete globalThis.__ctSetAudit;
+    globalThis.window = prevWin;
+  }
+});
+
+test('rigBridge.ts audit fixes: transient pre-read failure never sweeps old audit IDs, and partial multi-undo reports progress', async () => {
+  const prevWin = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  const revertCalls = [];
+  let failAuditReads = 1;
+  let auditEntries = [
+    { id: 'old-power-1', category: 'power', action: 'set-power-plan', target: 'High', reversible: true, status: 'applied' },
+    { id: 'old-tweak-1', category: 'tweak', action: 'apply-tweak', target: 'game-mode', reversible: true, status: 'applied' },
+  ];
+  globalThis.__afCalls = revertCalls;
+  globalThis.__afGetAudit = () => {
+    if (failAuditReads > 0) {
+      failAuditReads -= 1;
+      throw new Error('transient 500');
+    }
+    return { ok: true, entries: auditEntries, dataDir: '', undoAllProgress: null };
+  };
+  globalThis.__afSetAudit = (next) => { auditEntries = next; };
+
+  try {
+    const mod = await importTs('src/components/your-pc/rigBridge.ts', {
+      react: `
+        export const createContext = (d) => ({ _d: d });
+        export const useContext = (c) => c._d;
+        export const useCallback = (fn) => fn;
+        export const useMemo = (fn) => fn();
+        export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}];
+        export const useEffect = () => {};
+        export const useSyncExternalStore = (_s, get) => get();
+      `,
+      '../../lib/api': `
+        export class ApiRequestError extends Error {
+          constructor(message, status, output, payload) {
+            super(message);
+            this.status = status;
+            this.output = output;
+            this.payload = payload;
+          }
+        }
+        export async function apiGet(p) {
+          if (p === '/api/safety/audit') return globalThis.__afGetAudit();
+          return { ok: true };
+        }
+        export async function apiPost(p, body) {
+          if (p === '/api/optimizer/presets/apply') {
+            globalThis.__afSetAudit([
+              { id: 'new-b', category: 'tweak', target: 'b', reversible: true, status: 'applied' },
+              { id: 'new-a', category: 'tweak', target: 'a', reversible: true, status: 'applied' },
+              ...globalThis.__afGetAudit().entries,
+            ]);
+            return { ok: true, presetId: body.presetId, presetTitle: 'Test', applied: [], alreadyOptimized: [], skipped: [], failed: [], powerPlanSwitched: null, rebootRequired: false };
+          }
+          if (p === '/api/safety/revert') {
+            globalThis.__afCalls.push(body);
+            if (body.id === 'new-a' && !body.force) {
+              throw new ApiRequestError('Changed since', 409, undefined, { needsConfirm: true, newerCount: 1 });
+            }
+            return { ok: true, revertedId: body.id, alsoRevertedIds: [] };
+          }
+          return { ok: true };
+        }
+      `,
+      '../../lib/useSlowCheck': 'export const SLOW_CHECK_SECONDS = 30; export const closeSlowCheck = () => {}; export const startSlowCheck = () => {}; export const useSlowCheck = () => ({ startedAt: null, result: null, error: null });',
+      '../../lib/useTelemetry': 'export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null });',
+    });
+
+    // 1. Pre-change /api/safety/audit failure must yield undoIds: [] instead of sweeping old-power-1 & old-tweak-1
+    const applied = await mod.act.applyPreset('gaming-low-latency');
+    assert.deepEqual(applied.undoIds, []);
+    assert.equal(applied.undoId, null);
+
+    // 2. Partial multi-entry undo reports completed IDs before throwing 409 on the second entry
+    const completed = [];
+    await assert.rejects(
+      () => mod.act.undo(['new-b', 'new-a'], false, (ids) => completed.push(...ids)),
+      (err) => mod.needsConfirm(err)?.message === 'Changed since'
+    );
+    assert.deepEqual(completed, ['new-b']);
+
+    // Retrying only the remaining un-reverted ID with force:true succeeds without re-sending 'new-b'
+    const remaining = ['new-b', 'new-a'].filter((id) => !completed.includes(id));
+    await mod.act.undo(remaining, true);
+    assert.deepEqual(revertCalls, [
+      { id: 'new-b', force: false },
+      { id: 'new-a', force: false },
+      { id: 'new-a', force: true },
+    ]);
+  } finally {
+    delete globalThis.__afCalls;
+    delete globalThis.__afGetAudit;
+    delete globalThis.__afSetAudit;
+    globalThis.window = prevWin;
+  }
+});
+
+test('CleanTune.tsx audit fixes: background rescan preserves unticked confirm snapshot & useChanges clears stale ask/partial undo', () => {
+  const ctSrc = fs.readFileSync(path.join(ypcDir, 'CleanTune.tsx'), 'utf8');
+  // Background rescan prunes vanished keys rather than wiping all user ticks with setPicked({})
+  assert.doesNotMatch(ctSrc, /useEffect\(\(\) => \{\s*setPicked\(\{\}\);\s*\},\s*\[junk\.data\?\.scannedAt\]\)/);
+  // Confirmed target IDs are snapshotted into askIds before deleting
+  assert.match(ctSrc, /const \[askIds, setAskIds\] = useState<string\[\] \| null>\(null\);/);
+  assert.match(ctSrc, /const toDelete = askTargets\.map\(\(t\) => t\.id\);/);
+  // useChanges.run clears stale ask for the same key and useChanges.undo prunes revertedSoFar on partial error
+  assert.match(ctSrc, /setAsk\(\(a\) => \(a\?\.key === key \? null : a\)\);/);
+  assert.match(ctSrc, /revertedSoFar\.size > 0/);
+  assert.match(ctSrc, /cur\.ids\.filter\(\(id\) => !revertedSoFar\.has\(id\)\)/);
 });

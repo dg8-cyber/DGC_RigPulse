@@ -12,15 +12,15 @@ import type {
   UpdaterStatus,
 } from '../../types/rigpulse';
 import './your-pc.css';
+import { CleanTune } from './CleanTune';
 import { Hardware } from './Hardware';
 import { Overview } from './Overview';
-import { YourPcContext, useSectionFindings } from './rigBridge';
+import { YourPcContext, syncBridgeProfile, useSectionFindings } from './rigBridge';
 
 const NAV: Array<[NavSection, string]> = [
   ['overview', 'Overview'],
   ['hardware', 'Hardware'],
-  ['cleaner', 'Cleaner'],
-  ['optimizer', 'Optimizer'],
+  ['cleaner', 'Clean & Tune'],
   ['security', 'Security'],
   ['diagnostics', 'Diagnostics'],
   ['drivers', 'Drivers & Apps'],
@@ -40,7 +40,10 @@ function NavItem({
   updateAvailable?: boolean;
   onSelect(section: NavSection): void;
 }) {
-  const findings = useSectionFindings(id);
+  // Clean & Tune is Cleaner and Optimizer on one page: it carries the findings of both
+  const own = useSectionFindings(id);
+  const optimizer = useSectionFindings('optimizer');
+  const findings = id === 'cleaner' ? [...own, ...optimizer] : own;
   const hasDot = findings.length > 0 || Boolean(updateAvailable);
   return (
     <button
@@ -141,7 +144,8 @@ function OverviewRunningJobs() {
 }
 
 export interface YourPcShellProps {
-  section: 'overview' | 'hardware';
+  section: 'overview' | 'hardware' | 'cleaner' | 'optimizer';
+  tab?: LinkedTab;
   profile: SystemProfile | null;
   appConnectionError: string | null;
   onRetry: () => void;
@@ -155,6 +159,7 @@ export interface YourPcShellProps {
 
 export function YourPcShell({
   section,
+  tab,
   profile,
   appConnectionError,
   onRetry,
@@ -169,6 +174,10 @@ export function YourPcShell({
   const headerRef = useRef<HTMLElement>(null);
   const { account, checking: checkingAccount } = useAccount();
   const { connected } = useTelemetryStatus();
+
+  useEffect(() => {
+    syncBridgeProfile(profile);
+  }, [profile]);
 
   useEffect(() => {
     if (!menu) return;
@@ -206,17 +215,18 @@ export function YourPcShell({
   }, []);
 
   const ctx = useMemo(
-    () => ({ section, profile, appConnectionError, onRetry, onNavigate }),
-    [section, profile, appConnectionError, onRetry, onNavigate]
+    () => ({ section, tab, profile, appConnectionError, onRetry, onNavigate }),
+    [section, tab, profile, appConnectionError, onRetry, onNavigate]
   );
 
+  const isCleanTune = section === 'cleaner' || section === 'optimizer';
   const showAccountNotice = Boolean(account && !account.personalFeaturesAvailable);
   const showProfileError = Boolean(appConnectionError && !updatingToVersion && connected);
   const hasBanners = Boolean(updatingToVersion || lastUpdate || showAccountNotice || showProfileError);
 
   return (
     <YourPcContext.Provider value={ctx}>
-      <div className={`ypc-shell${section === 'hardware' ? ' ypc-hardware' : ''}`}>
+      <div className={`ypc-shell${section === 'hardware' ? ' ypc-hardware' : isCleanTune ? ' ypc-clean-tune' : ''}`}>
         <header ref={headerRef} className="top">
           <button type="button" className="brand" onClick={() => { setMenu(false); onNavigate('overview'); }}>
             <Activity size={24} strokeWidth={2.4} aria-hidden />
@@ -231,7 +241,7 @@ export function YourPcShell({
                 key={id}
                 id={id}
                 name={name}
-                current={id === section}
+                current={id === section || (id === 'cleaner' && section === 'optimizer')}
                 updateAvailable={id === 'safety' && Boolean(updater?.updateAvailable)}
                 onSelect={(next) => { setMenu(false); onNavigate(next); }}
               />
@@ -291,7 +301,7 @@ export function YourPcShell({
           </div>
         )}
 
-        {section === 'hardware' ? <Hardware /> : <Overview />}
+        {section === 'hardware' ? <Hardware /> : isCleanTune ? <CleanTune /> : <Overview />}
         <OverviewRunningJobs />
       </div>
     </YourPcContext.Provider>

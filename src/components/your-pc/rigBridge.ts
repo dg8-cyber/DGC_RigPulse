@@ -1,9 +1,9 @@
 /**
- * Production bridge connecting the interactive 3D Overview (`your-pc`) directly
- * to DGC_RigPulse's real local backend (`src/lib/*`) with zero mock/demo code.
+ * Production bridge connecting the interactive 3D screens (`your-pc`: Overview, Hardware, Clean & Tune)
+ * directly to DGC_RigPulse's real local backend (`src/lib/*`) with zero mock/demo code.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { apiGet, apiPost } from '../../lib/api';
+import { ApiRequestError, apiGet, apiPost } from '../../lib/api';
 import { formatBitrate, formatBytes, formatLinkSpeed, formatTransferRate, freeSpaceTone } from '../../lib/format';
 import {
   PC_CHECK_COUNT,
@@ -28,35 +28,55 @@ import {
 } from '../../lib/useTelemetry';
 import type {
   AppProgram,
+  AuditEntry,
+  AuditHistory,
   CleanerScanResult,
   CleanerTarget,
+  CuratedTweak,
   DiskItem,
   DriverInventoryResult,
   HardwareInventory,
   LinkedTab,
   NavSection,
+  OptimizerPreset,
+  PowerPlansResponse,
+  PresetApplyResult,
+  RevertResult,
   RunningApp,
+  ScheduledTaskItem,
   SecurityCheckupSnapshot,
   SlowCheckAction,
   SlowCheckFinding,
   SlowCheckResult,
+  StartupItem,
+  StartupItemsResponse,
+  StorageAnalysisResult,
+  StorageOverview,
   SystemProfile,
+  ThirdPartyServiceItem,
+  WindowsOsInfo,
 } from '../../types/rigpulse';
 
-export { formatBitrate, formatBytes, formatTransferRate, useRunningApps };
+export { countInWords, formatBitrate, formatBytes, formatTransferRate, useRunningApps };
 export type {
   CleanerTarget,
   HardwareInventory,
+  LinkedTab,
   NavSection,
+  OptimizerPreset,
   PcFinding,
   RunningApp,
+  ScheduledTaskItem,
   SlowCheckAction,
   SlowCheckFinding,
   SlowCheckResult,
+  StartupItem,
+  ThirdPartyServiceItem,
 };
 
 export interface YourPcContextValue {
   section: NavSection;
+  tab?: LinkedTab;
   profile: SystemProfile | null;
   appConnectionError: string | null;
   onRetry: () => void;
@@ -65,11 +85,18 @@ export interface YourPcContextValue {
 
 export const YourPcContext = createContext<YourPcContextValue>({
   section: 'overview',
+  tab: undefined,
   profile: null,
   appConnectionError: null,
   onRetry: () => {},
   onNavigate: () => {},
 });
+
+let latestProfile: SystemProfile | null = null;
+/** Keeps the module-level profile mirror in sync so `act.applyPreset` matches `usePresets`'s battery flag. */
+export function syncBridgeProfile(profile: SystemProfile | null): void {
+  latestProfile = profile;
+}
 
 export type Mood = 'checking' | 'clear' | 'look' | 'act' | 'unsure' | 'offline';
 export type SignalId = 'cpu' | 'memory' | 'gpu' | 'disk' | 'network';
@@ -124,6 +151,14 @@ export interface Resource<T> {
   reload(): void;
 }
 
+/** An action that can be undone also says which entry of the history undoes it: `act.undo(undoIds)`. */
+export interface Undoable {
+  /** Null if nothing changed, or if it made several changes. Then `undoIds` has all of them. */
+  undoId: string | null;
+  /** Newest first. `act.undo(undoIds)` takes them back one after another. */
+  undoIds: string[];
+}
+
 // ------------------------------------------------------------ verdict & findings
 
 function summarize(done: number, findings: PcFinding[], fine: string[], unknown: string[]): Pick<Verdict, 'mood' | 'title' | 'text'> {
@@ -152,8 +187,8 @@ export function useAdmin(): boolean {
 }
 
 export function useRoute() {
-  const { section, onNavigate } = useContext(YourPcContext);
-  return { section, go: onNavigate };
+  const { section, tab, onNavigate } = useContext(YourPcContext);
+  return { section, tab, go: onNavigate };
 }
 
 export function useConnection(): { connected: boolean; error: string | null; retry(): void } {
@@ -368,6 +403,137 @@ export function useSlow(): Slow {
   };
 }
 
+// ------------------------------------------------------------ shared GET resource cache
+
+interface ResourceEntry {
+  data?: unknown;
+  error?: string;
+  loading: boolean;
+}
+
+interface ResourceSlot {
+  entry: ResourceEntry;
+  listeners: Set<() => void>;
+  users: number;
+  isOld: boolean;
+  asked: number;
+  running: Promise<boolean> | null;
+}
+
+const resourceSlots = new Map<string, ResourceSlot>();
+const EMPTY_ENTRY: ResourceEntry = { loading: false };
+const NOOP_SUB = () => () => {};
+
+function getOrCreateSlot(path: string): ResourceSlot {
+  let slot = resourceSlots.get(path);
+  if (!slot) {
+    slot = {
+      entry: { loading: false },
+      listeners: new Set(),
+      users: 0,
+      isOld: true,
+      asked: 0,
+      running: null,
+    };
+    resourceSlots.set(path, slot);
+  }
+  return slot;
+}
+
+function setSlotEntry(slot: ResourceSlot, next: ResourceEntry): void {
+  slot.entry = next;
+  slot.listeners.forEach((notify) => notify());
+}
+
+function peekResource<T>(path: string): T | undefined {
+  return resourceSlots.get(path)?.entry.data as T | undefined;
+}
+
+function loadResource(path: string): Promise<boolean> {
+  const slot = getOrCreateSlot(path);
+  const mine = ++slot.asked;
+  slot.isOld = false;
+  setSlotEntry(slot, { data: slot.entry.data, loading: true });
+  let ok = false;
+  const run = apiGet<unknown>(path)
+    .then(
+      (data): ResourceEntry => {
+        ok = true;
+        return { data, loading: false };
+      },
+      (err): ResourceEntry => ({
+        data: slot.entry.data,
+        error: err instanceof Error ? err.message : 'That did not work.',
+        loading: false,
+      })
+    )
+    .then((next) => {
+      if (mine !== slot.asked) return false;
+      slot.running = null;
+      if (next.error && next.data === undefined && slot.users === 0) {
+        slot.isOld = true;
+      }
+      setSlotEntry(slot, next);
+      return ok;
+    });
+  slot.running = run;
+  return run;
+}
+
+/** Refreshes mounted resources matching any prefix and marks unmounted ones stale for next visit. */
+export async function refreshResources(...prefixes: string[]): Promise<void> {
+  const waiting: Array<Promise<boolean>> = [];
+  for (const [path, slot] of resourceSlots) {
+    if (!prefixes.some((prefix) => path.startsWith(prefix))) continue;
+    slot.isOld = true;
+    if (slot.users > 0) waiting.push(loadResource(path));
+  }
+  await Promise.all(waiting);
+}
+
+/** Marks matching cached resources stale so the next screen visit fetches fresh Windows state. */
+export function markResourcesStale(...prefixes: string[]): void {
+  for (const [path, slot] of resourceSlots) {
+    if (prefixes.length === 0 || prefixes.some((prefix) => path.startsWith(prefix))) {
+      slot.isOld = true;
+    }
+  }
+}
+
+export function useResource<T>(path: string | null): Resource<T> {
+  const slot = path === null ? null : getOrCreateSlot(path);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!slot) return NOOP_SUB();
+      slot.listeners.add(notify);
+      return () => {
+        slot.listeners.delete(notify);
+      };
+    },
+    [slot]
+  );
+  const entry = useSyncExternalStore(subscribe, () => (slot ? slot.entry : EMPTY_ENTRY));
+
+  useEffect(() => {
+    if (!slot || path === null) return;
+    slot.users += 1;
+    if (slot.isOld && !slot.running) void loadResource(path);
+    return () => {
+      slot.users = Math.max(0, slot.users - 1);
+      if (slot.users === 0 && slot.entry.error && slot.entry.data === undefined) {
+        slot.isOld = true;
+      }
+    };
+  }, [slot, path]);
+
+  const reload = useCallback(() => {
+    if (path !== null) void loadResource(path);
+  }, [path]);
+
+  const loading = entry.loading || (slot !== null && entry.data === undefined && entry.error === undefined);
+  return { data: entry.data as T | undefined, error: entry.error, loading, reload };
+}
+
 // ------------------------------------------------------------ shared check resources (hydrated by pcChecks)
 
 type CheckKey = 'security' | 'junk' | 'drivers' | 'hardware';
@@ -468,7 +634,81 @@ export const useJunk = () => useCheckResource('junk');
 export const useSecurity = () => useCheckResource('security');
 export const useDrivers = () => useCheckResource('drivers');
 
+export const useStorage = () => useResource<StorageOverview>('/api/storage/overview');
+export const useFolder = (path: string | null) =>
+  useResource<StorageAnalysisResult>(path ? `/api/storage/analyze?path=${encodeURIComponent(path)}` : null);
+export const usePowerPlans = () => useResource<PowerPlansResponse>('/api/optimizer/power-plans');
+export const useTweaks = () =>
+  useResource<{ isAdmin: boolean; osInfo: WindowsOsInfo; tweaks: CuratedTweak[] }>('/api/optimizer/tweaks');
+export function usePresets() {
+  const profile = useProfile();
+  return useResource<{ isAdmin: boolean; osInfo: WindowsOsInfo; presets: OptimizerPreset[] }>(
+    profile ? `/api/optimizer/presets?hasBattery=${profile.hasBattery ? 1 : 0}` : null
+  );
+}
+export const useStartup = () => useResource<StartupItemsResponse>('/api/optimizer/startup');
+export const useTasks = () => useResource<{ isAdmin: boolean; tasks: ScheduledTaskItem[] }>('/api/optimizer/tasks');
+export const useServices = () =>
+  useResource<{ isAdmin: boolean; services: ThirdPartyServiceItem[] }>('/api/optimizer/services');
+
+// ------------------------------------------------------------ helpers
+
+/** The question to ask if an undo was refused because the setting was changed again later. Otherwise null. */
+export function needsConfirm(err: unknown): { message: string; newerCount: number } | null {
+  if (!(err instanceof ApiRequestError) || !err.payload?.needsConfirm) return null;
+  return { message: err.message, newerCount: Number(err.payload.newerCount) || 1 };
+}
+
 // ------------------------------------------------------------ real backend actions
+
+const HISTORY = '/api/safety/audit';
+const OPTIMIZER = '/api/optimizer/';
+const TWEAKS = [`${OPTIMIZER}tweaks`, `${OPTIMIZER}presets`, `${OPTIMIZER}power-plans`];
+
+interface After {
+  paths?: string[];
+  checks?: CheckKey[];
+  readings?: boolean;
+}
+
+async function catchUp({ paths = [], checks = [], readings }: After): Promise<void> {
+  await Promise.all([
+    loadResource(HISTORY),
+    refreshResources(...paths),
+    ...checks.map((key) => runCheck(key)),
+    readings ? refreshTelemetrySnapshot() : null,
+  ]);
+}
+
+async function change<T>(run: () => Promise<T>, after: After): Promise<T> {
+  try {
+    const result = await run();
+    await catchUp(after);
+    return result;
+  } catch (err) {
+    void catchUp(after);
+    throw err;
+  }
+}
+
+async function undoable<T extends object>(
+  run: () => Promise<T>,
+  after: After,
+  isIt: (entry: AuditEntry) => boolean
+): Promise<T & Undoable> {
+  // Always read the latest audit log before the change so pre-existing entries from Safety & Updates are never misattributed.
+  // If that pre-read fails, skip in-place undoIds rather than sweeping unrelated historical entries (Safety & Updates still has Undo).
+  const preReadOk = await loadResource(HISTORY);
+  const known = preReadOk ? new Set(peekResource<AuditHistory>(HISTORY)?.entries.map(({ id }) => id)) : null;
+  const result = await change(run, after);
+  if (!known) {
+    return { ...result, undoId: null, undoIds: [] };
+  }
+  const undoIds = (peekResource<AuditHistory>(HISTORY)?.entries ?? [])
+    .filter((entry) => !known.has(entry.id) && entry.reversible && entry.status === 'applied' && isIt(entry))
+    .map(({ id }) => id);
+  return { ...result, undoId: undoIds.length === 1 ? undoIds[0] : null, undoIds };
+}
 
 const pointAt = ({ pid, name, startTime }: AppProgram) => ({
   pid,
@@ -478,37 +718,140 @@ const pointAt = ({ pid, name, startTime }: AppProgram) => ({
 const mainPrograms = ({ programs }: RunningApp) => programs.filter(({ isMain }) => isMain);
 
 export const act = {
-  closeApp: async (app: RunningApp) => {
-    try {
-      for (const program of mainPrograms(app)) {
-        await apiPost('/api/processes/terminate', pointAt(program));
-      }
-    } finally {
-      await refreshTelemetrySnapshot();
-    }
+  closeApp: (app: RunningApp) =>
+    change(
+      async () => {
+        for (const program of mainPrograms(app)) {
+          await apiPost('/api/processes/terminate', pointAt(program));
+        }
+      },
+      { paths: ['/api/diagnostics/sockets'], readings: true }
+    ),
+
+  clean: (targetIds: string[]) =>
+    change(
+      () =>
+        apiPost<{
+          totalBytesFreed: number;
+          totalFilesDeleted: number;
+          totalSkipped: number;
+          outcomes: Array<{
+            id: string;
+            name: string;
+            ok: boolean;
+            bytesFreed: number;
+            filesDeleted: number;
+            skipped: number;
+            error?: string | null;
+          }>;
+        }>('/api/cleaner/clean', { targetIds }),
+      { paths: ['/api/storage/'], checks: ['junk'], readings: true }
+    ),
+
+  openFolder: (path: string, selectFile = false) =>
+    apiPost<{ openedPath: string }>('/api/storage/open-explorer', { path, selectFile }),
+
+  setTweak: (id: string, on: boolean) =>
+    undoable(
+      () =>
+        apiPost<{ value: number | null; rebootRequired: boolean }>('/api/optimizer/tweaks', {
+          id,
+          mode: on ? 'recommended' : 'default',
+        }),
+      { paths: [...TWEAKS, '/api/diagnostics/integrity'] },
+      (entry) => entry.category === 'tweak' && entry.target === id
+    ),
+
+  setPowerPlan: (guid: string) =>
+    undoable(
+      () => apiPost<object>('/api/optimizer/power-plans', { guid }),
+      { paths: TWEAKS },
+      (entry) => entry.action === 'set-power-plan'
+    ),
+
+  unlockUltimatePlan: () =>
+    undoable(
+      () => apiPost<{ message: string }>('/api/optimizer/power-plans/unlock-ultimate', { activate: false }),
+      { paths: TWEAKS },
+      (entry) => entry.action === 'unlock-ultimate-power'
+    ),
+
+  applyPreset: (presetId: string) =>
+    undoable(
+      () =>
+        apiPost<PresetApplyResult>('/api/optimizer/presets/apply', {
+          presetId,
+          hasBattery: Boolean(latestProfile?.hasBattery),
+        }),
+      { paths: [...TWEAKS, '/api/diagnostics/integrity'] },
+      (entry) => entry.category === 'tweak' || entry.category === 'power'
+    ),
+
+  saveProfile: (profile: {
+    title: string;
+    description: string;
+    tweakIds: string[];
+    preferredPlan: 'high' | 'balanced' | null;
+  }) =>
+    change(
+      () => apiPost<{ profile: OptimizerPreset }>('/api/optimizer/presets/custom', profile),
+      { paths: [`${OPTIMIZER}presets`] }
+    ),
+
+  importProfile: (parsedFile: Record<string, unknown>) =>
+    change(
+      () => apiPost<{ profile: OptimizerPreset; unknownTweakIds: string[] }>('/api/optimizer/presets/custom/import', parsedFile),
+      { paths: [`${OPTIMIZER}presets`] }
+    ),
+
+  deleteProfile: (id: string) =>
+    change(
+      () => apiPost<object>('/api/optimizer/presets/custom/delete', { id }),
+      { paths: [`${OPTIMIZER}presets`] }
+    ),
+
+  setStartup: ({ scope, runKey, name }: StartupItem, enabled: boolean) =>
+    undoable(
+      () => apiPost<object>('/api/optimizer/startup/toggle', { scope, runKey, name, enabled }),
+      { paths: [`${OPTIMIZER}startup`] },
+      (entry) => entry.category === 'startup'
+    ),
+
+  setTask: ({ taskPath, taskName }: ScheduledTaskItem, enabled: boolean) =>
+    undoable(
+      () => apiPost<object>('/api/optimizer/tasks/toggle', { taskPath, taskName, enabled }),
+      { paths: [`${OPTIMIZER}tasks`] },
+      (entry) => entry.category === 'task'
+    ),
+
+  setService: ({ name }: ThirdPartyServiceItem, startType: ThirdPartyServiceItem['startType']) =>
+    undoable(
+      () => apiPost<object>('/api/optimizer/services/mode', { name, startType }),
+      { paths: [`${OPTIMIZER}services`] },
+      (entry) => entry.category === 'service'
+    ),
+
+  undo: async (id: string | string[], force = false, onReverted?: (revertedIds: string[]) => void) => {
+    const ids = Array.isArray(id) ? id : [id];
+    const entries = peekResource<AuditHistory>(HISTORY)?.entries.filter((entry) => ids.includes(entry.id));
+    const isSecurity = Boolean(entries?.some(({ category }) => category === 'security'));
+    const alreadyReverted = new Set<string>();
+    return change(
+      async () => {
+        let last: RevertResult | null = null;
+        for (const one of ids) {
+          if (alreadyReverted.has(one)) continue;
+          last = await apiPost<RevertResult>('/api/safety/revert', { id: one, force });
+          alreadyReverted.add(last.revertedId);
+          for (const extra of last.alsoRevertedIds ?? []) alreadyReverted.add(extra);
+          onReverted?.([...alreadyReverted]);
+        }
+        return last;
+      },
+      { paths: [OPTIMIZER, '/api/security/'], checks: isSecurity ? ['security'] : [] }
+    );
   },
-  clean: async (targetIds: string[]) => {
-    try {
-      const res = await apiPost<{
-        totalBytesFreed: number;
-        totalFilesDeleted: number;
-        totalSkipped: number;
-        outcomes: Array<{
-          id: string;
-          name: string;
-          ok: boolean;
-          bytesFreed: number;
-          filesDeleted: number;
-          skipped: number;
-          error?: string | null;
-        }>;
-      }>('/api/cleaner/clean', { targetIds });
-      await Promise.all([runCheck('junk'), refreshTelemetrySnapshot()]);
-      return res;
-    } catch (err) {
-      void Promise.all([runCheck('junk'), refreshTelemetrySnapshot()]);
-      throw err;
-    }
-  },
-  openSetting: (settingId: string) => apiPost<{ label: string }>('/api/security/open-setting', { settingId }),
+
+  openSetting: (settingId: string) =>
+    apiPost<{ label: string }>('/api/security/open-setting', { settingId }),
 };

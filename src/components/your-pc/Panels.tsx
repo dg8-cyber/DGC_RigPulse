@@ -303,8 +303,8 @@ export function NetworkPanel({ row, onBack }: { row: RowData; onBack(): void }) 
 
 const SECTION_NAMES: Record<string, string> = {
   hardware: 'Hardware',
-  cleaner: 'Cleaner',
-  optimizer: 'Optimizer',
+  cleaner: 'Clean & Tune',
+  optimizer: 'Clean & Tune',
   security: 'Security',
   diagnostics: 'Diagnostics',
   drivers: 'Drivers & Apps',

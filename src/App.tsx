@@ -25,13 +25,8 @@ import type {
 import { RunningJobs } from './components/RunningJobs';
 import { Sidebar } from './components/Sidebar';
 import { YourPcShell } from './components/your-pc/YourPcShell';
+import { markResourcesStale } from './components/your-pc/rigBridge';
 
-const CleanerView = lazy(() =>
-  import('./components/CleanerView').then((m) => ({ default: m.CleanerView }))
-);
-const OptimizerView = lazy(() =>
-  import('./components/OptimizerView').then((m) => ({ default: m.OptimizerView }))
-);
 const SecurityView = lazy(() =>
   import('./components/SecurityView').then((m) => ({ default: m.SecurityView }))
 );
@@ -44,6 +39,38 @@ const DriversView = lazy(() =>
 const SafetyView = lazy(() =>
   import('./components/SafetyView').then((m) => ({ default: m.SafetyView }))
 );
+
+const NAV_SECTIONS = new Set<NavSection>([
+  'overview',
+  'hardware',
+  'cleaner',
+  'optimizer',
+  'security',
+  'diagnostics',
+  'drivers',
+  'safety',
+]);
+const LINKED_TABS = new Set<LinkedTab>([
+  'caches',
+  'storage',
+  'tweaks',
+  'startup',
+  'tasks',
+  'services',
+  'network',
+  'reliability',
+]);
+
+/** Parses `#/<section>` or `#/<section>/<tab>` hash addresses so `#/cleaner/*` and `#/optimizer/*` keep working. */
+export function parseHashRoute(hash: string): { section: NavSection; tab?: LinkedTab } | null {
+  const cleaned = String(hash || '').trim().replace(/^#\/?/, '').replace(/\/+$/, '');
+  if (!cleaned) return null;
+  const [rawSection, rawTab] = cleaned.split('/');
+  const section = rawSection.toLowerCase() as NavSection;
+  if (!NAV_SECTIONS.has(section)) return null;
+  const tab = rawTab ? (rawTab.toLowerCase() as LinkedTab) : undefined;
+  return { section, tab: tab && LINKED_TABS.has(tab) ? tab : undefined };
+}
 
 function ViewLoadingFallback() {
   return (
@@ -101,9 +128,10 @@ class ViewErrorBoundary extends Component<
 }
 
 export function App() {
-  const [section, setSection] = useState<NavSection>('overview');
+  const initialRoute = parseHashRoute(typeof window !== 'undefined' ? window.location.hash : '');
+  const [section, setSection] = useState<NavSection>(initialRoute?.section ?? 'overview');
   const lastSection = useRef(section);
-  const [linkedTab, setLinkedTab] = useState<LinkedTab | undefined>();
+  const [linkedTab, setLinkedTab] = useState<LinkedTab | undefined>(initialRoute?.tab);
   const [dark, setDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('rigpulse:theme') === 'dark';
@@ -144,6 +172,29 @@ export function App() {
   const handleNavigate = useCallback((next: NavSection, tab?: LinkedTab) => {
     setSection(next);
     setLinkedTab(tab);
+    try {
+      const nextHash = `#/${next}${tab ? `/${tab}` : ''}`;
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+    } catch {
+      // ignore restricted history environments
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHashRoute(window.location.hash);
+      if (parsed) {
+        setSection(parsed.section);
+        setLinkedTab(parsed.tab);
+      } else if (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/') {
+        setSection('overview');
+        setLinkedTab(undefined);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   const handleToggleFullscreen = useCallback(() => {
@@ -262,29 +313,42 @@ export function App() {
     };
   }, [profileRetryTick]);
 
-  // Re-check Overview summary when personal features transition back on after an account re-check
+  // Re-check Overview summary and invalidate cached bridge resources when personal features change
   const prevPersonalOff = useRef(personalOff);
   useEffect(() => {
-    if (prevPersonalOff.current && !personalOff) {
-      void checkPc(undefined, { force: true });
+    if (prevPersonalOff.current !== personalOff) {
+      markResourcesStale();
+      if (prevPersonalOff.current && !personalOff) {
+        void checkPc(undefined, { force: true });
+      }
     }
     prevPersonalOff.current = personalOff;
   }, [personalOff]);
 
   // Something may have been fixed on the screen that was just left, so its check runs again (if stale)
   useEffect(() => {
-    if (lastSection.current !== section) void checkPc(lastSection.current);
+    if (lastSection.current !== section) {
+      void checkPc(lastSection.current);
+      if (lastSection.current === 'safety') {
+        markResourcesStale('/api/optimizer/', '/api/storage/', '/api/safety/');
+      }
+    }
     lastSection.current = section;
   }, [section]);
 
   const isAdmin = Boolean(profile?.isAdmin);
-  const hasBattery = Boolean(profile?.hasBattery);
 
-  if (section === 'overview' || section === 'hardware') {
+  if (
+    section === 'overview' ||
+    section === 'hardware' ||
+    section === 'cleaner' ||
+    section === 'optimizer'
+  ) {
     return (
-      <ViewErrorBoundary resetKey={section}>
+      <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
         <YourPcShell
           section={section}
+          tab={linkedTab}
           profile={profile}
           appConnectionError={connectionError}
           onRetry={handleRetryProfile}
@@ -372,20 +436,6 @@ export function App() {
           {/* The key reloads the screen when personal features turn on or off */}
           <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
             <Suspense fallback={<ViewLoadingFallback />}>
-              {section === 'cleaner' && (
-                <CleanerView isAdmin={isAdmin} initialTab={linkedTab === 'storage' ? linkedTab : undefined} />
-              )}
-              {section === 'optimizer' && (
-                <OptimizerView
-                  isAdmin={isAdmin}
-                  hasBattery={hasBattery}
-                  initialTab={
-                    linkedTab === 'tweaks' || linkedTab === 'startup' || linkedTab === 'services'
-                      ? linkedTab
-                      : undefined
-                  }
-                />
-              )}
               {section === 'security' && <SecurityView isAdmin={isAdmin} />}
               {section === 'diagnostics' && (
                 <DiagnosticsView

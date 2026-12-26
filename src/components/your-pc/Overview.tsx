@@ -2,7 +2,7 @@ import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef,
 import { Check, Gauge, HardDrive, LockOpen, ShieldAlert, Unplug, X, type LucideIcon } from 'lucide-react';
 import {
   type Drive, type PcFinding, type Signal, formatBitrate, formatBytes,
-  useConnection, useDrives, useHardware, useProfile, useSignals, useSlow, useVerdict,
+  useConnection, useDrives, useHardware, useProfile, useRoute, useSignals, useSlow, useVerdict,
 } from './rigBridge';
 import { driveOf, lightsFor, partOfFinding, reasonsFor } from './lights';
 import { FindingPanel, NetworkPanel, PartPanel, SlowAnswer } from './Panels';
@@ -75,6 +75,7 @@ const detailOf = (f: PcFinding) => (f.id.startsWith('space:') ? f.detail.replace
 export function Overview() {
   const verdict = useVerdict();
   const { retry } = useConnection();
+  const { go } = useRoute();
   const drives = useDrives();
   const signals = useSignals();
   const slow = useSlow();
@@ -301,6 +302,8 @@ export function Overview() {
   // ------------------------------------------------------------ what each control does
   const openRow = (id: Row) => { setOpen({ kind: 'part', id }); setHover(null); };
   const openFinding = (f: PcFinding) => {
+    // "Free up space" goes to Clean & Tune
+    if (f.section === 'cleaner') { go('cleaner', f.tab); return; }
     const part = partOfFinding(f, drives, models);
     setOpen(part ? { kind: 'part', id: part } : { kind: 'finding', id: f.id });
   };
