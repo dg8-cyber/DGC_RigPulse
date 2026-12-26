@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Activity, Search } from 'lucide-react';
 import { type Found, SECTIONS, type NavSection, useFinder, useRoute, useSectionFindings } from '../shared/rig';
+import { Hardware } from './Hardware';
 import { Overview } from './Overview';
 
 const NAV: Array<[NavSection, string]> = [
@@ -108,7 +109,7 @@ export function App() {
         </nav>
         <button className="find" onClick={() => setFinding(true)}><Search size={17} aria-hidden /><span>Find anything</span><kbd>Ctrl K</kbd></button>
       </header>
-      {section === 'overview' ? <Overview /> : <ComesNext section={section} />}
+      {section === 'overview' ? <Overview /> : section === 'hardware' ? <Hardware /> : <ComesNext section={section} />}
       {finding && <Finder onClose={() => setFinding(false)} />}
     </>
   );
