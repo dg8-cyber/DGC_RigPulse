@@ -3,7 +3,7 @@ import { ApiRequestError, apiGet, getSessionToken, resetSessionToken } from './a
 import { setRunningJobs } from './useJobs';
 import type { DiskItem, RunningApp, RunningJob, TelemetrySnapshot } from '../types/rigpulse';
 
-const HISTORY_LIMIT = 28;
+const HISTORY_LIMIT = 160;
 const INITIAL_RETRY_MS = 1500;
 const MAX_RETRY_MS = 15000;
 const PROBE_TIMEOUT_MS = 1500;

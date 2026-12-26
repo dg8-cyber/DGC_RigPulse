@@ -24,7 +24,7 @@ import type {
 } from './types/rigpulse';
 import { RunningJobs } from './components/RunningJobs';
 import { Sidebar } from './components/Sidebar';
-import { OverviewView } from './components/OverviewView';
+import { YourPcShell } from './components/your-pc/YourPcShell';
 
 const HardwareView = lazy(() =>
   import('./components/HardwareView').then((m) => ({ default: m.HardwareView }))
@@ -117,10 +117,13 @@ export function App() {
 
   const [profile, setProfile] = useState<SystemProfile | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [profileRetryTick, setProfileRetryTick] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [updater, setUpdater] = useState<UpdaterStatus | null>(null);
   const personalOff = usePersonalOffReason() !== null;
   const [lastUpdate, setLastUpdate] = useState<LastUpdateResult | null>(null);
+  const startedAuxiliaryRef = useRef(false);
+  const dismissedLastUpdateRef = useRef(false);
   const updatingToVersion = useUpdatingToVersion();
   const [updateWindowStillOpen, setUpdateWindowStillOpen] = useState(false);
 
@@ -160,6 +163,15 @@ export function App() {
     })();
   }, []);
 
+  const handleRetryProfile = useCallback(() => {
+    setProfileRetryTick((n) => n + 1);
+  }, []);
+
+  const handleDismissLastUpdate = useCallback(() => {
+    dismissedLastUpdateRef.current = true;
+    setLastUpdate(null);
+  }, []);
+
   const handleToggleTheme = useCallback(() => {
     setDark((d) => !d);
   }, []);
@@ -185,11 +197,10 @@ export function App() {
     let attempt = 0;
     let retryTimer: number | null = null;
     let activeController: AbortController | null = null;
-    let startedAuxiliary = false;
 
     const loadAuxiliary = (signal: AbortSignal) => {
-      if (startedAuxiliary) return;
-      startedAuxiliary = true;
+      if (startedAuxiliaryRef.current) return;
+      startedAuxiliaryRef.current = true;
       void checkPc();
       apiGet<UpdaterStatus>('/api/updater/status', signal)
         .then((uRes) => {
@@ -202,7 +213,7 @@ export function App() {
         });
       apiGet<{ ok: true; result: LastUpdateResult | null }>('/api/updater/last-result', signal)
         .then((res) => {
-          if (!cancelled && !signal.aborted) setLastUpdate(res.result);
+          if (!cancelled && !signal.aborted && !dismissedLastUpdateRef.current) setLastUpdate(res.result);
         })
         .catch(() => {
           // The history says it as well
@@ -252,7 +263,7 @@ export function App() {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       activeController?.abort();
     };
-  }, []);
+  }, [profileRetryTick]);
 
   // Re-check Overview summary when personal features transition back on after an account re-check
   const prevPersonalOff = useRef(personalOff);
@@ -271,6 +282,24 @@ export function App() {
 
   const isAdmin = Boolean(profile?.isAdmin);
   const hasBattery = Boolean(profile?.hasBattery);
+
+  if (section === 'overview') {
+    return (
+      <ViewErrorBoundary resetKey={section}>
+        <YourPcShell
+          profile={profile}
+          appConnectionError={connectionError}
+          onRetry={handleRetryProfile}
+          onNavigate={handleNavigate}
+          updater={updater}
+          updatingToVersion={updatingToVersion}
+          updateWindowStillOpen={updateWindowStillOpen}
+          lastUpdate={lastUpdate}
+          onDismissLastUpdate={handleDismissLastUpdate}
+        />
+      </ViewErrorBoundary>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
@@ -334,7 +363,7 @@ export function App() {
               <button
                 type="button"
                 aria-label="Dismiss message"
-                onClick={() => setLastUpdate(null)}
+                onClick={handleDismissLastUpdate}
                 className="shrink-0 rounded-md p-0.5 text-current opacity-70 transition-opacity hover:opacity-100"
               >
                 <X size={15} />
@@ -342,47 +371,37 @@ export function App() {
             </div>
           )}
 
-          {section === 'overview' ? (
-            <ViewErrorBoundary resetKey={section}>
-              <OverviewView
-                profile={profile}
-                onNavigate={handleNavigate}
-                appConnectionError={connectionError}
-              />
-            </ViewErrorBoundary>
-          ) : (
-            // The key reloads the screen when personal features turn on or off
-            <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
-              <Suspense fallback={<ViewLoadingFallback />}>
-                {section === 'hardware' && <HardwareView />}
-                {section === 'cleaner' && (
-                  <CleanerView isAdmin={isAdmin} initialTab={linkedTab === 'storage' ? linkedTab : undefined} />
-                )}
-                {section === 'optimizer' && (
-                  <OptimizerView
-                    isAdmin={isAdmin}
-                    hasBattery={hasBattery}
-                    initialTab={
-                      linkedTab === 'tweaks' || linkedTab === 'startup' || linkedTab === 'services'
-                        ? linkedTab
-                        : undefined
-                    }
-                  />
-                )}
-                {section === 'security' && <SecurityView isAdmin={isAdmin} />}
-                {section === 'diagnostics' && (
-                  <DiagnosticsView
-                    isAdmin={isAdmin}
-                    initialTab={linkedTab === 'network' || linkedTab === 'reliability' ? linkedTab : undefined}
-                  />
-                )}
-                {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
-                {section === 'safety' && (
-                  <SafetyView isAdmin={isAdmin} updater={updater} onUpdaterChange={setUpdater} />
-                )}
-              </Suspense>
-            </ViewErrorBoundary>
-          )}
+          {/* The key reloads the screen when personal features turn on or off */}
+          <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
+            <Suspense fallback={<ViewLoadingFallback />}>
+              {section === 'hardware' && <HardwareView />}
+              {section === 'cleaner' && (
+                <CleanerView isAdmin={isAdmin} initialTab={linkedTab === 'storage' ? linkedTab : undefined} />
+              )}
+              {section === 'optimizer' && (
+                <OptimizerView
+                  isAdmin={isAdmin}
+                  hasBattery={hasBattery}
+                  initialTab={
+                    linkedTab === 'tweaks' || linkedTab === 'startup' || linkedTab === 'services'
+                      ? linkedTab
+                      : undefined
+                  }
+                />
+              )}
+              {section === 'security' && <SecurityView isAdmin={isAdmin} />}
+              {section === 'diagnostics' && (
+                <DiagnosticsView
+                  isAdmin={isAdmin}
+                  initialTab={linkedTab === 'network' || linkedTab === 'reliability' ? linkedTab : undefined}
+                />
+              )}
+              {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
+              {section === 'safety' && (
+                <SafetyView isAdmin={isAdmin} updater={updater} onUpdaterChange={setUpdater} />
+              )}
+            </Suspense>
+          </ViewErrorBoundary>
           <RunningJobs />
         </div>
       </main>

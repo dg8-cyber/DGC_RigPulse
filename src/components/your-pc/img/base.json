@@ -1,0 +1,78 @@
+{
+ "name": "base",
+ "width": 3200,
+ "height": 2000,
+ "k": 1,
+ "center": [
+  0.15,
+  -0.012
+ ],
+ "scale": 16,
+ "layers": [
+  {
+   "group": "room",
+   "file": "base-room.webp",
+   "x": 0,
+   "y": 0,
+   "w": 3200,
+   "h": 2000
+  },
+  {
+   "group": "fans",
+   "file": "base-fans.webp",
+   "x": 0,
+   "y": 481,
+   "w": 3200,
+   "h": 1519
+  },
+  {
+   "group": "cpu",
+   "file": "base-cpu.webp",
+   "x": 555,
+   "y": 503,
+   "w": 2429,
+   "h": 1497
+  },
+  {
+   "group": "memory",
+   "file": "base-memory.webp",
+   "x": 1277,
+   "y": 504,
+   "w": 1174,
+   "h": 1496
+  },
+  {
+   "group": "driveC",
+   "file": "base-driveC.webp",
+   "x": 618,
+   "y": 501,
+   "w": 2517,
+   "h": 1499
+  },
+  {
+   "group": "gpu",
+   "file": "base-gpu.webp",
+   "x": 0,
+   "y": 504,
+   "w": 3173,
+   "h": 1496
+  },
+  {
+   "group": "driveD",
+   "file": "base-driveD.webp",
+   "x": 1284,
+   "y": 504,
+   "w": 1166,
+   "h": 1496
+  },
+  {
+   "group": "off",
+   "file": "base-off.webp",
+   "x": 1279,
+   "y": 504,
+   "w": 1166,
+   "h": 1496
+  }
+ ],
+ "id": "base-id.png"
+}

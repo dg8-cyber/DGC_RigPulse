@@ -1,0 +1,371 @@
+/* Your PC in 3D — strictly scoped to html.ypc-active / .ypc-shell so the other 7 Tailwind views stay untouched. */
+html.ypc-active {
+  color-scheme: dark !important;
+  --page: #04070f;
+  --ink: #f4f7ff;
+  --soft: rgba(214, 226, 255, .82);
+  --faint: rgba(214, 226, 255, .62);
+  --line: rgba(190, 210, 255, .16);
+  --wire: rgba(225, 235, 255, .5);
+  --look: #ffa24a;
+  --glow: #38e8d2;
+  --fill: rgba(160, 190, 255, .13);
+  --fill-2: rgba(160, 190, 255, .09);
+  --focus: #9fd8ff;
+}
+html.ypc-active, html.ypc-active body { height: 100%; background: var(--page); color: var(--ink); }
+html.ypc-active.is-wide, html.ypc-active.is-wide body { overflow: hidden; }
+html.ypc-active.is-narrow { font-size: 10px; }
+
+.ypc-shell {
+  min-height: 100%;
+  background: var(--page);
+  color: var(--ink);
+  font-family: Inter, 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+  font-size: 1.5rem;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+.ypc-shell *, .ypc-shell *::before, .ypc-shell *::after { box-sizing: border-box; }
+.ypc-shell h1, .ypc-shell h2, .ypc-shell h3, .ypc-shell p, .ypc-shell figure, .ypc-shell dl, .ypc-shell dd { margin: 0; }
+.ypc-shell button, .ypc-shell input { font: inherit; color: inherit; border: 0; background: none; }
+.ypc-shell button { cursor: pointer; }
+.ypc-shell button:disabled { cursor: default; opacity: .55; }
+.ypc-shell ul { list-style: none; padding: 0; margin: 0; }
+.ypc-shell a { color: inherit; text-decoration: none; }
+.ypc-shell :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: .6rem; }
+.ypc-shell .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ------------------------------------------------------------ header */
+.ypc-shell .top {
+  position: absolute; z-index: 5; left: var(--ox); top: 0; width: 160rem; height: 8.4rem; padding: 0 4.4rem;
+  display: flex; align-items: center; gap: 4rem; font-size: 1.5rem; font-weight: 500;
+}
+.ypc-shell .brand {
+  display: flex; align-items: center; gap: 1.1rem; font-size: 1.8rem; font-weight: 700; letter-spacing: -.02em;
+  min-height: 4.4rem; padding: 0 .8rem; margin-left: -.8rem; border-radius: .8rem;
+}
+.ypc-shell .brand svg { color: var(--glow); width: 2.4rem; height: 2.4rem; }
+.ypc-shell .top nav { display: flex; gap: .4rem; margin: 0 auto 0 2.6rem; }
+.ypc-shell .top nav .navlink {
+  position: relative; display: inline-flex; align-items: center; min-height: max(3.6rem, 36px); padding: 0 1.4rem;
+  color: var(--soft); border-radius: .8rem; white-space: nowrap;
+}
+.ypc-shell .top nav .navlink:hover { color: var(--ink); }
+.ypc-shell .top nav .navlink[aria-current] { color: #fff; }
+.ypc-shell .top nav .navlink[aria-current]::after {
+  content: ''; position: absolute; left: 1.4rem; right: 1.4rem; bottom: .2rem; height: 2px; border-radius: 2px; background: var(--glow);
+}
+.ypc-shell .top nav b { position: absolute; top: .9rem; right: .5rem; width: .6rem; height: .6rem; border-radius: 1rem; background: var(--look); }
+.ypc-shell .top nav b.upd { background: var(--glow); }
+.ypc-shell .menu { display: none; }
+
+/* ------------------------------------------------------------ status banners & running jobs */
+.ypc-banners {
+  position: fixed; z-index: 20; top: 8.6rem; left: 50%; transform: translateX(-50%);
+  width: min(68rem, calc(100vw - 4rem)); display: flex; flex-direction: column; gap: .8rem; pointer-events: none;
+}
+html.ypc-active.is-wide .ypc-banners {
+  left: auto; right: calc(var(--ox) + 27rem); transform: none; width: min(64rem, calc(100vw - 32rem));
+}
+.ypc-banner {
+  pointer-events: auto; display: flex; align-items: center; gap: 1.2rem; padding: 1.1rem 1.6rem; border-radius: 1.2rem;
+  font-size: 1.45rem; line-height: 1.4; background: rgba(10, 18, 36, .95); border: 1px solid var(--line);
+  box-shadow: 0 1.2rem 3.2rem rgba(0, 0, 0, .5);
+}
+.ypc-banner.ok { border-color: rgba(56, 232, 210, .4); color: var(--ink); }
+.ypc-banner.ok svg:first-child { color: var(--glow); flex: none; }
+.ypc-banner.warn { border-color: rgba(255, 162, 74, .45); color: var(--ink); }
+.ypc-banner.warn svg:first-child { color: var(--look); flex: none; }
+.ypc-banner span { flex: 1; min-width: 0; }
+.ypc-banner .ypc-close {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 3.6rem; min-height: 3.6rem;
+  border-radius: .8rem; color: var(--soft); flex: none;
+}
+.ypc-banner .ypc-close:hover { color: var(--ink); background: var(--fill-2); }
+
+.ypc-jobs {
+  position: fixed; z-index: 25; right: 2.4rem; bottom: 2.4rem; width: min(38rem, calc(100vw - 3.2rem));
+  padding: 1.6rem; border-radius: 1.6rem; background: rgba(8, 15, 30, .96); border: 1px solid var(--line);
+  box-shadow: 0 1.6rem 4.8rem rgba(0, 0, 0, .65); display: flex; flex-direction: column; gap: 1.2rem;
+}
+html.ypc-active.is-wide .ypc-jobs { right: calc(var(--ox) + 27rem); }
+.ypc-job-row { display: flex; align-items: center; gap: 1.2rem; }
+.ypc-job-row svg:first-child { color: var(--glow); flex: none; }
+.ypc-job-text { flex: 1; min-width: 0; }
+.ypc-job-title { font-weight: 600; font-size: 1.5rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ypc-job-sub { font-size: 1.35rem; color: var(--soft); margin-top: .2rem; }
+.ypc-job-note { font-size: 1.3rem; color: var(--soft); line-height: 1.4; }
+.ypc-spin { animation: ypc-spin 1s linear infinite; }
+@keyframes ypc-spin { to { transform: rotate(360deg); } }
+
+/* ------------------------------------------------------------ the PC */
+.ypc-shell .wide .pc { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+.ypc-shell .wide .pc.fallback { position: fixed; inset: auto; width: auto; height: auto; object-fit: cover; }
+.ypc-shell .wires { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+.ypc-shell .wires path { fill: none; stroke: var(--wire); stroke-width: 1.25; transition: stroke .15s; }
+.ypc-shell .wires circle { fill: none; stroke: #fff; stroke-width: 1.75; }
+.ypc-shell .wires circle + circle { fill: #fff; stroke: none; }
+.ypc-shell .wires .look path { stroke: var(--look); }
+.ypc-shell .wires .look circle { stroke: var(--look); }
+.ypc-shell .wires .look circle + circle { fill: var(--look); }
+.ypc-shell .wires .on path { stroke: #fff; stroke-width: 1.5; }
+.ypc-shell .wires .on.look path { stroke: var(--look); }
+.ypc-shell .wires g { transition: opacity .2s; }
+.ypc-shell .pins { position: fixed; inset: 0; pointer-events: none; }
+.ypc-shell .pin {
+  position: absolute; left: calc(max(3.6rem, 36px) / -2); top: calc(max(3.6rem, 36px) / -2);
+  width: max(3.6rem, 36px); height: max(3.6rem, 36px); border-radius: 50%;
+  pointer-events: auto; will-change: transform;
+}
+.ypc-shell .pin:focus-visible { outline-offset: 0; }
+
+/* ------------------------------------------------------------ columns */
+.ypc-shell .col { position: absolute; }
+.ypc-shell .col.left { top: calc(var(--oy) + 15.8rem); width: 50rem; }
+.ypc-shell .fade { transition: opacity .25s; }
+.ypc-shell .fade.gone, .ypc-shell .fineCol.gone { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity .2s, visibility 0s .2s; }
+.ypc-shell .col.fineCol { top: calc(var(--oy) + 80rem); width: 50rem; transition: opacity .25s; }
+.ypc-shell .col.right { top: var(--oy); width: 22.8rem; height: 100rem; }
+
+.ypc-shell h1 { font-size: 8.8rem; line-height: .96; font-weight: 600; letter-spacing: -.045em; white-space: pre-line; text-wrap: balance; }
+.ypc-shell .lead { margin-top: 1.8rem; font-size: 2.3rem; letter-spacing: -.015em; color: var(--soft); }
+.ypc-shell .retry { margin-top: 2.4rem; }
+.ypc-shell ul.look { margin-top: 4.2rem; border-top: 1px solid var(--line); }
+.ypc-shell ul.look li { display: flex; align-items: center; gap: 1.6rem; padding: 1.9rem 0; border-bottom: 1px solid var(--line); }
+.ypc-shell ul.look .ic { color: var(--look); width: 2.3rem; height: 2.3rem; flex: none; }
+.ypc-shell ul.look div { flex: 1; }
+.ypc-shell ul.look h2 { font-size: 1.7rem; font-weight: 600; letter-spacing: -.01em; }
+.ypc-shell ul.look p { margin-top: .4rem; font-size: 1.5rem; color: var(--soft); }
+.ypc-shell .b {
+  display: inline-flex; align-items: center; justify-content: center; gap: .8rem; min-height: max(4rem, 36px); padding: 0 1.8rem; border-radius: 2rem;
+  font-size: 1.5rem; font-weight: 600; letter-spacing: -.005em; white-space: nowrap; background: var(--fill); color: var(--ink);
+}
+.ypc-shell .b:hover:not(:disabled) { background: rgba(160, 190, 255, .2); }
+.ypc-shell .b.go { background: #fff; color: #070c18; }
+.ypc-shell .b.go:hover:not(:disabled) { background: #dfe8ff; }
+.ypc-shell .b.small { min-height: max(3.6rem, 36px); padding: 0 1.4rem; font-size: 1.5rem; }
+.ypc-shell .b.wide { width: 100%; margin-top: 1.6rem; }
+
+.ypc-shell .ask { margin-top: 3.6rem; display: flex; align-items: center; gap: 2rem; min-height: 6rem; }
+.ypc-shell .ask .slow {
+  position: relative; height: 6rem; padding: 0 2.8rem 0 2.4rem; border-radius: 3rem; display: flex; align-items: center; gap: 1.2rem;
+  font-size: 1.7rem; font-weight: 600; letter-spacing: -.01em;
+  background: linear-gradient(#0c1426, #0c1426) padding-box, linear-gradient(100deg, #38e8d2, #2f8bff 55%, #6d6bff) border-box;
+  border: 2px solid transparent; box-shadow: 0 0 4.4rem rgba(47, 139, 255, .38);
+}
+.ypc-shell .ask svg { color: var(--glow); width: 2.3rem; height: 2.3rem; }
+.ypc-shell .ask p { font-size: 1.5rem; line-height: 1.45; color: var(--soft); }
+.ypc-shell .ask.running p b { color: var(--ink); font-weight: 600; }
+.ypc-shell .ask .clock {
+  width: 6rem; height: 6rem; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: conic-gradient(var(--glow) calc(var(--p) * 360deg), rgba(160, 190, 255, .14) 0);
+  mask: radial-gradient(circle, transparent 2.5rem, #000 2.6rem);
+}
+.ypc-shell .ask.running { position: relative; }
+.ypc-shell .ask.running .clock + p { margin-left: -8rem; padding-left: 8rem; }
+.ypc-shell .ask.running .clock svg { display: none; }
+
+.ypc-shell footer.fine { padding-top: 2.6rem; border-top: 1px solid var(--line); font-size: 1.5rem; color: var(--soft); display: grid; grid-template-columns: auto auto; justify-content: start; gap: 1.2rem 4rem; }
+.ypc-shell footer.fine span { display: flex; gap: .8rem; align-items: center; }
+.ypc-shell footer.fine svg { color: var(--glow); width: 1.7rem; height: 1.7rem; flex: none; }
+.ypc-shell footer.fine .unknown svg { color: var(--faint); }
+
+/* the numbers on the right */
+.ypc-shell .numbers .part { position: absolute; left: 0; top: calc(var(--top) * .1rem); width: 22.8rem; }
+.ypc-shell .numbers .part button { position: relative; display: block; width: 20rem; text-align: left; border-radius: .8rem; padding: 0; }
+.ypc-shell .numbers h3 { font-size: 1.6rem; font-weight: 500; color: var(--soft); }
+.ypc-shell .numbers strong { display: block; margin-top: .1rem; font-size: 3.2rem; line-height: 1.12; font-weight: 600; letter-spacing: -.035em; }
+.ypc-shell .numbers small { font-size: 1.5rem; color: var(--soft); }
+.ypc-shell .numbers .spark { position: absolute; right: 0; top: 2.5rem; width: 7.2rem; height: 3rem; }
+.ypc-shell .numbers .look strong { color: var(--look); }
+.ypc-shell .numbers .net { padding-top: 2rem; border-top: 1px solid var(--line); width: 20rem; }
+.ypc-shell .numbers .net .spark { top: -.2rem; height: 2.4rem; }
+.ypc-shell .numbers .on h3 { color: #fff; }
+.ypc-shell .numbers .spread { position: absolute; left: 0; right: 0; top: 100%; margin-top: .2rem; font-size: max(1.3rem, 12px); line-height: 1.25; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ypc-shell .numbers .part button[aria-current] h3 { color: var(--glow); }
+
+/* ------------------------------------------------------------ panels */
+.ypc-shell .col.panelbox {
+  top: calc(var(--oy) + 10.4rem); bottom: calc(var(--oy) + 3.2rem); width: 52rem; overflow: auto; overscroll-behavior: contain;
+  padding: .6rem 2rem 3.6rem .6rem; margin: -.6rem 0 0 -.6rem; mask-image: linear-gradient(to bottom, #000 calc(100% - 3.2rem), transparent);
+  animation: ypc-arrive .3s ease both;
+}
+@keyframes ypc-arrive { from { opacity: 0; transform: translateX(-1.2rem); } }
+.ypc-shell .phead { padding-bottom: 1.6rem; }
+.ypc-shell .back { display: inline-flex; align-items: center; gap: .8rem; min-height: max(3.6rem, 36px); padding: 0 1.2rem 0 .8rem; margin-left: -.8rem; border-radius: 1.8rem; color: var(--soft); font-weight: 500; }
+.ypc-shell .back:hover { color: var(--ink); background: var(--fill-2); }
+.ypc-shell .back svg { width: 1.8rem; height: 1.8rem; }
+.ypc-shell .phead h2 { margin-top: 1rem; font-size: 4.4rem; line-height: 1.02; font-weight: 600; letter-spacing: -.04em; text-wrap: balance; }
+.ypc-shell .product { margin-top: .6rem; font-size: 1.6rem; color: var(--soft); }
+.ypc-shell .now { margin-top: 1.4rem; display: flex; align-items: baseline; gap: 1.2rem; }
+.ypc-shell .now strong { font-size: 4rem; font-weight: 600; letter-spacing: -.035em; }
+.ypc-shell .now span { color: var(--soft); }
+.ypc-shell .now.look strong { color: var(--look); }
+.ypc-shell .block { margin-top: 2.6rem; }
+.ypc-shell .block h3, .ypc-shell .chart figcaption { font-size: 1.6rem; font-weight: 600; margin-bottom: 1.2rem; }
+.ypc-shell .soft { color: var(--soft); }
+.ypc-shell .small { font-size: 1.5rem; margin-top: 1.2rem; }
+.ypc-shell .said { margin: 1rem 0; padding: 1rem 1.4rem; border-radius: 1rem; background: var(--fill-2); }
+.ypc-shell .said.err { background: rgba(255, 162, 74, .14); color: var(--ink); border: 1px solid rgba(255, 162, 74, .35); }
+.ypc-shell .askWrap .said.err { margin-top: 1.2rem; }
+
+.ypc-shell .chart { margin-top: 1.4rem; }
+.ypc-shell .chart svg { display: block; width: 100%; height: auto; }
+.ypc-shell .chart .grid { stroke: rgba(190, 210, 255, .14); stroke-width: 1; }
+.ypc-shell .chart .tick { fill: var(--soft); font-size: 15px; }
+.ypc-shell .chart .val { fill: var(--ink); font-size: 15px; font-weight: 500; }
+.ypc-shell .chart .line { fill: none; stroke: var(--glow); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.ypc-shell .chart .dot { fill: var(--page); stroke: #fff; stroke-width: 2; }
+.ypc-shell .chart .cursor { stroke: rgba(255, 255, 255, .4); stroke-width: 1; }
+.ypc-shell .chart .reading { margin-top: .4rem; font-size: 1.5rem; color: var(--soft); }
+
+.ypc-shell .facts { margin-top: 1.6rem; border-top: 1px solid var(--line); }
+.ypc-shell .facts div { display: flex; justify-content: space-between; gap: 2rem; padding: 1.1rem 0; border-bottom: 1px solid var(--line); }
+.ypc-shell .facts dt { color: var(--soft); }
+.ypc-shell .facts dd { text-align: right; font-weight: 500; }
+.ypc-shell .facts .lvl-medium dd, .ypc-shell .facts .lvl-high dd { color: var(--look); }
+
+.ypc-shell .threads { display: grid; grid-template-columns: repeat(auto-fill, minmax(1.6rem, 1fr)); gap: .4rem; height: 8rem; align-items: end; }
+.ypc-shell .thread { height: 100%; display: flex; align-items: flex-end; background: rgba(160, 190, 255, .07); border-radius: .3rem; overflow: hidden; }
+.ypc-shell .thread span { display: block; width: 100%; background: var(--glow); }
+
+.ypc-shell .apps li { display: flex; align-items: center; gap: 1.2rem; flex-wrap: wrap; padding: 1rem 0; border-bottom: 1px solid var(--line); }
+.ypc-shell .app { flex: 1; min-width: 20rem; display: grid; grid-template-columns: 1fr auto; gap: .5rem 1.2rem; }
+.ypc-shell .app .name small { color: var(--soft); font-size: 1.5rem; }
+.ypc-shell .app .mem { color: var(--soft); }
+.ypc-shell .bar { grid-column: 1 / -1; display: block; height: .4rem; border-radius: .2rem; background: rgba(160, 190, 255, .1); overflow: hidden; }
+.ypc-shell .bar i { display: block; height: 100%; background: var(--glow); }
+.ypc-shell .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; width: 100%; padding: 1.2rem 1.4rem; border-radius: 1.2rem; background: var(--fill-2); margin-top: .8rem; }
+.ypc-shell .confirm span { flex: 1 1 100%; }
+
+.ypc-shell .space { height: 1.2rem; border-radius: .6rem; background: rgba(160, 190, 255, .1); overflow: hidden; }
+.ypc-shell .space .used { display: block; height: 100%; background: #3b8bff; transition: width .45s; }
+.ypc-shell .space .used.look { background: var(--look); }
+.ypc-shell .cleaner .kind { border: 0; padding: 0; margin: 1.4rem 0 0; }
+.ypc-shell .cleaner legend { display: flex; justify-content: space-between; width: 100%; font-weight: 600; padding-bottom: .6rem; border-bottom: 1px solid var(--line); }
+.ypc-shell .cleaner legend span { color: var(--soft); font-weight: 500; }
+.ypc-shell .cleaner label { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 1.2rem; min-height: max(4rem, 36px); border-bottom: 1px solid var(--line); cursor: pointer; }
+.ypc-shell .cleaner label.locked { color: var(--faint); cursor: default; }
+.ypc-shell .cleaner input { width: 1.8rem; height: 1.8rem; accent-color: var(--glow); }
+.ypc-shell .cleaner em { font-style: normal; color: var(--soft); font-size: 1.5rem; }
+.ypc-shell .cleaner .size { color: var(--soft); }
+.ypc-shell .result { padding: 1.4rem; border-radius: 1.2rem; background: rgba(56, 232, 210, .1); margin-bottom: 1rem; }
+.ypc-shell .result strong { color: var(--glow); }
+.ypc-shell .result.warn { background: rgba(255, 162, 74, .14); border: 1px solid rgba(255, 162, 74, .35); }
+.ypc-shell .result.warn strong { color: var(--look); }
+.ypc-shell .skipped { margin-top: .8rem; }
+.ypc-shell .skipped li { margin-top: .4rem; color: var(--soft); }
+
+.ypc-shell .items > li { padding: 1.8rem 0; border-bottom: 1px solid var(--line); }
+.ypc-shell .items h3 { font-size: 1.8rem; font-weight: 600; letter-spacing: -.01em; }
+.ypc-shell .items p { margin-top: .6rem; color: var(--soft); line-height: 1.45; }
+.ypc-shell .items .why b { color: var(--ink); font-weight: 600; }
+.ypc-shell .items .b { margin-top: 1.2rem; }
+.ypc-shell .items .lvl-low h3 { color: var(--soft); }
+.ypc-shell .lead2 { font-size: 1.8rem; line-height: 1.4; color: var(--soft); }
+.ypc-shell .behind { margin-top: 1rem; }
+.ypc-shell .behind li { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; padding: .6rem 0; }
+.ypc-shell .acts { display: flex; flex-wrap: wrap; gap: 1rem; }
+.ypc-shell .looked { margin: 2rem 0; }
+.ypc-shell .looked summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: .8rem; min-height: max(4rem, 36px); padding: 0 1.6rem; border-radius: 2rem; background: var(--fill-2); border: 1px solid var(--line); font-weight: 600; }
+.ypc-shell .looked summary::-webkit-details-marker { display: none; }
+.ypc-shell .looked summary:hover { background: rgba(160, 190, 255, .14); }
+.ypc-shell .looked summary svg { transition: transform .2s; }
+.ypc-shell .looked[open] summary svg { transform: rotate(180deg); }
+.ypc-shell .looked[open] summary { margin-bottom: 1rem; }
+.ypc-shell .slowanswer > .b { margin-bottom: 2rem; }
+
+/* ------------------------------------------------------------ a laptop: no tower, the numbers take the middle */
+.ypc-shell .wide.laptop:not(.roomy-open) .col.right { left: calc(var(--ox) + 68rem) !important; transform: none !important; width: 84rem; }
+.ypc-shell .wide.laptop.roomy-open .col.right { left: 122rem !important; transform: none !important; width: min(84rem, calc(100vw - 129.2rem)); }
+.ypc-shell .wide.laptop .numbers { display: grid; grid-template-columns: 1fr; grid-auto-rows: 1fr; height: calc(100rem - 8rem); padding-top: 15.8rem; }
+.ypc-shell .wide.laptop .numbers .part { position: relative; top: 0; width: auto; display: flex; align-items: center; border-top: 1px solid var(--line); padding: 0; }
+.ypc-shell .wide.laptop .numbers .part:last-child { border-bottom: 1px solid var(--line); }
+.ypc-shell .wide.laptop .numbers .part button { width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+.ypc-shell .wide.laptop .numbers .spark, .ypc-shell .wide.laptop .numbers .net .spark { top: 50%; transform: translateY(-50%); width: 44rem; height: 7rem; }
+.ypc-shell .wide.laptop .numbers .spread { position: absolute; left: auto; right: 0; top: auto; bottom: .8rem; width: auto; text-align: right; }
+.ypc-shell .wide.laptop .words + .fine, .ypc-shell .wide.laptop .fade > .fine { margin-top: 4rem; }
+
+/* ------------------------------------------------------------ narrow windows: one column that scrolls */
+html.ypc-active.is-narrow .ypc-shell .top { position: relative; left: 0; top: 0; width: auto; height: auto; min-height: 6.4rem; padding: 1rem 2rem; flex-wrap: wrap; gap: 1rem 1.6rem; }
+html.ypc-active.is-narrow .ypc-shell .menu { display: inline-flex; align-items: center; min-height: 4.4rem; padding: 0 1.6rem; border-radius: 2.2rem; background: var(--fill-2); border: 1px solid var(--line); margin-left: auto; }
+html.ypc-active.is-narrow .ypc-shell .top nav { display: none; order: 9; width: 100%; margin: 0; flex-direction: column; }
+html.ypc-active.is-narrow .ypc-shell .top nav.shown { display: flex; }
+html.ypc-active.is-narrow .ypc-shell .top nav .navlink { min-height: 4.4rem; display: flex; align-items: center; width: 100%; }
+html.ypc-active.is-narrow .ypc-shell .top nav b { position: static; margin-left: .8rem; }
+html.ypc-active.is-narrow .ypc-shell .top nav .navlink[aria-current]::after { display: none; }
+html.ypc-active.is-narrow .ypc-shell .top nav .navlink[aria-current] { background: var(--fill-2); }
+html.ypc-active.is-narrow .ypc-banners { position: static; transform: none; width: auto; margin: 1rem 2rem 0; }
+
+.ypc-shell .narrow .flow { max-width: 96rem; margin: 0 auto; padding: 2.4rem 2rem 6rem; display: grid; gap: 3.2rem; grid-template-columns: 1fr; }
+.ypc-shell .narrow h1 { font-size: clamp(4.4rem, 7vw, 6.4rem); }
+.ypc-shell .narrow .lead { font-size: 2rem; }
+.ypc-shell .narrow .pcbox { position: relative; aspect-ratio: 1 / 1; max-height: 70vh; width: 100%; margin: 0 auto; overflow: hidden; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 62%, transparent 100%); }
+.ypc-shell .narrow .pc { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.ypc-shell .narrow .fallback { width: 100%; height: 100%; object-fit: cover; object-position: 60% 50%; }
+.ypc-shell .narrow .numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.4rem 2rem; }
+.ypc-shell .narrow .numbers .part, .ypc-shell .narrow .numbers .net { position: relative; top: 0; width: auto; padding: 1.6rem 0 0; border-top: 1px solid var(--line); }
+.ypc-shell .narrow .numbers .part button { width: 100%; min-height: 4.4rem; }
+.ypc-shell .narrow .numbers .spark { top: 2.2rem; }
+.ypc-shell .narrow .numbers .net .spark { position: static; display: block; width: 100%; height: 2.4rem; margin-top: .6rem; }
+.ypc-shell .narrow .numbers .spread { position: static; white-space: normal; overflow: visible; text-overflow: clip; }
+.ypc-shell .narrow .b, .ypc-shell .narrow .back, .ypc-shell .narrow .cleaner label, .ypc-shell .narrow .looked summary { min-height: 4.4rem; }
+.ypc-shell .narrow ul.look li { flex-wrap: wrap; }
+.ypc-shell .narrow ul.look .b { margin-left: 3.9rem; }
+.ypc-shell .narrow .ask { flex-wrap: wrap; }
+.ypc-shell .narrow .panelbox .phead { position: static; }
+
+@media (min-width: 900px) {
+  .ypc-shell .narrow .flow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .ypc-shell .narrow .flow > .words, .ypc-shell .narrow .flow > .panelbox { grid-column: 1; grid-row: 1 / span 3; }
+  .ypc-shell .narrow .pcbox, .ypc-shell .narrow .numbers, .ypc-shell .narrow footer.fine { grid-column: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ypc-shell *, .ypc-shell *::before, .ypc-shell *::after { animation: none !important; transition: none !important; }
+}
+.ypc-shell .numbers .reason { display: block; margin-top: .15rem; font-style: normal; font-size: 1.5rem; line-height: 1.2; font-weight: 600; color: var(--look); }
+@media (max-width: 560px) {
+  .ypc-shell .narrow ul.look li { display: grid; grid-template-columns: 3.9rem 1fr; align-items: start; }
+  .ypc-shell .narrow ul.look li .b { grid-column: 2; justify-self: start; margin: 1.2rem 0 0; }
+}
+.ypc-shell .col.left.all { bottom: calc(var(--oy) + 3.2rem); overflow: auto; overscroll-behavior: contain; padding-right: 1.2rem; mask-image: linear-gradient(to bottom, #000 calc(100% - 3.2rem), transparent); padding-bottom: 3.2rem; }
+.ypc-shell ul.look li.more { border-bottom: 0; padding-left: 3.9rem; }
+/* "Free up" stays in sight while the list scrolls under it */
+.ypc-shell .cleaner .act { position: sticky; bottom: 0; z-index: 2; padding: .4rem 0 3.6rem; background: rgb(2, 13, 30); border-top: 1px solid var(--line); }
+.ypc-shell .narrow .cleaner .act { bottom: 0; padding-bottom: 1.6rem; }
+.ypc-shell .phead .reason { margin-top: .4rem; font-size: 1.6rem; font-weight: 600; color: var(--look); }
+html.ypc-active.is-roomy .ypc-shell .top { left: 0; width: 100vw; padding: 0 7.2rem; }
+/* one column: the PC comes right under the headline */
+@media (max-width: 899px) {
+  .ypc-shell .narrow .flow { row-gap: 0; }
+  .ypc-shell .narrow .flow > .words { display: contents; }
+  .ypc-shell .narrow .flow > .words > * { order: 2; }
+  .ypc-shell .narrow .flow > .words > h1, .ypc-shell .narrow .flow > .words > .lead { order: 0; }
+  .ypc-shell .narrow .flow > .pcbox { order: 1; margin-top: 1.2rem; }
+  .ypc-shell .narrow .flow > .numbers, .ypc-shell .narrow .flow > footer.fine, .ypc-shell .narrow .flow > .panelbox { order: 3; margin-top: 3.2rem; }
+  .ypc-shell .narrow .flow > .panelbox { order: 0; margin-top: 0; }
+}
+/* a thin, faint scrollbar that shows only while the pointer is over the column or it scrolls */
+.ypc-shell .col.panelbox::-webkit-scrollbar, .ypc-shell .col.left.all::-webkit-scrollbar { width: 4px; background: transparent; }
+.ypc-shell .col.panelbox::-webkit-scrollbar-button, .ypc-shell .col.left.all::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.ypc-shell .col.panelbox::-webkit-scrollbar-thumb, .ypc-shell .col.left.all::-webkit-scrollbar-thumb { background: transparent; border-radius: 2px; }
+.ypc-shell .col.panelbox:hover::-webkit-scrollbar-thumb, .ypc-shell .col.panelbox.scrolling::-webkit-scrollbar-thumb, .ypc-shell .col.left.all:hover::-webkit-scrollbar-thumb, .ypc-shell .col.left.all.scrolling::-webkit-scrollbar-thumb { background: rgba(160, 190, 255, .22); }
+@supports not selector(::-webkit-scrollbar) {
+  .ypc-shell .col.panelbox, .ypc-shell .col.left.all { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  .ypc-shell .col.panelbox:hover, .ypc-shell .col.panelbox.scrolling, .ypc-shell .col.left.all:hover, .ypc-shell .col.left.all.scrolling { scrollbar-color: rgba(160, 190, 255, .22) transparent; }
+}
+.ypc-shell .wide.laptop .numbers .dbar { position: absolute; right: 0; top: 50%; width: 44rem; height: .8rem; margin-top: -.4rem; border-radius: 1rem; background: var(--fill-2); overflow: hidden; }
+.ypc-shell .wide.laptop .numbers .dbar i { display: block; height: 100%; border-radius: 1rem; background: #4a8bff; }
+.ypc-shell .wide.laptop .numbers .dbar i.look { background: var(--look); }
+/* a close-up in the one-column page: it fades out slowly, with no edge to see */
+.ypc-shell .narrow .pcbox.near { mask-image: radial-gradient(closest-side, #000 0%, rgba(0, 0, 0, .92) 20%, rgba(0, 0, 0, .72) 40%, rgba(0, 0, 0, .45) 60%, rgba(0, 0, 0, .2) 78%, rgba(0, 0, 0, .06) 91%, transparent 100%); }
+/* a window wide enough for all eight areas but too low for the picture: the areas stay in the header */
+html.ypc-active.is-navrow .ypc-shell .top { flex-wrap: nowrap; }
+html.ypc-active.is-navrow .ypc-shell .menu { display: none; }
+html.ypc-active.is-navrow .ypc-shell .top nav { display: flex; order: 0; width: auto; flex-direction: row; margin: 0 auto 0 1.6rem; }
+html.ypc-active.is-navrow .ypc-shell .top nav .navlink { min-height: 4.4rem; display: inline-flex; align-items: center; width: auto; }
+html.ypc-active.is-navrow .ypc-shell .top nav b { position: absolute; margin-left: 0; }
+html.ypc-active.is-navrow .ypc-shell .top nav .navlink[aria-current]::after { display: block; }
+html.ypc-active.is-navrow .ypc-shell .top nav .navlink[aria-current] { background: none; }

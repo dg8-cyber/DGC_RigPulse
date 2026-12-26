@@ -100,7 +100,7 @@ const rawPort = Number(process.env.RIGPULSE_PORT || 4780);
 const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 4780;
 const MAX_SSE_CLIENTS = 32;
 const MAX_SSE_BUFFERED_BYTES = 256 * 1024;
-const IMMUTABLE_ASSET_EXTS = new Set(['.js', '.css', '.woff2', '.woff']);
+const IMMUTABLE_ASSET_EXTS = new Set(['.js', '.css', '.woff2', '.woff', '.webp']);
 
 // POST routes that either control existing jobs or register their own exclusive job directly
 // without an outer untitled wrapper (so exclusive update checks don't collide with themselves).
@@ -119,6 +119,7 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.json': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',

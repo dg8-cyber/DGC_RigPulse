@@ -1,0 +1,78 @@
+{
+ "name": "gpu",
+ "width": 2304,
+ "height": 1440,
+ "k": 1.4,
+ "center": [
+  0.0589,
+  -0.1226
+ ],
+ "scale": 16,
+ "layers": [
+  {
+   "group": "room",
+   "file": "gpu-room.webp",
+   "x": 0,
+   "y": 0,
+   "w": 2304,
+   "h": 1440
+  },
+  {
+   "group": "fans",
+   "file": "gpu-fans.webp",
+   "x": 0,
+   "y": 0,
+   "w": 2304,
+   "h": 1440
+  },
+  {
+   "group": "cpu",
+   "file": "gpu-cpu.webp",
+   "x": 0,
+   "y": 0,
+   "w": 2297,
+   "h": 1440
+  },
+  {
+   "group": "memory",
+   "file": "gpu-memory.webp",
+   "x": 708,
+   "y": 0,
+   "w": 1181,
+   "h": 1440
+  },
+  {
+   "group": "driveC",
+   "file": "gpu-driveC.webp",
+   "x": 510,
+   "y": 0,
+   "w": 1784,
+   "h": 1440
+  },
+  {
+   "group": "gpu",
+   "file": "gpu-gpu.webp",
+   "x": 3,
+   "y": 0,
+   "w": 2265,
+   "h": 1440
+  },
+  {
+   "group": "driveD",
+   "file": "gpu-driveD.webp",
+   "x": 723,
+   "y": 0,
+   "w": 1149,
+   "h": 1440
+  },
+  {
+   "group": "off",
+   "file": "gpu-off.webp",
+   "x": 710,
+   "y": 0,
+   "w": 1177,
+   "h": 1440
+  }
+ ],
+ "id": "gpu-id.png"
+}

@@ -96,6 +96,7 @@ export interface PcChecksState {
 let state: PcChecksState = { answers: {}, runs: {}, running: false };
 const checkVersions: Record<string, number> = {};
 const waiting = new Set<PcCheck>();
+const forcedWaiting = new Set<PcCheck>();
 const listeners = new Set<() => void>();
 
 function update(next: Partial<PcChecksState>) {
@@ -128,12 +129,18 @@ export async function checkPc(
     const prev = state.runs[check.name];
     if (!force && prev?.ok && now - prev.at < AUTO_RECHECK_STALE_MS) continue;
     waiting.add(check);
+    if (force) forcedWaiting.add(check);
   }
   if (state.running || waiting.size === 0) return;
   update({ running: true });
   try {
     for (const check of waiting) {
       waiting.delete(check);
+      const isForced = forcedWaiting.delete(check) || force;
+      if (!isForced) {
+        const prev = state.runs[check.name];
+        if (prev?.ok && Date.now() - prev.at < AUTO_RECHECK_STALE_MS) continue;
+      }
       const version = (checkVersions[check.name] ?? 0) + 1;
       checkVersions[check.name] = version;
       let answer: Answers | null = null;
