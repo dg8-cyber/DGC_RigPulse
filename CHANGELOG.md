@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.7] - 2026-12-26
+
 ### Added
 - **Interactive 3D Hardware Page ("Inside your PC")** (`src/components/your-pc/Hardware.tsx`, `src/components/your-pc/hardware-scene.ts`, `src/components/your-pc/hardware-data.ts`, `src/components/your-pc/hardware.css`, `src/components/your-pc/hardware-img/`, `src/components/your-pc/YourPcShell.tsx`, `src/components/your-pc/rigBridge.ts`, `src/App.tsx`, `server/lib/hardware.mjs`):
   - Replaced `HardwareView` with the full-screen 3D "Inside your PC" Hardware screen sharing the dark 3D shell, lossless `VP8L` floor/fan lighting layers (`hw` and `hw-wide` ultrawide twin), 7-part live pins (Processor, Mainboard, Memory, Graphics, Drives, Network), click-only details panel with live sparklines/usage bars, Copy PC specs, Rescan, and laptop-aware layout.
@@ -275,7 +277,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.6...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.7...HEAD
+[1.6.7]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.3...v1.6.4
