@@ -72,7 +72,7 @@ const iconOf = (f: PcFinding) => (f.id.startsWith('space:') || f.id.startsWith('
 /** The detail of a finding without what the number on the right already says. */
 const detailOf = (f: PcFinding) => (f.id.startsWith('space:') ? f.detail.replace(/^[^.]* left\.\s*/, '') || f.detail : f.detail);
 
-export function Overview({ openMemoryTick = 0 }: { openMemoryTick?: number }) {
+export function Overview() {
   const verdict = useVerdict();
   const { retry } = useConnection();
   const drives = useDrives();
@@ -101,11 +101,6 @@ export function Overview({ openMemoryTick = 0 }: { openMemoryTick?: number }) {
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   const L: Layout = layout.wide ? layout : { ...layout, box: { x: 0, y: 0, w: box?.w ?? 1, h: box?.h ?? 1 } };
   const offline = verdict.mood === 'offline';
-
-  // open Memory panel when a running app is picked from Finder
-  useEffect(() => {
-    if (openMemoryTick > 0) { setOpen({ kind: 'part', id: 'memory' }); setHover(null); }
-  }, [openMemoryTick]);
 
   // the slow check's answer takes the left column
   useEffect(() => {

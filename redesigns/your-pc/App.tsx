@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Activity, Search } from 'lucide-react';
-import { type Found, SECTIONS, type NavSection, useFinder, useRoute, useSectionFindings } from '../shared/rig';
+import { Activity } from 'lucide-react';
+import { SECTIONS, type NavSection, useRoute, useSectionFindings } from '../shared/rig';
 import { Overview } from './Overview';
 
 const NAV: Array<[NavSection, string]> = [
@@ -23,42 +23,6 @@ function NavLink({ id, name, current }: { id: NavSection; name: string; current:
   );
 }
 
-function Finder({ onClose, onPickApp }: { onClose(): void; onPickApp(): void }) {
-  const [query, setQuery] = useState('');
-  const found = useFinder(query);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const { go } = useRoute();
-  useEffect(() => {
-    const el = dialog.current;
-    if (el && !el.open) el.showModal();
-  }, []);
-  const pick = (f: Found) => {
-    const el = dialog.current;
-    if (el?.open) el.close();
-    onClose();
-    go(f.section, f.tab);
-    if (f.kind === 'app') onPickApp();
-  };
-  return (
-    <dialog ref={dialog} className="finder" aria-label="Find anything" onClose={onClose} onClick={(e) => { if (e.target === dialog.current) dialog.current.close(); }}>
-      <div className="field">
-        <Search size={18} aria-hidden />
-        <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a setting, an app or a place" aria-label="Find anything"
-          onKeyDown={(e) => { if (e.key === 'Enter' && found[0]) pick(found[0]); }} />
-        <kbd>Esc</kbd>
-      </div>
-      <ul aria-label="What was found">
-        {found.map((f) => (
-          <li key={f.id}>
-            <button onClick={() => pick(f)}><span>{f.title}</span><small>{f.detail}</small></button>
-          </li>
-        ))}
-        {found.length === 0 && <li className="none">Nothing found for “{query}”.</li>}
-      </ul>
-    </dialog>
-  );
-}
-
 function ComesNext({ section }: { section: NavSection }) {
   const name = SECTIONS.find((s) => s.id === section)?.name ?? section;
   return (
@@ -72,21 +36,10 @@ function ComesNext({ section }: { section: NavSection }) {
 
 export function App() {
   const { section } = useRoute();
-  const [finding, setFinding] = useState(false);
   const [menu, setMenu] = useState(false);
-  const [openMemoryTick, setOpenMemoryTick] = useState(0);
   const headerRef = useRef<HTMLElement>(null);
   useEffect(() => {
     document.documentElement.dataset.look = 'your-pc';
-    const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      if ((e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !typing)) {
-        e.preventDefault();
-        setFinding(true);
-      }
-    };
-    addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
   }, []);
   useEffect(() => setMenu(false), [section]);
   useEffect(() => {
@@ -125,10 +78,8 @@ export function App() {
         <nav id="nav" aria-label="Areas" className={menu ? 'shown' : ''}>
           {NAV.map(([id, name]) => <NavLink key={id} id={id} name={name} current={section === id} />)}
         </nav>
-        <button className="find" onClick={() => setFinding(true)}><Search size={17} aria-hidden /><span>Find anything</span><kbd>Ctrl K</kbd></button>
       </header>
-      {section === 'overview' ? <Overview openMemoryTick={openMemoryTick} /> : <ComesNext section={section} />}
-      {finding && <Finder onClose={() => setFinding(false)} onPickApp={() => setOpenMemoryTick((n) => n + 1)} />}
+      {section === 'overview' ? <Overview /> : <ComesNext section={section} />}
     </>
   );
 }

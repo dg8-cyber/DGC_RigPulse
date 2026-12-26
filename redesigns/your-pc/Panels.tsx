@@ -15,7 +15,7 @@ function Head({ name, product, value, note, onBack, look, reason }: { name: stri
   useEffect(() => ref.current?.focus({ preventScroll: true }), []);
   return (
     <header className="phead">
-      <button ref={ref} className="back" onClick={onBack}><ArrowLeft size={18} strokeWidth={2.2} aria-hidden />Back<kbd>Esc</kbd></button>
+      <button ref={ref} className="back" onClick={onBack}><ArrowLeft size={18} strokeWidth={2.2} aria-hidden />Back</button>
       <h2>{name}</h2>
       {product && <p className="product">{product}</p>}
       {value && <p className={`now${look ? ' look' : ''}`}><strong>{value}</strong>{note && <span>{note}</span>}</p>}

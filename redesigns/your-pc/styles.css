@@ -34,7 +34,6 @@ ul { list-style: none; padding: 0; }
 a { color: inherit; text-decoration: none; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: .6rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-kbd { font: 500 max(1.3rem, 12px) Inter, sans-serif; padding: .2rem .7rem; border-radius: .6rem; background: rgba(160, 190, 255, .12); color: var(--soft); }
 
 /* ------------------------------------------------------------ header */
 .top {
@@ -50,12 +49,6 @@ kbd { font: 500 max(1.3rem, 12px) Inter, sans-serif; padding: .2rem .7rem; borde
 .top nav a[aria-current]::after { content: ''; position: absolute; left: 1.4rem; right: 1.4rem; bottom: .2rem; height: 2px; border-radius: 2px; background: var(--glow); }
 .top nav b { position: absolute; top: .9rem; right: .5rem; width: .6rem; height: .6rem; border-radius: 1rem; background: var(--look); }
 .menu { display: none; }
-.find {
-  display: flex; align-items: center; gap: 1rem; height: max(4.2rem, 36px); padding: 0 1.4rem; border-radius: 2.1rem;
-  background: var(--fill-2); border: 1px solid var(--line); color: var(--soft);
-}
-.find:hover { color: var(--ink); background: var(--fill); }
-.find svg { width: 1.7rem; height: 1.7rem; }
 
 /* ------------------------------------------------------------ the PC */
 .wide .pc { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
@@ -153,7 +146,6 @@ footer.fine .unknown svg { color: var(--faint); }
 .back { display: inline-flex; align-items: center; gap: .8rem; min-height: max(3.6rem, 36px); padding: 0 1.2rem 0 .8rem; margin-left: -.8rem; border-radius: 1.8rem; color: var(--soft); font-weight: 500; }
 .back:hover { color: var(--ink); background: var(--fill-2); }
 .back svg { width: 1.8rem; height: 1.8rem; }
-.back kbd { font-size: max(1.2rem, 12px); padding: .1rem .5rem; }
 .phead h2 { margin-top: 1rem; font-size: 4.4rem; line-height: 1.02; font-weight: 600; letter-spacing: -.04em; text-wrap: balance; }
 .product { margin-top: .6rem; font-size: 1.6rem; color: var(--soft); }
 .now { margin-top: 1.4rem; display: flex; align-items: baseline; gap: 1.2rem; }
@@ -234,23 +226,6 @@ footer.fine .unknown svg { color: var(--faint); }
 .looked[open] summary { margin-bottom: 1rem; }
 .slowanswer > .b { margin-bottom: 2rem; }
 
-/* ------------------------------------------------------------ find anything */
-.finder {
-  margin: 12vh auto auto; width: min(64rem, calc(100vw - 3.2rem)); max-height: 70vh; padding: 0; border-radius: 1.6rem;
-  background: #0b1222; color: var(--ink); border: 1px solid var(--line); box-shadow: 0 2rem 6rem rgba(0, 0, 0, .6);
-}
-.finder::backdrop { background: rgba(2, 4, 10, .6); }
-.finder .field { display: flex; align-items: center; gap: 1.2rem; padding: 0 1.6rem; border-bottom: 1px solid var(--line); }
-.finder .field:focus-within { box-shadow: inset 0 -2px 0 var(--focus); }
-.finder .field svg { width: 1.8rem; height: 1.8rem; color: var(--soft); }
-.finder input { flex: 1; height: 5.6rem; font-size: 1.7rem; outline: none; }
-.finder input::placeholder { color: var(--faint); }
-.finder ul { max-height: calc(70vh - 6rem); overflow: auto; padding: .8rem; }
-.finder li button { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; width: 100%; min-height: 4.4rem; padding: .8rem 1.2rem; border-radius: 1rem; text-align: left; }
-.finder li button:hover, .finder li button:focus-visible { background: var(--fill); }
-.finder li small { color: var(--soft); font-size: 1.5rem; }
-.finder .none { padding: 1.6rem; color: var(--soft); }
-
 /* the areas that are not built */
 .next { position: absolute; left: calc(var(--ox) + 7.2rem); top: calc(var(--oy) + 15.8rem); width: 60rem; }
 .next h1 { font-size: 6.4rem; }
@@ -270,8 +245,6 @@ footer.fine .unknown svg { color: var(--faint); }
 /* ------------------------------------------------------------ narrow windows: one column that scrolls */
 html.is-narrow .top { position: relative; left: 0; top: 0; width: auto; height: auto; min-height: 6.4rem; padding: 1rem 2rem; flex-wrap: wrap; gap: 1rem 1.6rem; }
 html.is-narrow .menu { display: inline-flex; align-items: center; min-height: 4.4rem; padding: 0 1.6rem; border-radius: 2.2rem; background: var(--fill-2); border: 1px solid var(--line); margin-left: auto; }
-html.is-narrow .find { height: 4.4rem; }
-html.is-narrow .find kbd { display: none; }
 html.is-narrow .top nav { display: none; order: 9; width: 100%; margin: 0; flex-direction: column; }
 html.is-narrow .top nav.shown { display: flex; }
 html.is-narrow .top nav a { min-height: 4.4rem; display: flex; align-items: center; }
@@ -308,8 +281,6 @@ html.is-narrow .top nav a[aria-current] { background: var(--fill-2); }
 @media (max-width: 560px) {
   .narrow ul.look li { display: grid; grid-template-columns: 3.9rem 1fr; align-items: start; }
   .narrow ul.look li .b { grid-column: 2; justify-self: start; margin: 1.2rem 0 0; }
-  html.is-narrow .find span, html.is-narrow .find kbd { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  html.is-narrow .find { padding: 0 1.3rem; }
 }
 .col.left.all { bottom: calc(var(--oy) + 3.2rem); overflow: auto; overscroll-behavior: contain; padding-right: 1.2rem; mask-image: linear-gradient(to bottom, #000 calc(100% - 3.2rem), transparent); padding-bottom: 3.2rem; }
 ul.look li.more { border-bottom: 0; padding-left: 3.9rem; }
@@ -350,7 +321,3 @@ html.is-navrow .top nav a { min-height: 4.4rem; display: inline-flex; align-item
 html.is-navrow .top nav b { position: absolute; margin-left: 0; }
 html.is-navrow .top nav a[aria-current]::after { display: block; }
 html.is-navrow .top nav a[aria-current] { background: none; }
-@media (max-width: 1439px) {
-  html.is-navrow .find span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  html.is-navrow .find { padding: 0 1.3rem; }
-}
