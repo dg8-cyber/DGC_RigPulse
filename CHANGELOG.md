@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.8] - 2026-12-26
+
 ### Added
 - **Unified 3D Clean & Tune Page** (`src/components/your-pc/CleanTune.tsx`, `src/components/your-pc/clean-tune.css`, `src/components/your-pc/rigBridge.ts`, `src/components/your-pc/YourPcShell.tsx`, `src/components/Sidebar.tsx`, `src/App.tsx`, `src/types/rigpulse.ts`):
   - Replaced the separate `Cleaner` and `Optimizer` screens with a single **Clean & Tune** page sharing the dark 3D PC shell, live Drive C: preview lighting/bar as junk kinds are ticked, and four side panels: **Junk files** (two-step permanent delete with sticky confirmation bar and fixed-height description row), **Big folders** (read-only drive/folder drill-down, shortcuts, largest files, and Windows system hogs), **Windows settings** (Power plans, Ultimate Performance unlocker, built-in & custom export/import profiles, and one-by-one reversible tweaks), and **Runs by itself** (Startup apps with **Open Windows Settings** for Microsoft Store entries, Scheduled tasks, and Third-party services with safety confirmations and sticky jump buttons).
@@ -288,7 +290,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.7...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.8...HEAD
+[1.6.8]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.4...v1.6.5

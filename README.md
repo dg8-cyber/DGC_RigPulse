@@ -57,8 +57,8 @@ See [SECURITY.md](./SECURITY.md) for the full security model.
 
 ### Option A — One-Click Release (Zero Prerequisites)
 Download the latest release from **GitHub Releases** (no Node.js or Git required):
-- **Windows Installer (recommended):** `DGC_RigPulse-v1.6.7-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
-- **Portable ZIP:** `DGC_RigPulse-v1.6.7-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`). RigPulse runs as Administrator, and in most folders other programs can change its files, so only use this if you need a portable copy ([why](./SECURITY.md#security-architecture)).
+- **Windows Installer (recommended):** `DGC_RigPulse-v1.6.8-win-x64-Setup.exe` (installs cleanly to `Program Files\DGC_RigPulse`, stores user data in `%LOCALAPPDATA%\DGC_RigPulse`, includes Add/Remove Programs uninstaller)
+- **Portable ZIP:** `DGC_RigPulse-v1.6.8-win-x64-portable.zip` (extract anywhere and double-click `DGC_RigPulse.exe`; keeps all data inside `.\data` via `portable.txt`). RigPulse runs as Administrator, and in most folders other programs can change its files, so only use this if you need a portable copy ([why](./SECURITY.md#security-architecture)).
 - Uninstalling leaves your tweaks in place. To put them back first, use **Undo All** in **Safety & Updates**.
 - Verify downloads against `SHA256SUMS.txt` and/or GitHub Build Provenance Attestations (`gh attestation verify <file> --repo dg8-cyber/DGC_RigPulse`).
 
