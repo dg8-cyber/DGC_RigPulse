@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-26
+
+### Added
+- **Interactive 3D PC Overview** (`src/components/your-pc/`, `src/App.tsx`, `server/index.mjs`, `src/lib/useTelemetry.ts`):
+  - Replaced the Overview landing screen with an interactive WebGL2 3D PC lit directly by live Windows telemetry (CPU cooler ring, RAM stick level, Drive C:/D: fill bars, and GPU activity bar), with click-to-zoom hardware panels for Processor (per-thread load), Memory (running apps with two-step Close), Drive C: (dry-run & two-step deep cleaner including Recycle Bin), Graphics, Drive D: (SMART + live I/O chart), and Network.
+  - Added full live integration with **Why Is My PC Slow?** (lighting progress sweep, blamed component highlights, direct action panels, and `"See what we found"` return), Security/Driver/Crash finding panels with one-click navigation to the real views, laptop-aware layout without a tower, automatic WebGL2 context-loss fallback & recovery, and click-only navigation with zero keyboard shortcuts or command palettes.
+  - Expanded live telemetry history to 4 minutes (`160` samples) and added immutable `image/webp` static asset serving in `server/index.mjs`.
+
+### Fixed
+- **Overview & Pre-Release Hardening** (`src/components/your-pc/`, `src/lib/pcChecks.ts`, `src/App.tsx`):
+  - Re-baked all 6 part ID maps (`art/pc.glsl` interior bounding-box clamp) so the GPU light bar fills smoothly from 0% to 100%, eliminated WebGL2 resource/shader leaks on unmount, pre-filtered the invariant room blur once per layer set, and short-circuited unchanged lighting updates (`0.5%` idle CPU).
+  - Fixed queued forced `checkPc(..., { force: true })` re-checks while a non-forced scan is running, prevented duplicate `/api/hardware` boot scans, kept dismissed `lastUpdate` banners dismissed on manual retry, preserved isolated 16px Tailwind styling across all other 7 views, and fixed ultrawide laptop and narrow mobile layout spacing.
+
 ## [1.6.5] - 2026-12-25
 
 ### Changed
@@ -251,7 +264,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.5...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.6...HEAD
+[1.6.6]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.2...v1.6.3
