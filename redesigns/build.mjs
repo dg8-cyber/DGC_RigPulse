@@ -45,7 +45,7 @@ async function buildPage(page, fileName) {
   const left = output.filter((file) => !/\.(js|css|html)$/.test(file.fileName)).map((file) => file.fileName);
   if (left.length > 0) throw new Error(`${fileName} would need more files: ${left.join(', ')}`);
   fs.writeFileSync(path.join(dist, fileName), html);
-  console.log(`${fileName}  ${(html.length / 1024 / 1024).toFixed(1)} MB`);
+  console.log(`${fileName}  ${(Buffer.byteLength(html, 'utf8') / 1024 / 1024).toFixed(1)} MB`);
 }
 
 fs.rmSync(dist, { recursive: true, force: true });

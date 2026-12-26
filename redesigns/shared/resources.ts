@@ -125,31 +125,42 @@ const STALE_MS = 60_000;
 const checkStates = Object.fromEntries(
   Object.keys(CHECKS).map((key) => [key, createStore<{ loading: boolean; error?: string }>({ loading: false })])
 ) as Record<CheckKey, Store<{ loading: boolean; error?: string }>>;
+const checkAsked = Object.fromEntries(Object.keys(CHECKS).map((key) => [key, 0])) as Record<CheckKey, number>;
 
 /** Runs one check again. The verdict, the findings and the screen that shows it all get the new answer. */
 export async function runCheckAgain(key: CheckKey, fresh = false): Promise<void> {
   const { section, path } = CHECKS[key];
   const state = checkStates[key];
+  const mine = ++checkAsked[key];
   state.set({ loading: true });
   try {
     const answer = await apiGet<unknown>(key === 'hardware' && fresh ? `${path}?refresh=1` : path);
+    if (mine !== checkAsked[key]) return;
     const data = key === 'hardware' ? (answer as { hardware: HardwareInventory }).hardware : answer;
+    if (key === 'hardware') {
+      const hw = data as HardwareInventory;
+      if (hw.error && hw.storage.length === 0) throw new Error(hw.error);
+    }
     recordPcCheckResult(section, { [key]: data });
     state.set({ loading: false });
   } catch (err) {
+    if (mine !== checkAsked[key]) return;
     state.set({ loading: false, error: err instanceof Error ? err.message : 'That did not work.' });
   }
 }
 
 /** The same answer that the verdict is made from. */
 export function useCheck<K extends CheckKey>(key: K): Resource<CheckAnswers[K]> {
-  const { answers } = usePcChecks();
+  const { answers, running } = usePcChecks();
   const { loading, error } = checkStates[key].use();
   useEffect(() => {
-    const run = getPcChecksSnapshot().runs[CHECKS[key].name];
+    const snap = getPcChecksSnapshot();
+    const run = snap.runs[CHECKS[key].name];
     const isFresh = run?.ok && Date.now() - run.at < STALE_MS;
+    // When checkPc() is already sweeping all checks, don't duplicate its /api/hardware fetch on Overview boot.
+    if (key === 'hardware' && snap.running && !run) return;
     if (!isFresh && !checkStates[key].get().loading) void runCheckAgain(key);
-  }, [key]);
+  }, [key, running]);
   const reload = useCallback(() => void runCheckAgain(key, true), [key]);
   const data = answers[key] as CheckAnswers[K] | undefined;
   return { data, error, loading: loading || (data === undefined && error === undefined), reload };

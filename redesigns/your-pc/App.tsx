@@ -13,22 +13,31 @@ function NavLink({ id, name, current }: { id: NavSection; name: string; current:
   return (
     <a href={`#/${id}`} aria-current={current ? 'page' : undefined}>
       {name}
-      {findings.length > 0 && <b aria-label={`, ${findings.length} worth a look`} />}
+      {findings.length > 0 && (
+        <>
+          <b aria-hidden="true" />
+          <span className="sr-only">{`, ${findings.length} worth a look`}</span>
+        </>
+      )}
     </a>
   );
 }
 
-function Finder({ onClose }: { onClose(): void }) {
+function Finder({ onClose, onPickApp }: { onClose(): void; onPickApp(): void }) {
   const [query, setQuery] = useState('');
   const found = useFinder(query);
   const dialog = useRef<HTMLDialogElement>(null);
   const { go } = useRoute();
   useEffect(() => {
-    dialog.current?.showModal();
+    const el = dialog.current;
+    if (el && !el.open) el.showModal();
   }, []);
   const pick = (f: Found) => {
+    const el = dialog.current;
+    if (el?.open) el.close();
     onClose();
     go(f.section, f.tab);
+    if (f.kind === 'app') onPickApp();
   };
   return (
     <dialog ref={dialog} className="finder" aria-label="Find anything" onClose={onClose} onClick={(e) => { if (e.target === dialog.current) dialog.current.close(); }}>
@@ -38,9 +47,9 @@ function Finder({ onClose }: { onClose(): void }) {
           onKeyDown={(e) => { if (e.key === 'Enter' && found[0]) pick(found[0]); }} />
         <kbd>Esc</kbd>
       </div>
-      <ul role="listbox" aria-label="What was found">
+      <ul aria-label="What was found">
         {found.map((f) => (
-          <li key={f.id} role="option" aria-selected={false}>
+          <li key={f.id}>
             <button onClick={() => pick(f)}><span>{f.title}</span><small>{f.detail}</small></button>
           </li>
         ))}
@@ -65,6 +74,8 @@ export function App() {
   const { section } = useRoute();
   const [finding, setFinding] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [openMemoryTick, setOpenMemoryTick] = useState(0);
+  const headerRef = useRef<HTMLElement>(null);
   useEffect(() => {
     document.documentElement.dataset.look = 'your-pc';
     const onKey = (e: KeyboardEvent) => {
@@ -78,6 +89,14 @@ export function App() {
     return () => removeEventListener('keydown', onKey);
   }, []);
   useEffect(() => setMenu(false), [section]);
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(false); };
+    const onDown = (e: PointerEvent) => { if (e.target instanceof Node && !headerRef.current?.contains(e.target)) setMenu(false); };
+    addEventListener('keydown', onKey);
+    addEventListener('pointerdown', onDown);
+    return () => { removeEventListener('keydown', onKey); removeEventListener('pointerdown', onDown); };
+  }, [menu]);
   // One picture unit of the chosen picture is a tenth of a rem: the page scales like the picture
   useLayoutEffect(() => {
     const fit = () => {
@@ -100,7 +119,7 @@ export function App() {
   }, []);
   return (
     <>
-      <header className="top">
+      <header ref={headerRef} className="top">
         <a className="brand" href="#/overview"><Activity size={24} strokeWidth={2.4} aria-hidden />RigPulse</a>
         <button className="menu" aria-expanded={menu} aria-controls="nav" onClick={() => setMenu(!menu)}>Menu</button>
         <nav id="nav" aria-label="Areas" className={menu ? 'shown' : ''}>
@@ -108,8 +127,8 @@ export function App() {
         </nav>
         <button className="find" onClick={() => setFinding(true)}><Search size={17} aria-hidden /><span>Find anything</span><kbd>Ctrl K</kbd></button>
       </header>
-      {section === 'overview' ? <Overview /> : <ComesNext section={section} />}
-      {finding && <Finder onClose={() => setFinding(false)} />}
+      {section === 'overview' ? <Overview openMemoryTick={openMemoryTick} /> : <ComesNext section={section} />}
+      {finding && <Finder onClose={() => setFinding(false)} onPickApp={() => setOpenMemoryTick((n) => n + 1)} />}
     </>
   );
 }

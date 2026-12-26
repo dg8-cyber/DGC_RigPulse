@@ -12,8 +12,9 @@ const root = path.dirname(here);
 const nodeModules = path.resolve(path.dirname(createRequire(import.meta.url).resolve('vite/package.json')), '..');
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string };
 
+const portEq = process.argv.find((arg) => /^--port=\d+$/.test(arg));
 const portAt = process.argv.indexOf('--port');
-const port = Number(process.argv[portAt + 1]) || 5180;
+const port = Number(portEq ? portEq.slice(7) : process.argv[portAt + 1]) || 5180;
 const service = 'http://127.0.0.1:4780';
 
 const pages = fs
@@ -60,7 +61,9 @@ export default defineConfig({
         // Only reading gets through, whatever a page tries
         bypass(req, res) {
           const isRead = req.method === 'GET' || req.method === 'HEAD';
-          if (isRead || !res || /^\/api\/session(?:[/?]|$)/.test(req.url ?? '')) return;
+          let pathname = '';
+          try { pathname = new URL(req.url ?? '/', 'http://localhost').pathname; } catch { pathname = ''; }
+          if (isRead || !res || pathname === '/api/session' || pathname === '/api/session/exchange') return;
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'This preview only reads. Nothing on your PC was changed.' }));
           return req.url;

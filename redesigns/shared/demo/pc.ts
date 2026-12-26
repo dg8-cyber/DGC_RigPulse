@@ -455,6 +455,7 @@ export function createPc(scenario: Scenario) {
 
   async function clean(ids: string[]) {
     if (ids.length === 0) throw new Refusal('Choose at least one thing to clean.');
+    if (isRunning('clean')) throw new Refusal('Cleaning is already running.', 409);
     await runJob('clean', 'Cleaning up files', between(2600, 3800));
     const outcomes = ids.map((id) => {
       const target = need(pc.cleaner.find((t) => t.id === id), `Unknown cleaner target "${id}".`);
@@ -524,10 +525,21 @@ export function createPc(scenario: Scenario) {
 
   let skipSlow: (() => void) | null = null;
   async function slowCheck(signal?: AbortSignal | null) {
+    const inner = new AbortController();
+    const onAbort = () => inner.abort(signal?.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let skipped = false;
     try {
-      await Promise.race([wait(SLOW_CHECK_MS, signal), new Promise<void>((resolve) => (skipSlow = resolve))]);
+      await Promise.race([
+        wait(SLOW_CHECK_MS, inner.signal).catch((err) => { if (!skipped) throw err; }),
+        new Promise<void>((resolve) => {
+          skipSlow = () => { skipped = true; inner.abort(); resolve(); };
+        }),
+      ]);
     } finally {
       skipSlow = null;
+      signal?.removeEventListener('abort', onAbort);
+      inner.abort();
     }
     signal?.throwIfAborted();
     const pids = new Set(apps.flatMap((a) => a.programs.map((p) => p.pid)));
@@ -537,7 +549,12 @@ export function createPc(scenario: Scenario) {
       finding.actions.some((a) => a.kind === 'end-task' && !pids.has(a.pid)) || (finding.area === 'memory' && usedPct < 80);
     for (const { area } of result.findings.filter(solved)) {
       const checked = result.areas.find((a) => a.id === area);
-      if (checked) checked.level = 'ok';
+      if (checked) {
+        checked.level = 'ok';
+        if (area === 'memory' && latest) checked.value = `${(latest.memory.freeBytes / 1024 ** 3).toFixed(1)} GB free`;
+        else if (area === 'drives') checked.value = 'Quiet';
+        else if (area === 'processor' || area === 'apps') checked.value = 'Quiet';
+      }
     }
     result.findings = result.findings.filter((finding) => !solved(finding));
     const space = result.areas.find(({ id }) => id === 'space');
