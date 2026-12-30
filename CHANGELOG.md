@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.9] - 2026-12-30
+
 ### Added
 - **Unified 3D Safety Page** (`src/components/your-pc/Safety.tsx`, `src/components/your-pc/SafetyPanels.tsx`, `src/components/your-pc/safety-data.ts`, `src/components/your-pc/safety-scene.ts`, `src/components/your-pc/safety.css`, `src/components/your-pc/safety-img/`, `src/components/your-pc/rigBridge.ts`, `src/components/your-pc/YourPcShell.tsx`, `src/components/Sidebar.tsx`, `src/App.tsx`, `src/types/rigpulse.ts`):
   - Replaced the separate `Security` and `Safety & Updates` screens with a single **Safety** page sharing the dark 3D PC shell, live Mainboard and Drive C: status lighting and callouts, and five side panels: **Protections** (7-point Windows checkup with one-click Windows Settings links and hover/focus explanations), **Virus scans** (Scans and finds with live Windows Defender Quick Scan & definition updates plus Exceptions audit with serialized per-row Undo), **Apps with access** (grouped TCP/UDP Windows Firewall rules with Public Wi-Fi/orphaned/blocked/Windows filters and Camera/Microphone/Location privacy log), **Undo** (plain-English change history with per-item Undo, two-step Undo All, and Windows System Restore Points), and **RigPulse** (SHA-256 verified GitHub updater, sanitized health report export/copy, and Administrator status).
@@ -301,7 +303,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safety & Rollback Center with Windows System Restore Point creator and local audit history.
   - Native C# UAC launcher (`DGC_RigPulse.exe`) with de-elevated Chromium/Edge app window launch.
 
-[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.8...HEAD
+[Unreleased]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.9...HEAD
+[1.6.9]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.8...v1.6.9
 [1.6.8]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/dg8-cyber/DGC_RigPulse/compare/v1.6.5...v1.6.6
