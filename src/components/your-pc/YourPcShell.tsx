@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type Dispatch, type SetStateAction, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Activity, RefreshCw, Square, Users, X } from 'lucide-react';
 import { checkAccountAgain, useAccount } from '../../lib/account';
 import { ApiRequestError, apiPost } from '../../lib/api';
@@ -15,16 +15,17 @@ import './your-pc.css';
 import { CleanTune } from './CleanTune';
 import { Hardware } from './Hardware';
 import { Overview } from './Overview';
-import { YourPcContext, syncBridgeProfile, useSectionFindings } from './rigBridge';
+import { Safety } from './Safety';
+import { YourPcContext, syncBridgeProfile, syncBridgeUpdater, useSectionFindings } from './rigBridge';
+import { PAGE as SAFETY_PAGE } from './safety-data';
 
 const NAV: Array<[NavSection, string]> = [
   ['overview', 'Overview'],
   ['hardware', 'Hardware'],
   ['cleaner', 'Clean & Tune'],
-  ['security', 'Security'],
+  ['security', SAFETY_PAGE],
   ['diagnostics', 'Diagnostics'],
   ['drivers', 'Drivers & Apps'],
-  ['safety', 'Safety & Updates'],
 ];
 
 function NavItem({
@@ -40,10 +41,12 @@ function NavItem({
   updateAvailable?: boolean;
   onSelect(section: NavSection): void;
 }) {
-  // Clean & Tune is Cleaner and Optimizer on one page: it carries the findings of both
+  // Clean & Tune unites Cleaner + Optimizer, and Safety unites Security + Safety & Updates: each carries the findings of both.
   const own = useSectionFindings(id);
   const optimizer = useSectionFindings('optimizer');
-  const findings = id === 'cleaner' ? [...own, ...optimizer] : own;
+  const safety = useSectionFindings('safety');
+  const findings =
+    id === 'cleaner' ? [...own, ...optimizer] : id === 'security' ? [...own, ...safety] : own;
   const hasDot = findings.length > 0 || Boolean(updateAvailable);
   return (
     <button
@@ -73,9 +76,19 @@ function formatElapsed(startedAt: string, now: number): string {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-function OverviewRunningJobs() {
+function OverviewRunningJobs({ section, tab }: { section: NavSection; tab?: LinkedTab }) {
   const jobs = useJobs();
   const anyRunning = jobs.length > 0;
+  // Jobs already shown inline inside the currently open Safety panel are hidden here so the two never overlap or duplicate.
+  const hiddenKind =
+    section === 'security' && tab === 'threats'
+      ? 'defender'
+      : section === 'safety' && tab === 'restore'
+        ? 'restore-point'
+        : section === 'safety' && !tab
+          ? 'undo-all'
+          : null;
+  const visibleJobs = hiddenKind ? jobs.filter((job) => job.kind !== hiddenKind) : jobs;
   const [now, setNow] = useState(() => Date.now());
   const [askingId, setAskingId] = useState<string | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
@@ -107,11 +120,11 @@ function OverviewRunningJobs() {
     }
   }
 
-  if (!anyRunning) return null;
+  if (visibleJobs.length === 0) return null;
 
   return (
     <section aria-label="Running jobs" className="ypc-jobs">
-      {jobs.map((job) => (
+      {visibleJobs.map((job) => (
         <div key={job.id} className="ypc-job">
           <div className="ypc-job-row">
             <RefreshCw size={16} className="ypc-spin" aria-hidden />
@@ -144,13 +157,14 @@ function OverviewRunningJobs() {
 }
 
 export interface YourPcShellProps {
-  section: 'overview' | 'hardware' | 'cleaner' | 'optimizer';
+  section: 'overview' | 'hardware' | 'cleaner' | 'optimizer' | 'security' | 'safety';
   tab?: LinkedTab;
   profile: SystemProfile | null;
   appConnectionError: string | null;
   onRetry: () => void;
   onNavigate: (section: NavSection, tab?: LinkedTab) => void;
   updater: UpdaterStatus | null;
+  onUpdaterChange: Dispatch<SetStateAction<UpdaterStatus | null>>;
   updatingToVersion: string | null;
   updateWindowStillOpen: boolean;
   lastUpdate: LastUpdateResult | null;
@@ -165,6 +179,7 @@ export function YourPcShell({
   onRetry,
   onNavigate,
   updater,
+  onUpdaterChange,
   updatingToVersion,
   updateWindowStillOpen,
   lastUpdate,
@@ -175,9 +190,10 @@ export function YourPcShell({
   const { account, checking: checkingAccount } = useAccount();
   const { connected } = useTelemetryStatus();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     syncBridgeProfile(profile);
-  }, [profile]);
+    syncBridgeUpdater(updater, onUpdaterChange);
+  }, [profile, updater, onUpdaterChange]);
 
   useEffect(() => {
     if (!menu) return;
@@ -215,18 +231,29 @@ export function YourPcShell({
   }, []);
 
   const ctx = useMemo(
-    () => ({ section, tab, profile, appConnectionError, onRetry, onNavigate }),
-    [section, tab, profile, appConnectionError, onRetry, onNavigate]
+    () => ({ section, tab, profile, appConnectionError, onRetry, onNavigate, updater, onUpdaterChange }),
+    [section, tab, profile, appConnectionError, onRetry, onNavigate, updater, onUpdaterChange]
   );
 
   const isCleanTune = section === 'cleaner' || section === 'optimizer';
+  const isSafety = section === 'security' || section === 'safety';
   const showAccountNotice = Boolean(account && !account.personalFeaturesAvailable);
   const showProfileError = Boolean(appConnectionError && !updatingToVersion && connected);
   const hasBanners = Boolean(updatingToVersion || lastUpdate || showAccountNotice || showProfileError);
 
   return (
     <YourPcContext.Provider value={ctx}>
-      <div className={`ypc-shell${section === 'hardware' ? ' ypc-hardware' : isCleanTune ? ' ypc-clean-tune' : ''}`}>
+      <div
+        className={`ypc-shell${
+          section === 'hardware'
+            ? ' ypc-hardware'
+            : isCleanTune
+              ? ' ypc-clean-tune'
+              : isSafety
+                ? ' ypc-safety'
+                : ''
+        }`}
+      >
         <header ref={headerRef} className="top">
           <button type="button" className="brand" onClick={() => { setMenu(false); onNavigate('overview'); }}>
             <Activity size={24} strokeWidth={2.4} aria-hidden />
@@ -241,8 +268,12 @@ export function YourPcShell({
                 key={id}
                 id={id}
                 name={name}
-                current={id === section || (id === 'cleaner' && section === 'optimizer')}
-                updateAvailable={id === 'safety' && Boolean(updater?.updateAvailable)}
+                current={
+                  id === section ||
+                  (id === 'cleaner' && section === 'optimizer') ||
+                  (id === 'security' && section === 'safety')
+                }
+                updateAvailable={id === 'security' && Boolean(updater?.updateAvailable)}
                 onSelect={(next) => { setMenu(false); onNavigate(next); }}
               />
             ))}
@@ -265,8 +296,8 @@ export function YourPcShell({
             {lastUpdate && (
               <div role={lastUpdate.outcome === 'failed' ? 'alert' : 'status'} className={`ypc-banner ${lastUpdate.outcome === 'failed' ? 'warn' : 'ok'}`}>
                 <span>{lastUpdate.message}</span>
-                {lastUpdate.outcome === 'failed' && (
-                  <button type="button" className="b small" onClick={() => onNavigate('safety')}>
+                {lastUpdate.outcome === 'failed' && !(section === 'safety' && tab === 'rigpulse') && (
+                  <button type="button" className="b small" onClick={() => onNavigate('safety', 'rigpulse')}>
                     Try again
                   </button>
                 )}
@@ -301,8 +332,8 @@ export function YourPcShell({
           </div>
         )}
 
-        {section === 'hardware' ? <Hardware /> : isCleanTune ? <CleanTune /> : <Overview />}
-        <OverviewRunningJobs />
+        {section === 'hardware' ? <Hardware /> : isCleanTune ? <CleanTune /> : isSafety ? <Safety /> : <Overview />}
+        <OverviewRunningJobs section={section} tab={tab} />
       </div>
     </YourPcContext.Provider>
   );

@@ -11,6 +11,7 @@ import {
   useProfile, useRoute, useServices, useSignals, useSlow, useStartup, useStorage, useTasks, useTweaks, useVerdict,
 } from './rigBridge';
 import { driveOf, lightsFor } from './lights';
+import { PAGE as SAFETY_PAGE } from './safety-data';
 import { FALLBACK, Scene, type View } from './scene';
 import { PLACES, between, ease } from './stage';
 import './clean-tune.css';
@@ -412,7 +413,7 @@ export function CleanTune() {
       </ul>
       <p className="foot">
         Every change to Windows is also in{' '}
-        <a href="#/safety" onClick={(e) => { e.preventDefault(); go('safety'); }}>Safety &amp; Updates</a>, with Undo.
+        <a href="#/safety" onClick={(e) => { e.preventDefault(); go('safety'); }}>{SAFETY_PAGE}</a>, with Undo.
       </p>
     </section>
   );
@@ -942,7 +943,7 @@ function SettingsPanel(p: PanelProps) {
     <>
       {p.head}
       <Title p={p}>Windows settings</Title>
-      <p className="say">Each one can be switched back here, or undone in Safety &amp; Updates.{tweaks.data ? ` This PC runs ${tweaks.data.osInfo.label}.` : ''}</p>
+      <p className="say">Each one can be switched back here, or undone in {SAFETY_PAGE}.{tweaks.data ? ` This PC runs ${tweaks.data.osInfo.label}.` : ''}</p>
 
       <section className="block" aria-labelledby="ct-pp">
         <h3 id="ct-pp">Power plan</h3>

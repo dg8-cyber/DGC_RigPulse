@@ -7,7 +7,6 @@ import {
   Maximize2,
   Minimize2,
   Moon,
-  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Stethoscope,
@@ -39,10 +38,9 @@ const NAV_ITEMS: Array<{
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'hardware', label: 'Hardware', icon: CircuitBoard },
   { id: 'cleaner', label: 'Clean & Tune', icon: SlidersHorizontal },
-  { id: 'security', label: 'Security', icon: Shield },
+  { id: 'security', label: 'Safety', icon: ShieldCheck },
   { id: 'diagnostics', label: 'Diagnostics', icon: Stethoscope },
   { id: 'drivers', label: 'Drivers & Apps', icon: Cpu },
-  { id: 'safety', label: 'Safety & Updates', icon: ShieldCheck },
 ];
 
 export const Sidebar = memo(function Sidebar({
@@ -78,9 +76,15 @@ export const Sidebar = memo(function Sidebar({
       <nav aria-label="Main navigation" className="flex flex-1 flex-col gap-1">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isSelected = active === item.id || (item.id === 'cleaner' && active === 'optimizer');
+          const isSelected =
+            active === item.id ||
+            (item.id === 'cleaner' && active === 'optimizer') ||
+            (item.id === 'security' && active === 'safety');
           const itsFindings = findings.filter(
-            ({ section }) => section === item.id || (item.id === 'cleaner' && section === 'optimizer')
+            ({ section }) =>
+              section === item.id ||
+              (item.id === 'cleaner' && section === 'optimizer') ||
+              (item.id === 'security' && section === 'safety')
           );
           const count = itsFindings.reduce((total, finding) => total + finding.count, 0);
           return (
@@ -133,7 +137,7 @@ export const Sidebar = memo(function Sidebar({
           ) : updater?.updateAvailable && updater.latestVersion ? (
             <button
               type="button"
-              onClick={() => onSelect('safety')}
+              onClick={() => onSelect('safety', 'rigpulse')}
               className="inline-flex items-center gap-1 rounded-md bg-emerald-strong px-2 py-0.5 font-mono text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
               title={`DGC_RigPulse v${updater.latestVersion} is available`}
             >
@@ -143,7 +147,7 @@ export const Sidebar = memo(function Sidebar({
           ) : (
             <button
               type="button"
-              onClick={() => onSelect('safety')}
+              onClick={() => onSelect('safety', 'rigpulse')}
               className="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary transition-colors hover:text-ink"
               title="Check for DGC_RigPulse updates"
             >
@@ -163,7 +167,7 @@ export const Sidebar = memo(function Sidebar({
           ) : isAdmin ? (
             <button
               type="button"
-              onClick={() => onSelect('safety')}
+              onClick={() => onSelect('safety', 'rigpulse')}
               className="rounded-md bg-emerald-strong px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:bg-emerald-accent dark:text-anchor"
               title="Running with Administrator permissions"
             >
@@ -172,7 +176,7 @@ export const Sidebar = memo(function Sidebar({
           ) : (
             <button
               type="button"
-              onClick={() => onSelect('safety')}
+              onClick={() => onSelect('safety', 'rigpulse')}
               className="rounded-md bg-amber-strong px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 dark:bg-amber-accent dark:text-anchor"
               title="Click to see how to unlock Administrator features"
             >

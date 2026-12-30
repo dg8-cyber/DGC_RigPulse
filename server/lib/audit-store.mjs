@@ -738,7 +738,7 @@ export async function makeRecordedChange(entry, { change, isUnchanged }) {
     }
     return {
       ...result,
-      error: `${result.error} The setting may have changed anyway.${record.reversible ? ' You can put it back in Safety & Updates.' : ''}`,
+      error: `${result.error} The setting may have changed anyway.${record.reversible ? ' You can put it back in Safety.' : ''}`,
     };
   } finally {
     changesInProgress.delete(record.id);

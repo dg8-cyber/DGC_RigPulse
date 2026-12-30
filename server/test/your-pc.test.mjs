@@ -159,7 +159,7 @@ test('your-pc stage.ts zero-scale guard, scene.ts sameLook, and Panels.tsx clean
   const { matchesDriveTarget, niceCeil } = await importTs('src/components/your-pc/Panels.tsx', {
     react: 'export const useEffect=()=>{},useId=()=>"id",useRef=()=>({current:null}),useState=(x)=>[x,()=>{}];',
     'lucide-react': 'export const ArrowLeft=()=>null,ChevronDown=()=>null;',
-    './rigBridge': 'export const act={};export const formatBitrate=(x)=>String(x);export const formatBytes=(x)=>String(x);export const formatTransferRate=(x)=>String(x);export const useAdmin=()=>true,useDrivers=()=>({}),useHardware=()=>({}),useJunk=()=>({}),useProfile=()=>null,useRoute=()=>({go:()=>{}}),useRunningApps=()=>[],useSecurity=()=>({}),useSignals=()=>[],useSlow=()=>({}),useThreads=()=>[];',
+    './rigBridge': 'export const act={};export const countInWords=(n)=>String(n),joinWords=(a)=>a.join(", ");export const formatBitrate=(x)=>String(x);export const formatBytes=(x)=>String(x);export const formatTransferRate=(x)=>String(x);export const useAdmin=()=>true,useDrivers=()=>({}),useHardware=()=>({}),useJunk=()=>({}),useProfile=()=>null,useRoute=()=>({go:()=>{}}),useRunningApps=()=>[],useSecurity=()=>({}),useSignals=()=>[],useSlow=()=>({}),useThreads=()=>[];',
   });
 
   const v = between({ s: 0, tx: 0, ty: 0 }, { s: 0.5, tx: 10, ty: 20 }, [800, 500], 0.5);
@@ -560,10 +560,13 @@ test('rigBridge.ts useHardware exits loading with retryable error when boot chec
         export const useContext = (c) => c._d;
         export const useCallback = (fn) => fn;
         export const useMemo = (fn) => fn();
+        export const useRef = (init) => ({ current: init });
         export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}];
         export const useEffect = (fn) => { globalThis.__rbEffects.push(fn); };
         export const useSyncExternalStore = (_s, get) => get();
       `,
+      '../../lib/account': 'export const checkAccountAgain = async () => {}; export const useAccount = () => ({ account: null, checking: false }); export const usePersonalOffReason = () => null;',
+      '../../lib/useJobs': 'export const useJobs = () => [];',
       '../../lib/api': `
         export class ApiRequestError extends Error {
           constructor(m, s, o, p) { super(m); this.status = s; this.output = o; this.payload = p; }
@@ -578,7 +581,7 @@ test('rigBridge.ts useHardware exits loading with retryable error when boot chec
         export async function apiPost() { return {}; }
       `,
       '../../lib/useSlowCheck': 'export const SLOW_CHECK_SECONDS = 30; export const closeSlowCheck = () => {}; export const startSlowCheck = () => {}; export const useSlowCheck = () => ({ startedAt: null, result: null, error: null });',
-      '../../lib/useTelemetry': 'export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null });',
+      '../../lib/useTelemetry': 'export const beginUpdateRestart = () => {}; export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null }); export const useUpdatingToVersion = () => null;',
     });
     const pcChecks = await importTs('src/lib/pcChecks.ts', {
       react: 'export const useSyncExternalStore = (_s, get) => get();',
@@ -651,8 +654,8 @@ test('CleanTune.tsx helpers: drawerOf, onDrive (incl. Shell:RecycleBin), and ser
     'lucide-react':
       'export const ArrowUp=null,Check=null,File=null,ChevronLeft=null,ChevronRight=null,CircleAlert=null,Download=null,ExternalLink=null,Eye=null,Folder=null,FolderOpen=null,HardDrive=null,Minus=null,Power=null,Settings2=null,Shield=null,Trash2=null,TriangleAlert=null,Undo2=null,Upload=null,X=null;',
     './rigBridge':
-      'export const act={},countInWords=(n)=>String(n),formatBytes=(b)=>String(b),needsConfirm=()=>null,useAdmin=()=>true,useConnection=()=>({}),useDrives=()=>[],useFolder=()=>({}),useHardware=()=>({}),useJunk=()=>({}),usePowerPlans=()=>({}),usePresets=()=>({}),useProfile=()=>null,useRoute=()=>({}),useServices=()=>({}),useSignals=()=>[],useSlow=()=>({}),useStartup=()=>({}),useStorage=()=>({}),useTasks=()=>({}),useTweaks=()=>({}),useVerdict=()=>({});',
-    './lights': 'export const driveOf=()=>undefined,lightsFor=()=>({});',
+      'export const act={},countInWords=(n)=>String(n),joinWords=(a)=>a.join(", "),formatBytes=(b)=>String(b),needsConfirm=()=>null,useAdmin=()=>true,useConnection=()=>({}),useDrives=()=>[],useFolder=()=>({}),useHardware=()=>({}),useJunk=()=>({}),usePowerPlans=()=>({}),usePresets=()=>({}),useProfile=()=>null,useRoute=()=>({}),useServices=()=>({}),useSignals=()=>[],useSlow=()=>({}),useStartup=()=>({}),useStorage=()=>({}),useTasks=()=>({}),useTweaks=()=>({}),useVerdict=()=>({});',
+    './lights': 'export const driveOf=()=>undefined,driveParts=()=>({}),lightsFor=()=>({});',
     './scene': 'export const FALLBACK="",Scene=class{};',
     './stage': 'export const PLACES={},between=()=>({}),ease=(x)=>x;',
     './clean-tune.css': '',
@@ -723,10 +726,10 @@ test('Clean & Tune integration obeys CSS scoping, single-menu, hash route, and O
     }
   }
 
-  // App.tsx parseHashRoute honors all legacy #/cleaner/* and #/optimizer/* addresses
+  // App.tsx parseHashRoute honors all legacy #/cleaner/*, #/optimizer/*, #/security/*, and #/safety/* addresses
   const appMod = await importTs('src/App.tsx', {
     react:
-      'export class Component {}; export const Suspense=()=>null,lazy=()=>()=>null,useCallback=(f)=>f,useEffect=()=>{},useRef=(x)=>({current:x}),useState=(x)=>[x,()=>{}];',
+      'export class Component {}; export const Suspense=()=>null,lazy=()=>()=>null,useCallback=(f)=>f,useEffect=()=>{},useLayoutEffect=()=>{},useRef=(x)=>({current:x}),useState=(x)=>[x,()=>{}];',
     'lucide-react': 'export const RefreshCw=null,X=null;',
     './lib/account': 'export const setAccount=()=>{},usePersonalOffReason=()=>null;',
     './lib/api': 'export class ApiRequestError extends Error {}; export const apiGet=async()=>({});',
@@ -735,10 +738,8 @@ test('Clean & Tune integration obeys CSS scoping, single-menu, hash route, and O
     './lib/useTelemetry': 'export const startTelemetryStream=()=>()=>{},useUpdatingToVersion=()=>null;',
     './components/RunningJobs': 'export const RunningJobs=()=>null;',
     './components/Sidebar': 'export const Sidebar=()=>null;',
-    './components/SecurityView': 'export const SecurityView=()=>null;',
     './components/DiagnosticsView': 'export const DiagnosticsView=()=>null;',
     './components/DriversView': 'export const DriversView=()=>null;',
-    './components/SafetyView': 'export const SafetyView=()=>null;',
     './components/your-pc/YourPcShell': 'export const YourPcShell=()=>null;',
     './components/your-pc/rigBridge': 'export const markResourcesStale=()=>{};',
   });
@@ -750,7 +751,15 @@ test('Clean & Tune integration obeys CSS scoping, single-menu, hash route, and O
   assert.deepEqual(appMod.parseHashRoute('#/optimizer/startup'), { section: 'optimizer', tab: 'startup' });
   assert.deepEqual(appMod.parseHashRoute('#/optimizer/tasks'), { section: 'optimizer', tab: 'tasks' });
   assert.deepEqual(appMod.parseHashRoute('#/optimizer/services'), { section: 'optimizer', tab: 'services' });
+  assert.deepEqual(appMod.parseHashRoute('#/security'), { section: 'security', tab: undefined });
+  assert.deepEqual(appMod.parseHashRoute('#/security/checkup'), { section: 'security', tab: 'checkup' });
+  assert.deepEqual(appMod.parseHashRoute('#/security/threats'), { section: 'security', tab: 'threats' });
+  assert.deepEqual(appMod.parseHashRoute('#/security/exclusions'), { section: 'security', tab: 'exclusions' });
+  assert.deepEqual(appMod.parseHashRoute('#/security/firewall'), { section: 'security', tab: 'firewall' });
+  assert.deepEqual(appMod.parseHashRoute('#/security/privacy'), { section: 'security', tab: 'privacy' });
   assert.deepEqual(appMod.parseHashRoute('#/safety'), { section: 'safety', tab: undefined });
+  assert.deepEqual(appMod.parseHashRoute('#/safety/restore'), { section: 'safety', tab: 'restore' });
+  assert.deepEqual(appMod.parseHashRoute('#/safety/rigpulse'), { section: 'safety', tab: 'rigpulse' });
   assert.equal(appMod.parseHashRoute('#rigpulse_nonce=deadbeef'), null);
   assert.equal(appMod.parseHashRoute('#/not-a-section'), null);
 });
@@ -773,10 +782,13 @@ test('rigBridge.ts Clean & Tune bridge: needsConfirm, syncBridgeProfile hasBatte
         export const useContext = (c) => c._d;
         export const useCallback = (fn) => fn;
         export const useMemo = (fn) => fn();
+        export const useRef = (init) => ({ current: init });
         export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}];
         export const useEffect = () => {};
         export const useSyncExternalStore = (_s, get) => get();
       `,
+      '../../lib/account': 'export const checkAccountAgain = async () => {}; export const useAccount = () => ({ account: null, checking: false }); export const usePersonalOffReason = () => null;',
+      '../../lib/useJobs': 'export const useJobs = () => [];',
       '../../lib/api': `
         export class ApiRequestError extends Error {
           constructor(message, status, output, payload) {
@@ -809,7 +821,7 @@ test('rigBridge.ts Clean & Tune bridge: needsConfirm, syncBridgeProfile hasBatte
         }
       `,
       '../../lib/useSlowCheck': 'export const SLOW_CHECK_SECONDS = 30; export const closeSlowCheck = () => {}; export const startSlowCheck = () => {}; export const useSlowCheck = () => ({ startedAt: null, result: null, error: null });',
-      '../../lib/useTelemetry': 'export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null });',
+      '../../lib/useTelemetry': 'export const beginUpdateRestart = () => {}; export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null }); export const useUpdatingToVersion = () => null;',
     });
 
     // needsConfirm identifies 409 needsConfirm ApiRequestError and ignores plain errors
@@ -865,10 +877,13 @@ test('rigBridge.ts audit fixes: transient pre-read failure never sweeps old audi
         export const useContext = (c) => c._d;
         export const useCallback = (fn) => fn;
         export const useMemo = (fn) => fn();
+        export const useRef = (init) => ({ current: init });
         export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}];
         export const useEffect = () => {};
         export const useSyncExternalStore = (_s, get) => get();
       `,
+      '../../lib/account': 'export const checkAccountAgain = async () => {}; export const useAccount = () => ({ account: null, checking: false }); export const usePersonalOffReason = () => null;',
+      '../../lib/useJobs': 'export const useJobs = () => [];',
       '../../lib/api': `
         export class ApiRequestError extends Error {
           constructor(message, status, output, payload) {
@@ -902,7 +917,7 @@ test('rigBridge.ts audit fixes: transient pre-read failure never sweeps old audi
         }
       `,
       '../../lib/useSlowCheck': 'export const SLOW_CHECK_SECONDS = 30; export const closeSlowCheck = () => {}; export const startSlowCheck = () => {}; export const useSlowCheck = () => ({ startedAt: null, result: null, error: null });',
-      '../../lib/useTelemetry': 'export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null });',
+      '../../lib/useTelemetry': 'export const beginUpdateRestart = () => {}; export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null }); export const useUpdatingToVersion = () => null;',
     });
 
     // 1. Pre-change /api/safety/audit failure must yield undoIds: [] instead of sweeping old-power-1 & old-tweak-1
@@ -945,4 +960,199 @@ test('CleanTune.tsx audit fixes: background rescan preserves unticked confirm sn
   assert.match(ctSrc, /setAsk\(\(a\) => \(a\?\.key === key \? null : a\)\);/);
   assert.match(ctSrc, /revertedSoFar\.size > 0/);
   assert.match(ctSrc, /cur\.ids\.filter\(\(id\) => !revertedSoFar\.has\(id\)\)/);
+});
+
+test('Safety integration obeys CSS scoping, single-menu, failed-update routing, and staleness invariants', () => {
+  const sfCss = fs.readFileSync(path.join(ypcDir, 'safety.css'), 'utf8');
+  const shellTsx = fs.readFileSync(path.join(ypcDir, 'YourPcShell.tsx'), 'utf8');
+  const sidebarTsx = fs.readFileSync(path.join(repoRoot, 'src/components/Sidebar.tsx'), 'utf8');
+  const appTsx = fs.readFileSync(path.join(repoRoot, 'src/App.tsx'), 'utf8');
+
+  // your-pc.css imported before Safety in YourPcShell.tsx
+  assert.ok(shellTsx.indexOf("import './your-pc.css';") < shellTsx.indexOf("import { Safety } from './Safety';"));
+
+  // Single menu entry Safety in place of Security and Safety & Updates in both YourPcShell and Sidebar
+  assert.match(shellTsx, /\['security',\s*SAFETY_PAGE\]/);
+  assert.doesNotMatch(shellTsx, /\['safety',\s*'Safety & Updates'\]/);
+  assert.match(sidebarTsx, /id:\s*'security',\s*label:\s*'Safety'/);
+  assert.doesNotMatch(sidebarTsx, /id:\s*'safety'/);
+
+  // "Try again" after a failed update opens #/safety/rigpulse in both shells, and Sidebar Version/Access open #/safety/rigpulse
+  assert.match(shellTsx, /onNavigate\('safety',\s*'rigpulse'\)/);
+  assert.match(appTsx, /handleNavigate\('safety',\s*'rigpulse'\)/);
+  assert.doesNotMatch(sidebarTsx, /onSelect\('safety'\)/);
+
+  // your-pc.css must never use invalid nested :has(... :has(...)) selectors, moves .ypc-banners left when a non-ultrawide Safety panel is open,
+  // and safety.css keeps inline SVGs inline under Tailwind Preflight
+  const ypcCss = fs.readFileSync(path.join(ypcDir, 'your-pc.css'), 'utf8');
+  assert.doesNotMatch(ypcCss, /:has\([^)]*:has\(/);
+  assert.match(ypcCss, /\.ypc-shell\.ypc-safety:has\(\.wide-sf:not\(\.ultra\) \.panel\) \.ypc-banners/);
+  assert.match(sfCss, /\.ypc-shell\.ypc-safety \.sf svg\s*\{[^}]*display:\s*inline-block;/);
+
+  // SafetyPanels audit fixes: install errors remain visible even when fresh becomes null, and ScanJobs errors remain visible while running
+  const spSrc = fs.readFileSync(path.join(ypcDir, 'SafetyPanels.tsx'), 'utf8');
+  assert.match(spSrc, /\{\(error \|\| \(!running && over && bad\)\) && \(/);
+  assert.match(spSrc, /\{\(error \|\| \(!fresh && step\?\.phase === 'error' && !moving && step\.error\)\) && \(/);
+
+  // Every selector in safety.css is strictly scoped under .ypc-shell.ypc-safety
+  const stripped = sfCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const selectors = stripped
+    .split('{')
+    .slice(0, -1)
+    .map((chunk) => chunk.split('}').pop().trim())
+    .filter((s) => s && !s.startsWith('@') && s !== 'to' && s !== 'from');
+  assert.ok(selectors.length > 300, 'Expected safety.css selectors');
+  for (const sel of selectors) {
+    for (const part of sel.split(',')) {
+      const trimmed = part.trim();
+      assert.match(trimmed, /^\.ypc-shell\.ypc-safety\b/, `Unscoped selector in safety.css: ${trimmed}`);
+    }
+  }
+});
+
+test('rigBridge.ts Safety & updater bridge: updater actions, install handoff, error patching, and undoable security actions', async () => {
+  const prevWin = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout, setInterval, clearInterval };
+  const posts = [];
+  const restarts = [];
+  const gets = [];
+  let updaterState = {
+    ok: true,
+    currentVersion: '1.6.8',
+    repo: 'dg8-cyber/DGC_RigPulse',
+    installMode: 'installed',
+    autoCheckUpdates: true,
+    lastCheckedAt: null,
+    state: 'update-available',
+    updateAvailable: true,
+    latestVersion: '1.6.9',
+    releaseName: 'v1.6.9',
+    releaseUrl: 'https://github.com/dg8-cyber/DGC_RigPulse/releases/tag/v1.6.9',
+    publishedAt: null,
+    releaseNotes: '',
+    canAutoInstall: true,
+    hasChecksums: true,
+    assetName: 'Setup.exe',
+    assetSize: 1000,
+    installState: { phase: 'idle', targetVersion: null, progressPct: 0, bytesDownloaded: 0, totalBytes: 0, message: null, error: null },
+    message: 'Update available',
+  };
+  let auditEntries = [];
+  let failInstall = false;
+  globalThis.__sfGets = gets;
+  globalThis.__sfPosts = posts;
+  globalThis.__sfRestarts = restarts;
+  globalThis.__sfGetUpdater = () => updaterState;
+  globalThis.__sfFailInstall = () => failInstall;
+  globalThis.__sfSetUpdater = (next) => { updaterState = next; };
+  globalThis.__sfGetAudit = () => ({ ok: true, entries: auditEntries, dataDir: '', undoAllProgress: null });
+  globalThis.__sfSetAudit = (next) => { auditEntries = next; };
+
+  try {
+    const mod = await importTs('src/components/your-pc/rigBridge.ts', {
+      react: `
+        export const createContext = (d) => ({ _d: d });
+        export const useContext = (c) => c._d;
+        export const useCallback = (fn) => fn;
+        export const useMemo = (fn) => fn();
+        export const useRef = (init) => ({ current: init });
+        export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}];
+        export const useEffect = () => {};
+        export const useSyncExternalStore = (_s, get) => get();
+      `,
+      '../../lib/account': 'export const checkAccountAgain = async () => {}; export const useAccount = () => ({ account: null, checking: false }); export const usePersonalOffReason = () => null;',
+      '../../lib/useJobs': 'export const useJobs = () => [];',
+      '../../lib/api': `
+        export class ApiRequestError extends Error {
+          constructor(message, status, output, payload) {
+            super(message);
+            this.status = status;
+            this.output = output;
+            this.payload = payload;
+          }
+        }
+        export async function apiGet(p) {
+          globalThis.__sfGets.push(p);
+          if (p === '/api/safety/audit') return globalThis.__sfGetAudit();
+          if (p === '/api/updater/status') return globalThis.__sfGetUpdater();
+          return { ok: true };
+        }
+        export async function apiPost(p, body) {
+          globalThis.__sfPosts.push({ p, body });
+          if (p === '/api/updater/check') return { ...globalThis.__sfGetUpdater(), state: 'up-to-date', updateAvailable: false };
+          if (p === '/api/updater/settings') {
+            globalThis.__sfSetUpdater({ ...globalThis.__sfGetUpdater(), autoCheckUpdates: body.autoCheckUpdates });
+            return { ok: true, settings: body };
+          }
+          if (p === '/api/updater/install') {
+            if (globalThis.__sfFailInstall()) throw new ApiRequestError('Updating needs administrator rights.', 400);
+            return { ok: true, version: '1.6.9', message: 'Installing v1.6.9...' };
+          }
+          if (p === '/api/security/exclusions/remove') {
+            globalThis.__sfSetAudit([
+              { id: 'exc-1', category: 'security', action: 'remove-defender-exclusion', target: body.value, reversible: true, status: 'applied' },
+              ...globalThis.__sfGetAudit().entries,
+            ]);
+            return { ok: true };
+          }
+          if (p === '/api/security/firewall-rules/toggle') {
+            globalThis.__sfSetAudit([
+              { id: 'fw-1', category: 'security', action: 'toggle-firewall-rule', target: body.name, reversible: true, status: 'applied' },
+              ...globalThis.__sfGetAudit().entries,
+            ]);
+            return { ok: true };
+          }
+          return { ok: true };
+        }
+      `,
+      '../../lib/useSlowCheck': 'export const SLOW_CHECK_SECONDS = 30; export const closeSlowCheck = () => {}; export const startSlowCheck = () => {}; export const useSlowCheck = () => ({ startedAt: null, result: null, error: null });',
+      '../../lib/useTelemetry': 'export const beginUpdateRestart = (v) => globalThis.__sfRestarts.push(v); export const refreshTelemetrySnapshot = async () => {}; export const retryTelemetryStream = async () => {}; export const useDisks = () => []; export const useRunningApps = () => []; export const useTelemetry = () => ({ telemetry: null, cpuHistory: [], ramHistory: [], gpuHistory: [], diskIoHistory: [], netIoHistory: [], sessionPeaks: {} }); export const useTelemetryStatus = () => ({ connected: true, connectionError: null, updatingToVersion: null }); export const useUpdatingToVersion = () => null;',
+    });
+
+    let currentUpdater = updaterState;
+    const setUpdater = (next) => {
+      currentUpdater = typeof next === 'function' ? next(currentUpdater) : next;
+    };
+    mod.syncBridgeUpdater(currentUpdater, setUpdater);
+
+    // 1. Pre-download install failure patches installState.phase = 'error' even when server installState stayed 'idle'
+    failInstall = true;
+    await assert.rejects(() => mod.act.installUpdate(), /administrator rights/);
+    assert.equal(currentUpdater.installState.phase, 'error');
+    assert.equal(currentUpdater.installState.error, 'Updating needs administrator rights.');
+    assert.deepEqual(restarts, []);
+
+    // 2. Successful install triggers beginUpdateRestart and sets phase = 'installing'
+    failInstall = false;
+    await mod.act.installUpdate();
+    assert.equal(currentUpdater.installState.phase, 'installing');
+    assert.deepEqual(restarts, ['1.6.9']);
+
+    // 3. setAutoUpdate updates local toggle WITHOUT refetching /api/updater/status (preserves pending update & avoids unrequested GitHub call)
+    const getsBeforeToggle = gets.filter((p) => p === '/api/updater/status').length;
+    await mod.act.setAutoUpdate(false);
+    assert.equal(currentUpdater.autoCheckUpdates, false);
+    assert.equal(currentUpdater.updateAvailable, true);
+    assert.equal(gets.filter((p) => p === '/api/updater/status').length, getsBeforeToggle);
+
+    // 4. checkForUpdate updates App.tsx updater state via setUpdater
+    await mod.act.checkForUpdate();
+    assert.equal(currentUpdater.state, 'up-to-date');
+
+    // 5. removeExclusion and setFirewallRule return their own isolated undoIds
+    const ex = await mod.act.removeExclusion({ type: 'path', value: 'C:\\Temp' });
+    assert.deepEqual(ex.undoIds, ['exc-1']);
+    const fw = await mod.act.setFirewallRule({ name: 'Rule1' }, false);
+    assert.deepEqual(fw.undoIds, ['fw-1']);
+  } finally {
+    delete globalThis.__sfGets;
+    delete globalThis.__sfPosts;
+    delete globalThis.__sfRestarts;
+    delete globalThis.__sfGetUpdater;
+    delete globalThis.__sfSetUpdater;
+    delete globalThis.__sfFailInstall;
+    delete globalThis.__sfGetAudit;
+    delete globalThis.__sfSetAudit;
+    globalThis.window = prevWin;
+  }
 });

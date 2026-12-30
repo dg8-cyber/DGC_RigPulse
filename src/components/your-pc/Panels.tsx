@@ -5,6 +5,7 @@ import {
   useAdmin, useDrivers, useHardware, useJunk, useProfile, useRoute, useRunningApps, useSecurity, useSignals, useSlow, useThreads,
 } from './rigBridge';
 import type { RowData } from './Overview';
+import { PAGE as SAFETY_PAGE } from './safety-data';
 
 const pct = (x: number) => `${Math.round(x)}%`;
 const TB = 1024 ** 4;
@@ -305,10 +306,10 @@ const SECTION_NAMES: Record<string, string> = {
   hardware: 'Hardware',
   cleaner: 'Clean & Tune',
   optimizer: 'Clean & Tune',
-  security: 'Security',
+  security: SAFETY_PAGE,
   diagnostics: 'Diagnostics',
   drivers: 'Drivers & Apps',
-  safety: 'Safety & Updates',
+  safety: SAFETY_PAGE,
 };
 
 export function FindingPanel({ finding, onBack }: { finding: PcFinding | null; onBack(): void }) {

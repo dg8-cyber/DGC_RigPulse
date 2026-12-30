@@ -5,6 +5,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -27,17 +28,11 @@ import { Sidebar } from './components/Sidebar';
 import { YourPcShell } from './components/your-pc/YourPcShell';
 import { markResourcesStale } from './components/your-pc/rigBridge';
 
-const SecurityView = lazy(() =>
-  import('./components/SecurityView').then((m) => ({ default: m.SecurityView }))
-);
 const DiagnosticsView = lazy(() =>
   import('./components/DiagnosticsView').then((m) => ({ default: m.DiagnosticsView }))
 );
 const DriversView = lazy(() =>
   import('./components/DriversView').then((m) => ({ default: m.DriversView }))
-);
-const SafetyView = lazy(() =>
-  import('./components/SafetyView').then((m) => ({ default: m.SafetyView }))
 );
 
 const NAV_SECTIONS = new Set<NavSection>([
@@ -57,11 +52,22 @@ const LINKED_TABS = new Set<LinkedTab>([
   'startup',
   'tasks',
   'services',
+  'checkup',
+  'threats',
+  'exclusions',
+  'firewall',
+  'privacy',
+  'restore',
+  'rigpulse',
   'network',
   'reliability',
 ]);
 
-/** Parses `#/<section>` or `#/<section>/<tab>` hash addresses so `#/cleaner/*` and `#/optimizer/*` keep working. */
+function isSafetySection(section: NavSection): boolean {
+  return section === 'security' || section === 'safety';
+}
+
+/** Parses `#/<section>` or `#/<section>/<tab>` hash addresses so `#/cleaner/*`, `#/optimizer/*`, `#/security/*`, and `#/safety/*` keep working. */
 export function parseHashRoute(hash: string): { section: NavSection; tab?: LinkedTab } | null {
   const cleaned = String(hash || '').trim().replace(/^#\/?/, '').replace(/\/+$/, '');
   if (!cleaned) return null;
@@ -325,15 +331,21 @@ export function App() {
     prevPersonalOff.current = personalOff;
   }, [personalOff]);
 
-  // Something may have been fixed on the screen that was just left, so its check runs again (if stale)
-  useEffect(() => {
-    if (lastSection.current !== section) {
-      void checkPc(lastSection.current);
-      if (lastSection.current === 'safety') {
-        markResourcesStale('/api/optimizer/', '/api/storage/', '/api/safety/');
+  // Something may have been fixed on the screen that was just left, so its check runs again (if stale),
+  // and Safety/Security lists are marked stale before the next screen mounts unless moving within Safety.
+  useLayoutEffect(() => {
+    const prev = lastSection.current;
+    if (prev !== section) {
+      const stayedOnSafety = isSafetySection(prev) && isSafetySection(section);
+      if (!stayedOnSafety) {
+        void checkPc(prev === 'safety' ? 'security' : prev);
+        markResourcesStale('/api/security/', '/api/safety/');
+        if (isSafetySection(prev)) {
+          markResourcesStale('/api/optimizer/', '/api/storage/');
+        }
       }
+      lastSection.current = section;
     }
-    lastSection.current = section;
   }, [section]);
 
   const isAdmin = Boolean(profile?.isAdmin);
@@ -342,10 +354,12 @@ export function App() {
     section === 'overview' ||
     section === 'hardware' ||
     section === 'cleaner' ||
-    section === 'optimizer'
+    section === 'optimizer' ||
+    section === 'security' ||
+    section === 'safety'
   ) {
     return (
-      <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
+      <ViewErrorBoundary key={String(personalOff)} resetKey={isSafetySection(section) ? 'safety' : section}>
         <YourPcShell
           section={section}
           tab={linkedTab}
@@ -354,6 +368,7 @@ export function App() {
           onRetry={handleRetryProfile}
           onNavigate={handleNavigate}
           updater={updater}
+          onUpdaterChange={setUpdater}
           updatingToVersion={updatingToVersion}
           updateWindowStillOpen={updateWindowStillOpen}
           lastUpdate={lastUpdate}
@@ -413,10 +428,10 @@ export function App() {
               )}
             >
               <span className="min-w-0 flex-1">{lastUpdate.message}</span>
-              {lastUpdate.outcome === 'failed' && section !== 'safety' && (
+              {lastUpdate.outcome === 'failed' && (
                 <button
                   type="button"
-                  onClick={() => handleNavigate('safety')}
+                  onClick={() => handleNavigate('safety', 'rigpulse')}
                   className="shrink-0 text-current underline underline-offset-2 transition-opacity hover:opacity-80"
                 >
                   Try again
@@ -436,7 +451,6 @@ export function App() {
           {/* The key reloads the screen when personal features turn on or off */}
           <ViewErrorBoundary key={String(personalOff)} resetKey={section}>
             <Suspense fallback={<ViewLoadingFallback />}>
-              {section === 'security' && <SecurityView isAdmin={isAdmin} />}
               {section === 'diagnostics' && (
                 <DiagnosticsView
                   isAdmin={isAdmin}
@@ -444,9 +458,6 @@ export function App() {
                 />
               )}
               {section === 'drivers' && <DriversView isAdmin={isAdmin} />}
-              {section === 'safety' && (
-                <SafetyView isAdmin={isAdmin} updater={updater} onUpdaterChange={setUpdater} />
-              )}
             </Suspense>
           </ViewErrorBoundary>
           <RunningJobs />

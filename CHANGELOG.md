@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Unified 3D Safety Page** (`src/components/your-pc/Safety.tsx`, `src/components/your-pc/SafetyPanels.tsx`, `src/components/your-pc/safety-data.ts`, `src/components/your-pc/safety-scene.ts`, `src/components/your-pc/safety.css`, `src/components/your-pc/safety-img/`, `src/components/your-pc/rigBridge.ts`, `src/components/your-pc/YourPcShell.tsx`, `src/components/Sidebar.tsx`, `src/App.tsx`, `src/types/rigpulse.ts`):
+  - Replaced the separate `Security` and `Safety & Updates` screens with a single **Safety** page sharing the dark 3D PC shell, live Mainboard and Drive C: status lighting and callouts, and five side panels: **Protections** (7-point Windows checkup with one-click Windows Settings links and hover/focus explanations), **Virus scans** (Scans and finds with live Windows Defender Quick Scan & definition updates plus Exceptions audit with serialized per-row Undo), **Apps with access** (grouped TCP/UDP Windows Firewall rules with Public Wi-Fi/orphaned/blocked/Windows filters and Camera/Microphone/Location privacy log), **Undo** (plain-English change history with per-item Undo, two-step Undo All, and Windows System Restore Points), and **RigPulse** (SHA-256 verified GitHub updater, sanitized health report export/copy, and Administrator status).
+  - Merged navigation into one **Safety** menu entry (dot combines Security and Safety findings, falling back to cyan when an update is available) in both `YourPcShell` and `Sidebar`, preserved all `#/security/*` and `#/safety/*` deep-links, routed failed-update **"Try again"** and Sidebar Version/Access controls to `#/safety/rigpulse`, refreshed Security/Safety lists on cross-section navigation while keeping state alive across `#/security` ↔ `#/safety`, updated visible "Safety & Updates" copy across the app/installer/docs, and added 30 `safety.test.mjs` + Safety integration/bridge regression tests.
+
+### Fixed
+- **Safety Live QA & Forensic Audit Hardening** (`src/components/your-pc/safety.css`, `src/components/your-pc/your-pc.css`, `src/components/your-pc/SafetyPanels.tsx`, `src/components/your-pc/YourPcShell.tsx`, `src/components/your-pc/rigBridge.ts`):
+  - Kept inline SVGs (`display: inline-block`) on-baseline under Tailwind v4 Preflight so Firewall expand chevrons and inline checkmarks never wrap onto a new line.
+  - Prevented `OverviewRunningJobs` from duplicating or overlapping jobs shown inline inside active Safety panels (`defender`, `restore-point`, `undo-all`) and shifted `.ypc-jobs` / `.ypc-banners` away from open non-ultrawide Safety panels using valid flat `:has()` selectors.
+  - Preserved `installUpdate()` errors in `RigPulsePanel` even when `updateAvailable` turns `false`, displayed `ScanJobs` errors (`stopJob` / poll loss) while `running` is still true, and removed the extra `/api/updater/status` refetch inside `act.setAutoUpdate()` so toggling auto-checks neither wipes pending updates nor triggers unrequested GitHub API requests.
+
 ## [1.6.8] - 2026-12-26
 
 ### Added

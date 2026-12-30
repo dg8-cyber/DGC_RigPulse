@@ -31,4 +31,4 @@ body:
       label: Safety & Reversibility Check
       options:
         - label: This feature does NOT require a Ring-0 kernel driver (stays anti-cheat safe)
-        - label: Any system modification can capture prior state and support one-click rollback in Safety & Updates
+        - label: Any system modification can capture prior state and support one-click rollback in Safety

@@ -9,7 +9,7 @@ export type NavSection =
   | 'safety';
 
 /** The tabs of other screens that a button can open directly. */
-export type LinkedTab = 'caches' | 'storage' | 'tweaks' | 'startup' | 'tasks' | 'services' | 'network' | 'reliability';
+export type LinkedTab = 'caches' | 'storage' | 'tweaks' | 'startup' | 'tasks' | 'services' | 'checkup' | 'threats' | 'exclusions' | 'firewall' | 'privacy' | 'restore' | 'rigpulse' | 'network' | 'reliability';
 
 export interface GpuStaticInfo {
   name: string;

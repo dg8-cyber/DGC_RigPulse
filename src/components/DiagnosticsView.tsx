@@ -1165,7 +1165,7 @@ export function DiagnosticsView({
                         </span>
                       ) : (
                         <span className="text-[11px] font-medium text-ink-muted">
-                          Logged in Safety &amp; Updates
+                          Logged in Safety
                         </span>
                       )}
 
@@ -1568,7 +1568,7 @@ export function DiagnosticsView({
                   Network Repairs
                 </h2>
                 <p className="mt-1 text-xs text-ink-secondary">
-                  Built-in Windows network repairs. All runs are recorded in Safety &amp; Updates.
+                  Built-in Windows network repairs. All runs are recorded in Safety.
                 </p>
 
                 <div className="mt-4 flex flex-col gap-3">

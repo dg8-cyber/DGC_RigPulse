@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: DGC_RigPulse Version
-      description: Shown in the bottom of the sidebar or in Safety & Updates.
+      description: Shown in the bottom of the sidebar or in Safety.
       placeholder: "e.g. v1.0.3"
     validations:
       required: true
@@ -72,5 +72,5 @@ body:
     attributes:
       label: PC Health Report / Logs (Optional)
       description: |
-        In **Safety & Updates → PC Health Report Export**, keep **Hide personal details** ticked and click **Copy Summary**, then paste below. This page is public, so read the text first and remove anything you don't want to share.
+        In **Safety → RigPulse → Health report**, keep **Hide personal details** ticked and click **Copy summary**, then paste below. This page is public, so read the text first and remove anything you don't want to share.
       render: markdown

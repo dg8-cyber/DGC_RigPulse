@@ -1,10 +1,30 @@
 /**
- * Production bridge connecting the interactive 3D screens (`your-pc`: Overview, Hardware, Clean & Tune)
+ * Production bridge connecting the interactive 3D screens (`your-pc`: Overview, Hardware, Clean & Tune, Safety)
  * directly to DGC_RigPulse's real local backend (`src/lib/*`) with zero mock/demo code.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import {
+  type Dispatch,
+  type SetStateAction,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { checkAccountAgain, useAccount, usePersonalOffReason } from '../../lib/account';
 import { ApiRequestError, apiGet, apiPost } from '../../lib/api';
-import { formatBitrate, formatBytes, formatLinkSpeed, formatTransferRate, freeSpaceTone } from '../../lib/format';
+import {
+  formatBitrate,
+  formatBytes,
+  formatLinkSpeed,
+  formatTransferRate,
+  freeSpaceTone,
+  joinWords,
+  safeHttpsUrl,
+} from '../../lib/format';
 import {
   PC_CHECK_COUNT,
   type PcFinding,
@@ -17,14 +37,17 @@ import {
   recordPcCheckResult,
   usePcChecks,
 } from '../../lib/pcChecks';
+import { useJobs } from '../../lib/useJobs';
 import { SLOW_CHECK_SECONDS, closeSlowCheck, startSlowCheck, useSlowCheck } from '../../lib/useSlowCheck';
 import {
+  beginUpdateRestart,
   refreshTelemetrySnapshot,
   retryTelemetryStream,
   useDisks,
   useRunningApps,
   useTelemetry,
   useTelemetryStatus,
+  useUpdatingToVersion,
 } from '../../lib/useTelemetry';
 import type {
   AppProgram,
@@ -33,17 +56,30 @@ import type {
   CleanerScanResult,
   CleanerTarget,
   CuratedTweak,
+  DefenderActionStatus,
+  DefenderExclusionItem,
+  DefenderExclusionsSnapshot,
+  DefenderThreatDetectionItem,
+  DefenderThreatHistorySnapshot,
   DiskItem,
   DriverInventoryResult,
+  FirewallAppRuleItem,
+  FirewallAppRulesSnapshot,
   HardwareInventory,
+  HealthReportExportResponse,
   LinkedTab,
   NavSection,
   OptimizerPreset,
   PowerPlansResponse,
   PresetApplyResult,
+  PrivacyAccessEntry,
+  PrivacyAccessLogSnapshot,
+  PrivacyCapabilityId,
+  RevertAllResult,
   RevertResult,
   RunningApp,
   ScheduledTaskItem,
+  SecurityCheckItem,
   SecurityCheckupSnapshot,
   SlowCheckAction,
   SlowCheckFinding,
@@ -54,24 +90,56 @@ import type {
   StorageOverview,
   SystemProfile,
   ThirdPartyServiceItem,
+  UpdaterInstallState,
+  UpdaterStatus,
   WindowsOsInfo,
 } from '../../types/rigpulse';
 
-export { countInWords, formatBitrate, formatBytes, formatTransferRate, useRunningApps };
+export {
+  checkAccountAgain,
+  countInWords,
+  formatBitrate,
+  formatBytes,
+  formatTransferRate,
+  joinWords,
+  safeHttpsUrl,
+  useAccount,
+  useJobs,
+  usePersonalOffReason,
+  useRunningApps,
+  useUpdatingToVersion,
+};
 export type {
+  AuditEntry,
+  AuditHistory,
   CleanerTarget,
+  DefenderActionStatus,
+  DefenderExclusionItem,
+  DefenderExclusionsSnapshot,
+  DefenderThreatDetectionItem,
+  DefenderThreatHistorySnapshot,
+  FirewallAppRuleItem,
+  FirewallAppRulesSnapshot,
   HardwareInventory,
+  HealthReportExportResponse,
   LinkedTab,
   NavSection,
   OptimizerPreset,
   PcFinding,
+  PrivacyAccessEntry,
+  PrivacyAccessLogSnapshot,
+  PrivacyCapabilityId,
+  RevertAllResult,
   RunningApp,
   ScheduledTaskItem,
+  SecurityCheckItem,
+  SecurityCheckupSnapshot,
   SlowCheckAction,
   SlowCheckFinding,
   SlowCheckResult,
   StartupItem,
   ThirdPartyServiceItem,
+  UpdaterStatus,
 };
 
 export interface YourPcContextValue {
@@ -81,6 +149,8 @@ export interface YourPcContextValue {
   appConnectionError: string | null;
   onRetry: () => void;
   onNavigate: (section: NavSection, tab?: LinkedTab) => void;
+  updater: UpdaterStatus | null;
+  onUpdaterChange: Dispatch<SetStateAction<UpdaterStatus | null>>;
 }
 
 export const YourPcContext = createContext<YourPcContextValue>({
@@ -90,12 +160,164 @@ export const YourPcContext = createContext<YourPcContextValue>({
   appConnectionError: null,
   onRetry: () => {},
   onNavigate: () => {},
+  updater: null,
+  onUpdaterChange: () => {},
 });
 
 let latestProfile: SystemProfile | null = null;
 /** Keeps the module-level profile mirror in sync so `act.applyPreset` matches `usePresets`'s battery flag. */
 export function syncBridgeProfile(profile: SystemProfile | null): void {
   latestProfile = profile;
+}
+
+// ------------------------------------------------------------ updater sync & polling
+
+let latestUpdater: UpdaterStatus | null = null;
+let updaterSetter: Dispatch<SetStateAction<UpdaterStatus | null>> | null = null;
+let updaterSubscribers = 0;
+let updaterSeq = 0;
+let autoCheckSeq = 0;
+let installToken = 0;
+let installPending = false;
+let mountUpdaterAbort: AbortController | null = null;
+let updaterPollActive = false;
+let updaterPollSession = 0;
+let updaterPollTimer: number | null = null;
+let updaterPollAbort: AbortController | null = null;
+
+/** Keeps the module-level updater mirror and setter in sync with `App.tsx`'s updater state. */
+export function syncBridgeUpdater(
+  updater: UpdaterStatus | null,
+  onUpdaterChange: Dispatch<SetStateAction<UpdaterStatus | null>>
+): void {
+  latestUpdater = updater;
+  updaterSetter = onUpdaterChange;
+}
+
+function applyUpdaterTransform(fn: (prev: UpdaterStatus | null) => UpdaterStatus | null): void {
+  updaterSetter?.((prev) => {
+    const next = fn(prev);
+    latestUpdater = next;
+    return next;
+  });
+}
+
+function applyUpdaterSnapshot(res: UpdaterStatus, reqAutoSeq: number): void {
+  applyUpdaterTransform((prev) => {
+    if (prev && reqAutoSeq < autoCheckSeq) {
+      return { ...res, autoCheckUpdates: prev.autoCheckUpdates };
+    }
+    return res;
+  });
+}
+
+function stopUpdaterPolling(): void {
+  updaterPollActive = false;
+  updaterPollSession += 1;
+  if (updaterPollTimer !== null) {
+    window.clearTimeout(updaterPollTimer);
+    updaterPollTimer = null;
+  }
+  if (updaterPollAbort) {
+    updaterPollAbort.abort();
+    updaterPollAbort = null;
+  }
+}
+
+function startUpdaterPolling(): void {
+  if (updaterPollActive) return;
+  updaterPollActive = true;
+  const session = ++updaterPollSession;
+
+  const scheduleNext = () => {
+    if (!updaterPollActive || updaterPollSession !== session) return;
+    updaterPollTimer = window.setTimeout(() => {
+      updaterPollTimer = null;
+      void runPoll();
+    }, 500);
+  };
+
+  const runPoll = async () => {
+    if (!updaterPollActive || updaterPollSession !== session) return;
+    const controller = new AbortController();
+    updaterPollAbort = controller;
+    const reqAutoSeq = autoCheckSeq;
+    const statusSeq = updaterSeq;
+    try {
+      const res = await apiGet<UpdaterStatus>('/api/updater/status', controller.signal);
+      if (
+        !controller.signal.aborted &&
+        updaterPollActive &&
+        updaterPollSession === session &&
+        statusSeq === updaterSeq
+      ) {
+        applyUpdaterSnapshot(res, reqAutoSeq);
+      }
+    } catch {
+      // Expected briefly when server hands off to installer/restarts
+    } finally {
+      if (updaterPollAbort === controller) updaterPollAbort = null;
+      scheduleNext();
+    }
+  };
+
+  scheduleNext();
+}
+
+/**
+ * Reads `App.tsx`'s updater status, asks `/api/updater/status` again when Safety opens (so checks older
+ * than 15 minutes refresh as promised in `docs/CODE_SIGNING.md`), and polls every 500 ms while a download
+ * or verification is running.
+ */
+export function useUpdater(): UpdaterStatus | null {
+  const { updater, onUpdaterChange } = useContext(YourPcContext);
+  const updatingToVersion = useUpdatingToVersion();
+
+  useEffect(() => {
+    syncBridgeUpdater(updater, onUpdaterChange);
+    updaterSubscribers += 1;
+    if (updaterSubscribers === 1 && !installPending) {
+      mountUpdaterAbort?.abort();
+      const controller = new AbortController();
+      mountUpdaterAbort = controller;
+      const reqAutoSeq = autoCheckSeq;
+      const statusSeq = ++updaterSeq;
+      apiGet<UpdaterStatus>('/api/updater/status', controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted && updaterSubscribers > 0 && statusSeq === updaterSeq) {
+            applyUpdaterSnapshot(res, reqAutoSeq);
+          }
+        })
+        .catch(() => {
+          // Offline or disabled — keep existing state
+        });
+    }
+    return () => {
+      updaterSubscribers = Math.max(0, updaterSubscribers - 1);
+      if (updaterSubscribers === 0) {
+        mountUpdaterAbort?.abort();
+        mountUpdaterAbort = null;
+        if (!installPending) stopUpdaterPolling();
+      }
+    };
+    // Mount/unmount lifecycle only; updater updates flow via context
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onUpdaterChange]);
+
+  const installPhase = updater?.installState.phase ?? 'idle';
+  useEffect(() => {
+    if (updatingToVersion) {
+      stopUpdaterPolling();
+      return;
+    }
+    if (installPhase === 'downloading' || installPhase === 'verifying') {
+      startUpdaterPolling();
+    } else if (!installPending) {
+      stopUpdaterPolling();
+    }
+  }, [installPhase, updatingToVersion]);
+
+  return updater;
 }
 
 export type Mood = 'checking' | 'clear' | 'look' | 'act' | 'unsure' | 'offline';
@@ -651,12 +873,69 @@ export const useTasks = () => useResource<{ isAdmin: boolean; tasks: ScheduledTa
 export const useServices = () =>
   useResource<{ isAdmin: boolean; services: ThirdPartyServiceItem[] }>('/api/optimizer/services');
 
+const SCAN_STATUS = '/api/security/defender/scan-status';
+let defenderActionActive = false;
+let defenderPollUsers = 0;
+let defenderPollTimer: number | null = null;
+
+function stopDefenderPolling(): void {
+  if (defenderPollTimer !== null) {
+    window.clearInterval(defenderPollTimer);
+    defenderPollTimer = null;
+  }
+}
+
+export const useThreats = () => useResource<DefenderThreatHistorySnapshot>('/api/security/threats');
+export function useDefenderJob(): Resource<DefenderActionStatus> {
+  const job = useResource<DefenderActionStatus>(SCAN_STATUS);
+  const running = Boolean(job.data?.running);
+  const wasRunning = useRef(false);
+
+  useEffect(() => {
+    if (wasRunning.current && !running && !defenderActionActive) {
+      void Promise.all([refreshResources('/api/security/threats'), runCheck('security')]);
+    }
+    wasRunning.current = running;
+  }, [running]);
+
+  useEffect(() => {
+    if (!running) return;
+    defenderPollUsers += 1;
+    if (defenderPollUsers === 1 && defenderPollTimer === null) {
+      defenderPollTimer = window.setInterval(() => {
+        if (!defenderActionActive) void loadResource(SCAN_STATUS);
+      }, 1500);
+    }
+    return () => {
+      defenderPollUsers = Math.max(0, defenderPollUsers - 1);
+      if (defenderPollUsers === 0) stopDefenderPolling();
+    };
+  }, [running]);
+
+  return job;
+}
+export const useFirewall = () => useResource<FirewallAppRulesSnapshot>('/api/security/firewall-rules');
+export const useExclusions = () => useResource<DefenderExclusionsSnapshot>('/api/security/exclusions');
+export const useHistory = () => useResource<AuditHistory>('/api/safety/audit');
+
 // ------------------------------------------------------------ helpers
 
 /** The question to ask if an undo was refused because the setting was changed again later. Otherwise null. */
 export function needsConfirm(err: unknown): { message: string; newerCount: number } | null {
   if (!(err instanceof ApiRequestError) || !err.payload?.needsConfirm) return null;
   return { message: err.message, newerCount: Number(err.payload.newerCount) || 1 };
+}
+
+/** Saves what `act.exportReport()` gave as a local file. */
+export function saveReport({ content, contentType, filename }: HealthReportExportResponse): void {
+  const url = URL.createObjectURL(new Blob([content], { type: contentType }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ------------------------------------------------------------ real backend actions
@@ -716,6 +995,37 @@ const pointAt = ({ pid, name, startTime }: AppProgram) => ({
   ...(startTime && { expectedStartTime: startTime }),
 });
 const mainPrograms = ({ programs }: RunningApp) => programs.filter(({ isMain }) => isMain);
+const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+/** Starts a job of Windows Defender and waits until it finishes. `useDefenderJob()` follows it meanwhile. */
+async function runDefender(action: 'quick-scan' | 'update-definitions'): Promise<DefenderActionStatus> {
+  defenderActionActive = true;
+  try {
+    return await change(
+      async () => {
+        await apiPost('/api/security/defender/action', { action });
+        let consecutiveFailures = 0;
+        for (;;) {
+          const ok = await loadResource(SCAN_STATUS);
+          if (ok) {
+            consecutiveFailures = 0;
+            const status = peekResource<DefenderActionStatus>(SCAN_STATUS);
+            if (status && !status.running) return status;
+          } else {
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= 5) {
+              throw new Error('Lost connection while checking Windows Defender progress.');
+            }
+          }
+          await pause(1500);
+        }
+      },
+      { paths: ['/api/security/threats'], checks: ['security'] }
+    );
+  } finally {
+    defenderActionActive = false;
+  }
+}
 
 export const act = {
   closeApp: (app: RunningApp) =>
@@ -834,7 +1144,7 @@ export const act = {
   undo: async (id: string | string[], force = false, onReverted?: (revertedIds: string[]) => void) => {
     const ids = Array.isArray(id) ? id : [id];
     const entries = peekResource<AuditHistory>(HISTORY)?.entries.filter((entry) => ids.includes(entry.id));
-    const isSecurity = Boolean(entries?.some(({ category }) => category === 'security'));
+    const isSecurity = !entries || entries.some(({ category }) => category === 'security');
     const alreadyReverted = new Set<string>();
     return change(
       async () => {
@@ -852,6 +1162,137 @@ export const act = {
     );
   },
 
+  undoAll: () =>
+    change(
+      async () => {
+        const timer = window.setInterval(() => void loadResource(HISTORY), 800);
+        try {
+          return await apiPost<RevertAllResult>('/api/safety/revert-all', {});
+        } finally {
+          window.clearInterval(timer);
+        }
+      },
+      { paths: [OPTIMIZER, '/api/diagnostics/integrity'] }
+    ),
+
+  restorePoint: (description: string) =>
+    change(() => apiPost<object>('/api/safety/restore-point', { description }), {}),
+
+  exportReport: (format: 'markdown' | 'json', hidePersonal: boolean) =>
+    apiPost<HealthReportExportResponse>('/api/report/export', { format, redactPrivacy: hidePersonal }),
+
+  quickScan: () => runDefender('quick-scan'),
+  updateDefinitions: () => runDefender('update-definitions'),
+
+  removeExclusion: ({ type, value }: DefenderExclusionItem) =>
+    undoable(
+      () => apiPost<object>('/api/security/exclusions/remove', { type, value }),
+      { paths: ['/api/security/exclusions'], checks: ['security'] },
+      (entry) => entry.action === 'remove-defender-exclusion'
+    ),
+
+  setFirewallRule: ({ name }: FirewallAppRuleItem, enabled: boolean) =>
+    undoable(
+      () => apiPost<object>('/api/security/firewall-rules/toggle', { name, enabled }),
+      { paths: ['/api/security/firewall-rules'], checks: ['security'] },
+      (entry) => entry.action === 'toggle-firewall-rule'
+    ),
+
   openSetting: (settingId: string) =>
     apiPost<{ label: string }>('/api/security/open-setting', { settingId }),
+
+  checkForUpdate: async () => {
+    mountUpdaterAbort?.abort();
+    mountUpdaterAbort = null;
+    const reqAutoSeq = autoCheckSeq;
+    const statusSeq = ++updaterSeq;
+    const status = await apiPost<UpdaterStatus>('/api/updater/check', {});
+    if (statusSeq === updaterSeq) applyUpdaterSnapshot(status, reqAutoSeq);
+    return status;
+  },
+
+  setAutoUpdate: async (autoCheckUpdates: boolean) => {
+    autoCheckSeq += 1;
+    await apiPost('/api/updater/settings', { autoCheckUpdates });
+    applyUpdaterTransform((prev) => (prev ? { ...prev, autoCheckUpdates } : prev));
+  },
+
+  installUpdate: async () => {
+    mountUpdaterAbort?.abort();
+    mountUpdaterAbort = null;
+    updaterSeq += 1;
+    const token = ++installToken;
+    installPending = true;
+    stopUpdaterPolling();
+    startUpdaterPolling();
+    try {
+      const res = await apiPost<{
+        ok: true;
+        version?: string;
+        installState?: UpdaterInstallState;
+        message?: string;
+      }>('/api/updater/install', {});
+      const targetVer = res.version || latestUpdater?.latestVersion || null;
+      const finalInstallState: UpdaterInstallState = res.installState ?? {
+        phase: 'installing',
+        targetVersion: targetVer,
+        progressPct: 100,
+        bytesDownloaded: latestUpdater?.assetSize ?? 0,
+        totalBytes: latestUpdater?.assetSize ?? 0,
+        message:
+          res.message ||
+          'Downloaded and checked. Closing DGC_RigPulse to install and reopen the updated app...',
+        error: null,
+      };
+      applyUpdaterTransform((prev) =>
+        prev ? { ...prev, installState: finalInstallState } : prev
+      );
+      beginUpdateRestart(targetVer);
+      return res;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Update installation failed.';
+      const reqAutoSeq = autoCheckSeq;
+      const statusSeq = ++updaterSeq;
+      try {
+        const uRes = await apiGet<UpdaterStatus>('/api/updater/status');
+        if (installToken === token && statusSeq === updaterSeq) {
+          const nextRes: UpdaterStatus =
+            uRes.installState.phase === 'error' && uRes.installState.error
+              ? uRes
+              : {
+                  ...uRes,
+                  installState: {
+                    ...uRes.installState,
+                    phase: 'error',
+                    error: errMsg,
+                  },
+                };
+          applyUpdaterSnapshot(nextRes, reqAutoSeq);
+        }
+      } catch {
+        if (installToken === token && statusSeq === updaterSeq) {
+          applyUpdaterTransform((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  installState: {
+                    ...prev.installState,
+                    phase: 'error',
+                    error: errMsg,
+                  },
+                }
+              : prev
+          );
+        }
+      }
+      throw err;
+    } finally {
+      if (installToken === token) {
+        installPending = false;
+        stopUpdaterPolling();
+      }
+    }
+  },
+
+  stopJob: (id: string) => apiPost<object>('/api/jobs/stop', { id }),
 };

@@ -12,12 +12,12 @@ This document defines the official build provenance, privacy guarantee, verifica
 
 Specifically:
 - DGC_RigPulse binds strictly to loopback (`127.0.0.1`), collects zero telemetry, assigns no machine or user identifiers, and transmits no hardware inventory, diagnostics, or audit history off the local machine.
-- **One request happens automatically.** When you open the app, or open **Safety & Updates** more than 15 minutes after the last check, it asks `api.github.com` for the latest release details (read-only HTTPS). The request contains the app version and no user or machine identifiers. As with any web request, GitHub can see the PC's public IP address. This check is on by default. To turn it off for fully offline/air-gapped operation, untick *"Check for app updates automatically when RigPulse opens"* in **Safety & Updates**.
+- **One request happens automatically.** When you open the app, or open **Safety** more than 15 minutes after the last check, it asks `api.github.com` for the latest release details (read-only HTTPS). The request contains the app version and no user or machine identifiers. As with any web request, GitHub can see the PC's public IP address. This check is on by default. To turn it off for fully offline/air-gapped operation, switch off *"Check for updates when RigPulse opens"* in **Safety**.
 - Every other outbound request starts with a click by the user:
-  - **Check for Updates** and **Download & Install** in Safety & Updates (GitHub Releases).
+  - **Check for updates** and **Download and install** in Safety (GitHub Releases).
   - Running official Microsoft **Windows Update (WHQL)** scans via Windows' built-in `Microsoft.Update.Session` COM API.
   - Running official Microsoft **Winget** scan/upgrade/install/uninstall actions.
-  - **Run Quick Scan** and **Update Virus List** in Security (Windows Defender talks to Microsoft according to the PC's Windows Security settings).
+  - **Run quick scan** and **Update virus list** in Safety (Windows Defender talks to Microsoft according to the PC's Windows Security settings).
   - **Repair Windows Image** in Diagnostics (Windows downloads healthy replacement files via Windows Update).
   - **Test Connection Quality** in Diagnostics (LAN gateway / public DNS latency checks).
   - Opening a link in the user's browser, such as an official hardware vendor support page.
